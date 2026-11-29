@@ -54,6 +54,7 @@ function stubs(capture) {
         capture.aiCalls = (capture.aiCalls || 0) + 1;
         if (capture.providerDelayMs) await new Promise(resolve => setTimeout(resolve, capture.providerDelayMs));
         if (capture.quotaError) throw Object.assign(new Error("429 org_PRIVATE quota exhausted"), {status:429,code:"rate_limit_exceeded"});
+        if (capture.providerError) throw capture.providerError;
         if (capture.providerError) throw new Error("provider unavailable");
         if (capture.providerTimeout) throw Object.assign(new Error("provider timeout"), {code:"ETIMEDOUT"});
         if (capture.providerText !== undefined) return capture.providerText;
@@ -516,4 +517,52 @@ test('vehicle-specific test hypotheses are bounded to matching intake and remain
       assert.doesNotMatch(JSON.stringify(body),/org_PRIVATE/);
     });
   } finally { delete require.cache[routePath]; restores.reverse().forEach(restore=>restore()); }
+});
+
+for (const [label, error, reason] of [
+  ['Gemini timeout', Object.assign(new Error('Gemini request timed out after 30000ms'), {status:408, code:'request_timeout', provider:'gemini'}), 'timeout'],
+  ['Groq SDK timeout', Object.assign(new Error('Request timed out.'), {name:'APIConnectionTimeoutError'}), 'timeout'],
+  ['Gemini 503 upstream', Object.assign(new Error('model overloaded org_PRIVATE'), {status:503, code:'UNAVAILABLE', provider:'gemini'}), 'upstream'],
+  ['Gemini RESOURCE_EXHAUSTED', Object.assign(new Error('quota org_PRIVATE'), {status:429, code:'RESOURCE_EXHAUSTED', provider:'gemini'}), 'quota'],
+]) {
+  test(`${label} is reported as PROVIDER_CAPACITY (${reason}), sanitized`, async () => {
+    const capture = {providerError: error};
+    const restores = stubs(capture);
+    const routePath = require.resolve('../src/routes/diagnose');
+    delete require.cache[routePath];
+    try {
+      await withServer(require(routePath), async base => {
+        const response = await fetch(base+'/api/diagnose',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(baseRequest())});
+        assert.equal(response.status,503);
+        const body = await response.json();
+        assert.equal(body.code,'PROVIDER_CAPACITY');
+        assert.equal(body.reason,reason);
+        assert.equal(body.result,undefined);
+        assert.doesNotMatch(JSON.stringify(body),/org_PRIVATE|timed out after/);
+      });
+    } finally { delete require.cache[routePath]; restores.reverse().forEach(restore=>restore()); }
+  });
+}
+
+test('internal defects without provider markers stay a generic 500', async () => {
+  const capture = {providerError: new TypeError('Cannot read properties of undefined (reading x)')};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  try {
+    await withServer(require(routePath), async base => {
+      const response = await fetch(base+'/api/diagnose',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(baseRequest())});
+      assert.equal(response.status,500);
+      const body = await response.json();
+      assert.equal(body.code,undefined);
+      assert.doesNotMatch(JSON.stringify(body),/Cannot read properties/);
+    });
+  } finally { delete require.cache[routePath]; restores.reverse().forEach(restore=>restore()); }
+});
+
+test('classifyProviderFailure leaves a plain 500 without a provider marker unclassified', () => {
+  const { classifyProviderFailure } = require('../src/routes/diagnose');
+  assert.equal(classifyProviderFailure(Object.assign(new Error('db'), {status:500})), null);
+  assert.equal(classifyProviderFailure(Object.assign(new Error('x'), {status:500, provider:'gemini'})), 'upstream');
+  assert.equal(classifyProviderFailure(null), null);
 });
