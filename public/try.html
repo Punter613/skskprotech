@@ -66,6 +66,22 @@
     <p class="muted" id="trace"></p>
     <p class="status">Diagnosis is a hypothesis, not verified repair authorization. A mechanic must measure and confirm the fault before repairs or estimates.</p>
   </section>
+  <form id="feedbackForm" class="panel" hidden>
+    <h2>Mechanic feedback</h2>
+    <p>Technical details only. Do not include names, contact details, VINs, plates or customer information. Feedback awaits owner review.</p>
+    <label for="fbYear">Vehicle (year, make, model)</label>
+    <input id="fbYear" type="number" min="1886" required aria-label="Vehicle year">
+    <input id="fbMake" maxlength="60" required aria-label="Vehicle make">
+    <input id="fbModel" maxlength="60" required aria-label="Vehicle model">
+    <label for="fbComplaint">Complaint</label><textarea id="fbComplaint" required maxlength="500"></textarea>
+    <label for="suggestedTest">Suggested test</label><textarea id="suggestedTest" maxlength="500"></textarea>
+    <label for="usefulTest">Useful test</label><textarea id="usefulTest" maxlength="500"></textarea>
+    <label for="wrongTest">Incorrect test</label><textarea id="wrongTest" maxlength="500"></textarea>
+    <label><input type="checkbox" id="excessiveCertainty"> Diagnosis sounded too certain</label>
+    <label for="confirmedRepair">Physically confirmed repair (optional)</label><textarea id="confirmedRepair" maxlength="500"></textarea>
+    <button id="sendFeedback" type="submit">Submit feedback</button>
+    <p id="feedbackStatus" role="status"></p>
+  </form>
   <footer>Tester mode is deliberately isolated from shop accounts. Unverified OBD codes entered here are not treated as confirmed scan-tool evidence. A test may be delayed by external AI limits; retry later if the shared budget is exhausted.</footer>
 </main>
 <script>
@@ -93,6 +109,7 @@
     };
     // An empty VIN means the year/make/model path is in use.
     if (!payload.vin) delete payload.vin;
+    $('feedbackForm').hidden = true;
     $('run').disabled = true; $('result').style.display = 'none';
     $('status').className = 'status'; $('status').textContent = 'Diagnosing… this may take 10–40 seconds.';
     const start = performance.now();
@@ -116,11 +133,34 @@
       $('notesOut').textContent = result.notes || 'Physical confirmation is required.';
       $('trace').textContent = `Elapsed ${(performance.now() - start).toFixed(0)} ms · Trace ${data.traceLog?.traceId || 'unknown'}`;
       $('result').style.display = 'block';
+      $('feedbackForm').reset();
+      $('fbYear').value = vehicle.year || '';
+      $('fbMake').value = vehicle.make || '';
+      $('fbModel').value = vehicle.model || '';
+      $('fbComplaint').value = payload.symptoms.join('; ').slice(0,500);
+      $('feedbackStatus').textContent = '';
+      $('feedbackForm').hidden = false;
       $('status').className = 'status ok'; $('status').textContent = 'Diagnosis returned. No shop job was created.';
     } catch (err) {
       $('status').className = 'status error';
       $('status').textContent = `Test could not complete: ${err.message}`;
     } finally { $('run').disabled = false; }
+  });
+  $('feedbackForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    const payload = {vehicle:{year:Number($('fbYear').value),make:$('fbMake').value.trim(),model:$('fbModel').value.trim()},complaint:$('fbComplaint').value.trim(),excessiveCertainty:$('excessiveCertainty').checked};
+    for (const field of ['suggestedTest','usefulTest','wrongTest','confirmedRepair']) {
+      if ($(field).value.trim()) payload[field] = $(field).value.trim();
+    }
+    $('sendFeedback').disabled = true;
+    try {
+      const response = await fetch('/api/test/feedback',{method:'POST',headers:{'Content-Type':'application/json','X-SKSK-API-Key':$('key').value.trim()},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
+      const data = await response.json();
+      if (!response.ok || !data.success || data.status !== 'pending_review') throw new Error(data.error || 'Feedback not saved');
+      $('feedbackStatus').textContent = 'Saved for owner review. Not verified knowledge.';
+      $('feedbackForm').reset();
+    } catch (error) { $('feedbackStatus').textContent = error.message; }
+    finally { $('sendFeedback').disabled = false; }
   });
 </script>
 </body>
