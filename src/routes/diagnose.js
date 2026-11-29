@@ -12,6 +12,7 @@ const { evaluateTag, applyTagOverlay } = require('../core/orchestrator/tag.overl
 const { recordGuardCatch } = require('../core/learning/guard.catch.recorder');
 const { buildDiagnosticEvidencePacket, compactDiagnosticEvidencePacket } = require('../core/evidence/diagnostic.evidence.packet');
 const { buildVehicleConfigurationBoundary, applyComponentApplicabilityGuard } = require('../core/evidence/component.applicability');
+const { vehicleTestHypotheses } = require('../core/evidence/vehicle.test.hypotheses');
 const { publicSourceHealth } = require('../core/evidence/source.resilience');
 const {
   resolveRequestDtcEvidence,
@@ -290,7 +291,9 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     const verification = [];
     if (dtcProvenance.excludedCount) verification.push('Confirm entered codes using a scan tool and record stored/pending codes and freeze-frame before code-specific diagnosis.');
     for (const cylinder of cylinders) verification.push(`Verify cylinder ${cylinder} misfire counts; identify the cylinder using service information, then test ignition (if equipped), injector operation and compression as applicable before replacing parts.`);
-    guarded.recommendedTests = [...verification, ...guarded.recommendedTests];
+    const vehicleHypotheses = vehicleTestHypotheses(resolvedVehicle, targetSymptoms);
+    guarded.secondaryCauses = [...guarded.secondaryCauses, ...vehicleHypotheses.map(item => item.cause)];
+    guarded.recommendedTests = [...verification, ...guarded.recommendedTests, ...vehicleHypotheses.flatMap(item => item.tests)];
     executionTrace.log('COMPLETE', 'Diagnostic result assembled.');
     return res.json({ success: true, result: applyReportedSafety(applyTagOverlay(guarded, tagResult), flashingMil), traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
   } catch (err) {
