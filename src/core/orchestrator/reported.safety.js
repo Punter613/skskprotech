@@ -43,4 +43,49 @@ function criticalSafetyResult({flashingMil, sinkingBrake}, dtcProvenance) {
     recommendedTests: [...warnings, 'Arrange stationary professional inspection before any road test.'],
     diagnosticStatus: 'SAFETY_TRIAGE_ONLY'};
 }
-module.exports = {reportedFlashingMil, applyReportedSafety, warning, reportedSinkingBrake, criticalSafetyResult};
+// Steps that need the vehicle moving (or loaded against the brakes) are unsafe once a
+// critical symptom is reported; stationary inspection and measurement steps remain.
+const driveRequired = /\b(?:road[- ]?test(?:s|ed|ing)?|test[- ]?driv(?:e|es|ing|en)|drive[- ]?cycles?|driv(?:e|ing|en)\s+(?:it|the (?:vehicle|car|truck|suv)|home|normally|gently|carefully|slowly|to)|(?:while|when|during)\s+driving|continue\s+(?:to\s+)?driv|keep\s+driving|(?:safe|ok|okay|fine)\s+to\s+drive|can\s+(?:still\s+)?be\s+driven|driv(?:e)?able|on the road|highway|at speed|\d+\s*mph|under load|brake[- ]torque|power[- ]brake|stall[- ]test)\b/i;
+function withoutDriveRequired(value) {
+  if (Array.isArray(value)) return value.filter(item => typeof item === 'string' && item.trim() && !driveRequired.test(item));
+  if (typeof value !== 'string') return '';
+  return value.split(/(?<=[.!?;])\s+/).filter(sentence => !driveRequired.test(sentence)).join(' ').trim();
+}
+// Safety first, diagnosis second: AI diagnosis content sits UNDER the deterministic
+// critical safety result. Locked fields always come from `critical`; the provider can
+// never downgrade urgency/safetyRisk, remove the warning, or authorize driving or repair.
+function mergeCriticalSafetyDiagnosis(diagnosis = {}, critical) {
+  const ai = {};
+  for (const [key, value] of Object.entries(diagnosis && typeof diagnosis === 'object' ? diagnosis : {})) {
+    // Unknown provider keys about driving, safety or authorization never pass through.
+    if (/driv|safe|authori[sz]/i.test(key)) continue;
+    ai[key] = typeof value === 'string' ? withoutDriveRequired(value) : value;
+  }
+  const list = key => withoutDriveRequired(Array.isArray(ai[key]) ? ai[key] : []);
+  const aiNotes = ai.notes || '';
+  const probability = (Array.isArray(ai.probability) ? ai.probability : [])
+    .filter(item => item && typeof item.cause === 'string' && !driveRequired.test(item.cause));
+  const primaryCause = ai.primaryCause || critical.primaryCause;
+  return {
+    ...ai,
+    primaryCause,
+    secondaryCauses: list('secondaryCauses'),
+    probability,
+    knownIssues: list('knownIssues'),
+    repairSteps: list('repairSteps'),
+    proTips: list('proTips'),
+    additionalChecks: list('additionalChecks'),
+    recommendedTests: [...critical.recommendedTests.slice(0, -1), ...list('recommendedTests'), critical.recommendedTests.at(-1)],
+    notes: [critical.safetyWarning, aiNotes].filter(Boolean).join(' '),
+    urgency: 'immediate',
+    safetyRisk: true,
+    safetyWarning: critical.safetyWarning,
+    driveDisposition: 'DO_NOT_DRIVE',
+    repairAuthorized: false,
+    dtcProvenance: critical.dtcProvenance,
+    diagnosticStatus: 'SAFETY_FIRST_DIAGNOSIS',
+    safetyTriage: 'DETERMINISTIC',
+    diagnosisGenerated: true
+  };
+}
+module.exports = {reportedFlashingMil, applyReportedSafety, warning, reportedSinkingBrake, criticalSafetyResult, mergeCriticalSafetyDiagnosis, withoutDriveRequired};

@@ -10,7 +10,7 @@ const { getVehicleRiskProfile } = require('../knowledge/vehicle.risk.table');
 const { findKnownPatterns } = require('../knowledge/failure.patterns');
 const { applyCompletedWorkGuard } = require('../core/orchestrator/completed.work.guard');
 const { applyDiagnosticStageGuard } = require('../core/orchestrator/diagnostic.stage.guard');
-const { reportedFlashingMil, applyReportedSafety, warning, reportedSinkingBrake, criticalSafetyResult } = require('../core/orchestrator/reported.safety');
+const { reportedFlashingMil, applyReportedSafety, reportedSinkingBrake, criticalSafetyResult, mergeCriticalSafetyDiagnosis } = require('../core/orchestrator/reported.safety');
 const { evaluateTag, applyTagOverlay } = require('../core/orchestrator/tag.overlay');
 const { recordGuardCatch } = require('../core/learning/guard.catch.recorder');
 const { buildDiagnosticEvidencePacket, compactDiagnosticEvidencePacket } = require('../core/evidence/diagnostic.evidence.packet');
@@ -132,10 +132,24 @@ function filterCodeExplanations(value, trustedCodes = []) {
   return output;
 }
 
+// Critical safety cases answer within this bound even if evidence retrieval or the AI
+// provider is slow: below the shortest client diagnose timeout (45s in public/index.html).
+const criticalDiagnosisLimits = { deadlineMs: 40000 };
+
 router.post('/', async (req, res) => {
   const executionTrace = { traceId: 'TR-' + Date.now().toString(16).toUpperCase(), stage: 'INGESTION', logs: [], log(stage, message) { this.stage = stage; this.logs.push(`[${stage}] ${message}`); } };
   executionTrace.log('API_ROUTER', 'Payload received.');
   let flashingMil = false;
+  let sinkingBrake = false;
+  let criticalSafety = null;
+  let responded = false;
+  let criticalDeadline = null;
+  const sendSafetyOnly = reason => {
+    if (responded) return;
+    responded = true;
+    executionTrace.log('REPORTED_SAFETY', `Diagnosis unavailable (${reason}); returning deterministic safety-only result.`);
+    return res.json({ success: true, result: { ...criticalSafety, safetyTriage: 'DETERMINISTIC', diagnosisGenerated: false }, traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
+  };
   try {
     const { vin = '', mileage = 0, symptoms = [], customerStates = [], mechanicNotices = [], notes = [], keywords = [], vehicle = {}, laborRate = 65, axleCode = '' } = req.body;
     const normalizedDtcEvidence = resolveRequestDtcEvidence(req.body || {});
@@ -153,10 +167,13 @@ router.post('/', async (req, res) => {
     const targetSymptoms = [...customerSymptomContext, ...(Array.isArray(mechanicNotices) ? mechanicNotices : [])].map(s => String(s).toLowerCase().trim()).filter(Boolean);
 
     flashingMil = reportedFlashingMil([...customerSymptomContext, ...mechanicContext]);
-    const sinkingBrake = reportedSinkingBrake([...customerSymptomContext, ...mechanicContext]);
+    sinkingBrake = reportedSinkingBrake([...customerSymptomContext, ...mechanicContext]);
     if (flashingMil || sinkingBrake) {
-      executionTrace.log('REPORTED_SAFETY', 'Critical reported symptom; provider-independent safety triage.');
-      return res.json({success: true, result: criticalSafetyResult({flashingMil, sinkingBrake}, {...dtcProvenance, records: publicDtcEvidence(normalizedDtcEvidence)}), traceLog: {traceId: executionTrace.traceId, logs: executionTrace.logs}});
+      // Safety first: the deterministic result is fixed before any provider call and is
+      // what the client gets if the diagnosis below fails or misses the deadline.
+      criticalSafety = criticalSafetyResult({flashingMil, sinkingBrake}, {...dtcProvenance, records: publicDtcEvidence(normalizedDtcEvidence)});
+      executionTrace.log('REPORTED_SAFETY', 'Critical reported symptom; deterministic safety triage locked, attempting diagnosis under it.');
+      criticalDeadline = setTimeout(() => sendSafetyOnly('deadline exceeded'), criticalDiagnosisLimits.deadlineMs);
     }
     let resolvedVehicle = vehicle;
     // VIN decode + reconciliation is bounded (~4s) and fails open; the VIN is never logged.
@@ -235,8 +252,8 @@ router.post('/', async (req, res) => {
       mechanicObservations: mechanicContext,
       dtcEvidence: normalizedDtcEvidence,
       deterministicProfile: isProfileValidContext ? profile : null,
-      localSafetyTriggered: localSafetyTriggered || flashingMil,
-      safetyNotes: [safetyNotes, flashingMil ? warning : ''].filter(Boolean).join(' '),
+      localSafetyTriggered: localSafetyTriggered || !!criticalSafety,
+      safetyNotes: [safetyNotes, criticalSafety ? criticalSafety.safetyWarning : ''].filter(Boolean).join(' '),
       matchedPatterns,
       knownPatternHypotheses,
       symptomTelemetry,
@@ -286,8 +303,9 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     } catch (firstErr) {
       // Only a parsed response without a usable candidate earns one stricter retry.
       // Capacity, timeout, parse and empty failures keep their existing outcome, and
-      // reported/pipeline safety paths are never retried or softened.
-      if (firstErr?.code !== 'DIAG_NO_VALID_CANDIDATE' || localSafetyTriggered || flashingMil) throw firstErr;
+      // reported/pipeline safety paths are never retried or softened (a critical
+      // safety case falls back to its locked deterministic result instead).
+      if (firstErr?.code !== 'DIAG_NO_VALID_CANDIDATE' || localSafetyTriggered || flashingMil || criticalSafety) throw firstErr;
       executionTrace.log('AI_RETRY', 'No valid diagnostic candidate; retrying once with a stricter candidate instruction.');
       try {
         ({ aiRes, parsed } = await requestDiagnosticCandidate([
@@ -365,8 +383,11 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
       guarded.repairAuthorized = false;
       guarded.diagnosticConfidence = { ...INSUFFICIENT_EVIDENCE_CONFIDENCE };
     }
-    executionTrace.log('COMPLETE', 'Diagnostic result assembled.');
-    const responseResult = applyReportedSafety(applyTagOverlay(guarded, tagResult), flashingMil);
+    if (responded) return;
+    responded = true;
+    executionTrace.log('COMPLETE', criticalSafety ? 'Diagnostic result assembled under locked deterministic safety triage.' : 'Diagnostic result assembled.');
+    const overlaid = applyTagOverlay(guarded, tagResult);
+    const responseResult = criticalSafety ? mergeCriticalSafetyDiagnosis(overlaid, criticalSafety) : applyReportedSafety(overlaid, flashingMil);
     responseResult.vehicleIdentity = identity.vehicleIdentity;
     const identityNote = identityWarning(identity.vehicleIdentity);
     if (identityNote) responseResult.notes = `${identityNote} ${responseResult.notes || ''}`.trim();
@@ -374,15 +395,24 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
   } catch (err) {
     const quota = Number(err?.status || err?.statusCode) === 429 || ['rate_limit_exceeded', 'RESOURCE_EXHAUSTED'].includes(err?.code);
     console.error('[Diagnose] Error:', { category: quota ? 'PROVIDER_CAPACITY' : 'DIAGNOSIS_FAILED', code: typeof err?.code === 'string' ? err.code.slice(0, 64) : null });
+    if (responded) return;
+    // A critical safety case never becomes a 500/503: fall back to the deterministic result.
+    if (criticalSafety || flashingMil || sinkingBrake) {
+      if (!criticalSafety) criticalSafety = criticalSafetyResult({flashingMil, sinkingBrake});
+      return sendSafetyOnly(quota ? 'provider capacity' : 'diagnosis failed');
+    }
+    responded = true;
     executionTrace.log('FATAL', quota ? 'AI provider capacity unavailable' : 'Diagnosis could not be completed');
-    if (flashingMil) return res.status(503).json({success:false,error:'Diagnosis unavailable',details:warning,trace:executionTrace.traceId});
     const failClosed = typeof err?.code === 'string' && Object.hasOwn(FAIL_CLOSED_DETAILS, err.code) ? FAIL_CLOSED_DETAILS[err.code] : null;
     if (!quota && failClosed) return res.status(500).json({ success: false, code: err.code, error: 'Diagnosis failed', details: failClosed, trace: executionTrace.traceId });
     if (quota) return res.status(503).json({ success: false, code: 'PROVIDER_CAPACITY', error: 'Diagnosis temporarily unavailable', details: 'AI diagnostic capacity is temporarily exhausted. Try again later or arrange professional inspection. No diagnosis has been generated.', trace: executionTrace.traceId });
     return res.status(500).json({ success: false, error: 'Diagnosis failed', details: 'Diagnosis could not be completed. No diagnosis has been generated.', trace: executionTrace.traceId });
+  } finally {
+    if (criticalDeadline) clearTimeout(criticalDeadline);
   }
 });
 
 module.exports = router;
 module.exports.filterCodeExplanations = filterCodeExplanations;
 module.exports.extractJSON = extractJSON;
+module.exports.criticalDiagnosisLimits = criticalDiagnosisLimits;

@@ -132,13 +132,19 @@ test('Diagnose does not require GROQ_API_KEY before delegating to aiClient/provi
         const triage = await readJson(await fetch(`${base}/api/diagnose`, {
           method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({symptoms})
         }));
+        const callsBefore = aiCalls;
         assert.equal(triage.status, 200);
         assert.equal(triage.body.result.driveDisposition, 'DO_NOT_DRIVE');
-        assert.equal(triage.body.result.diagnosticStatus, 'SAFETY_TRIAGE_ONLY');
+        assert.equal(triage.body.result.diagnosticStatus, 'SAFETY_FIRST_DIAGNOSIS');
+        assert.equal(triage.body.result.safetyTriage, 'DETERMINISTIC');
+        assert.equal(triage.body.result.diagnosisGenerated, true);
         assert.equal(triage.body.result.safetyRisk, true);
-        assert.deepEqual(triage.body.result.repairSteps, []);
-        assert.equal(aiCalls, 1, 'Critical triage must never call AI');
+        assert.equal(triage.body.result.urgency, 'immediate');
+        assert.equal(triage.body.result.repairAuthorized, false);
+        assert.equal(triage.body.result.primaryCause, 'Ignition fault requires confirmation');
+        assert.ok(callsBefore >= 2, 'Critical triage is locked first, then diagnosis is still attempted');
       }
+      assert.equal(aiCalls, 4);
 
     });
   } finally {

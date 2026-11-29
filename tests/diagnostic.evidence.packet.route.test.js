@@ -51,6 +51,8 @@ function stubs(capture) {
     stubModule('../src/services/ai/aiClient', {
       aiChat: async payload => {
         capture.payload = payload;
+        capture.aiCalls = (capture.aiCalls || 0) + 1;
+        if (capture.providerDelayMs) await new Promise(resolve => setTimeout(resolve, capture.providerDelayMs));
         if (capture.quotaError) throw Object.assign(new Error("429 org_PRIVATE quota exhausted"), {status:429,code:"rate_limit_exceeded"});
         if (capture.providerError) throw new Error("provider unavailable");
         if (capture.providerTimeout) throw Object.assign(new Error("provider timeout"), {code:"ETIMEDOUT"});
@@ -283,40 +285,174 @@ test('F150 coolant leak: incompatible engine excluded; matching pattern remains 
   }
 });
 
-test('flashing MIL route overrides unsafe provider advice and survives provider failure', async () => {
-  const capture = {providerText: JSON.stringify({...JSON.parse(diagnosticPayload), notes:'drive home', proTips:['drive home'], recommendedTests:['road test']})};
+function assertSafetyOnly(body, warningPattern) {
+  assert.equal(body.success, true);
+  assert.equal(body.result.diagnosticStatus, 'SAFETY_TRIAGE_ONLY');
+  assert.equal(body.result.safetyTriage, 'DETERMINISTIC');
+  assert.equal(body.result.diagnosisGenerated, false);
+  assert.equal(body.result.driveDisposition, 'DO_NOT_DRIVE');
+  assert.equal(body.result.safetyRisk, true);
+  assert.equal(body.result.urgency, 'immediate');
+  assert.match(body.result.safetyWarning, warningPattern);
+  assert.match(body.result.safetyWarning, /tow/i);
+  assert.deepEqual(body.result.repairSteps, []);
+  assert.equal(body.jobId, undefined);
+  assert.equal(body.estimate, undefined);
+}
+
+const brakeRequest = () => baseRequest({
+  vin: '', vehicle: {year: 2015, make: 'Jeep', model: 'Grand Cherokee', engine: '3.6L'},
+  customerStates: ['brake pedal sinks to floor at stop lights'], mechanicNotices: [], dtcEvidence: []
+});
+const brakeDiagnosis = {
+  ...JSON.parse(diagnosticPayload),
+  urgency: 'monitor',
+  safetyRisk: false,
+  primaryCause: 'Internal master cylinder bypass (primary/secondary seal leakage)',
+  codeExplanations: {},
+  probability: [{cause: 'Master cylinder internal bypass', likelihood: 70}, {cause: 'Hydraulic leak at caliper or line', likelihood: 30}],
+  repairSteps: ['Inspect brake lines, calipers and wheel cylinders for external fluid leaks'],
+  proTips: ['Drive it gently to the shop', 'Check the reservoir level before and after pedal testing'],
+  recommendedTests: [
+    'With engine off and vehicle stationary, apply steady pedal pressure for 30 seconds and record pedal drop',
+    'Road test to verify pedal feel at speed',
+    'Inspect master cylinder reservoir level and the rear of the master cylinder for leakage'
+  ],
+  notes: 'Master cylinder bypass suspected. Safe to drive short distances.'
+};
+
+async function postDiagnose(base, body) {
+  const response = await fetch(base + '/api/diagnose', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+  return {status: response.status, body: await response.json()};
+}
+
+test('sinking brake: deterministic safety is locked and the AI diagnosis is still returned under it', async () => {
+  const capture = {providerText: JSON.stringify(brakeDiagnosis)};
   const restores = stubs(capture);
   const routePath = require.resolve('../src/routes/diagnose');
   delete require.cache[routePath];
   try {
     await withServer(require(routePath), async base => {
-      const send = () => fetch(base + '/api/diagnose', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(baseRequest({customerStates:['CEL: flashing'],dtcEvidence:[{code:'P0304',source:'MANUAL',verified:false}]}))});
-      let response = await send();
-      assert.equal(response.status,200);
-      let body = await response.json();
-      assert.equal(body.result.urgency,'immediate');
-      assert.equal(body.result.safetyRisk,true);
-      assert.equal(body.result.dtcProvenance.verifiedCount,0);
-      assert.doesNotMatch(JSON.stringify(body.result), /drive home/);
-      assert.match(body.result.safetyWarning,/stop driving/);
-      for (const failure of [{providerText:'malformed'}, {providerError:true}, {providerError:false,providerTimeout:true}]) {
-        Object.assign(capture, failure);
-        response = await send();
-        assert.equal(response.status,200);
-        body = await response.json();
-        assert.equal(body.result.diagnosticStatus,'SAFETY_TRIAGE_ONLY');
-        assert.equal(body.result.driveDisposition,'DO_NOT_DRIVE');
-        assert.match(body.result.safetyWarning,/stop driving/);
-        assert.match(body.result.safetyWarning,/towing/);
-        assert.deepEqual(body.result.repairSteps,[]);
-        assert.equal(body.jobId,undefined);
-        assert.equal(body.estimate,undefined);
-        assert.equal(capture.payload,undefined,'critical triage must never invoke the provider');
+      const {status, body} = await postDiagnose(base, brakeRequest());
+      assert.equal(status, 200);
+      assert.equal(capture.aiCalls, 1, 'critical case must still attempt diagnosis');
+      assert.match(capture.payload.messages[1].content, /sinking brake pedal/i, 'model packet carries the reported safety context');
+      const {result} = body;
+      assert.match(result.primaryCause, /master cylinder/i);
+      assert.equal(result.safetyRisk, true);
+      assert.equal(result.urgency, 'immediate');
+      assert.match(result.safetyWarning, /sinking brake pedal: DO NOT DRIVE/i);
+      assert.equal(result.driveDisposition, 'DO_NOT_DRIVE');
+      assert.equal(result.repairAuthorized, false);
+      assert.equal(result.safetyTriage, 'DETERMINISTIC');
+      assert.equal(result.diagnosisGenerated, true);
+      assert.equal(result.diagnosticStatus, 'SAFETY_FIRST_DIAGNOSIS');
+      assert.ok(result.notes.startsWith(result.safetyWarning), 'warning leads the notes');
+      assert.match(result.recommendedTests[0], /sinking brake pedal/i);
+      assert.ok(result.recommendedTests.some(t => /engine off and vehicle stationary/i.test(t)), 'stationary test remains');
+      assert.ok(result.recommendedTests.some(t => /reservoir level/i.test(t)));
+      assert.ok(result.probability.length > 0);
+    });
+  } finally { delete require.cache[routePath]; restores.reverse().forEach(restore => restore()); }
+});
+
+test('critical safety: AI cannot downgrade safetyRisk/urgency, remove the warning, or keep road-test/drive advice', async () => {
+  const capture = {providerText: JSON.stringify({...brakeDiagnosis, safetyWarning: '', driveDisposition: 'OK_TO_DRIVE', repairAuthorized: true, diagnosticStatus: 'COMPLETE'})};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  try {
+    await withServer(require(routePath), async base => {
+      const {status, body: {result}} = await postDiagnose(base, brakeRequest());
+      assert.equal(status, 200);
+      assert.equal(result.safetyRisk, true);
+      assert.equal(result.urgency, 'immediate');
+      assert.match(result.safetyWarning, /DO NOT DRIVE/);
+      assert.equal(result.driveDisposition, 'DO_NOT_DRIVE');
+      assert.equal(result.repairAuthorized, false);
+      assert.equal(result.diagnosticStatus, 'SAFETY_FIRST_DIAGNOSIS');
+      const all = JSON.stringify(result);
+      assert.doesNotMatch(all, /Road test to verify/i, 'road-test step removed');
+      assert.doesNotMatch(all, /Drive it gently/i);
+      assert.doesNotMatch(all, /Safe to drive/i);
+      assert.doesNotMatch(all, /OK_TO_DRIVE/);
+    });
+  } finally { delete require.cache[routePath]; restores.reverse().forEach(restore => restore()); }
+});
+
+test('flashing MIL with verified P0304 keeps cylinder-specific guidance under the locked safety warning', async () => {
+  const capture = {providerText: JSON.stringify({...JSON.parse(diagnosticPayload), codeExplanations: {P0304: 'Cylinder 4 misfire detected'}, primaryCause: 'Cylinder 4 ignition coil or plug fault', notes: 'drive home', proTips: ['drive home'], recommendedTests: ['road test', 'Swap cylinder 4 coil with cylinder 2 and recheck misfire counts at idle in park']})};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  try {
+    await withServer(require(routePath), async base => {
+      const {status, body: {result}} = await postDiagnose(base, baseRequest({vin: '', vehicle: {year: 2010, make: 'Ford', model: 'F-150', engine: '5.4L'}, customerStates: ['CEL: flashing'], mechanicNotices: [], dtcEvidence: [{code: 'P0304', source: 'SCAN_TOOL', verified: true}]}));
+      assert.equal(status, 200);
+      assert.equal(result.urgency, 'immediate');
+      assert.equal(result.safetyRisk, true);
+      assert.match(result.safetyWarning, /stop driving/);
+      assert.equal(result.diagnosisGenerated, true);
+      assert.match(result.primaryCause, /cylinder 4/i);
+      assert.deepEqual(result.codeExplanations, {P0304: 'Cylinder 4 misfire detected'});
+      assert.ok(result.recommendedTests.some(t => /verify cylinder 4 misfire counts/i.test(t)));
+      assert.ok(result.recommendedTests.some(t => /swap cylinder 4 coil/i.test(t)));
+      assert.doesNotMatch(JSON.stringify(result), /drive home/);
+      assert.ok(!result.recommendedTests.includes('road test'));
+    });
+  } finally { delete require.cache[routePath]; restores.reverse().forEach(restore => restore()); }
+});
+
+test('critical safety: any AI failure returns the deterministic safety-only 200, never 500/503', async () => {
+  const capture = {};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  try {
+    await withServer(require(routePath), async base => {
+      const cases = [
+        ['429 quota', {quotaError: true}],
+        ['generic error', {providerError: true}],
+        ['timeout', {providerTimeout: true}],
+        ['malformed output', {providerText: 'malformed'}],
+        ['invalid candidate', {providerText: JSON.stringify({notes: 'no cause'})}]
+      ];
+      for (const [label, failure] of cases) {
+        for (const [request, pattern] of [[brakeRequest(), /sinking brake pedal/i], [baseRequest({customerStates: ['CEL: flashing'], dtcEvidence: [{code: 'P0304', source: 'MANUAL', verified: false}]}), /stop driving/]]) {
+          for (const key of ['quotaError', 'providerError', 'providerTimeout', 'providerText']) delete capture[key];
+          Object.assign(capture, failure);
+          capture.aiCalls = 0;
+          const {status, body} = await postDiagnose(base, request);
+          assert.equal(status, 200, label);
+          assert.equal(capture.aiCalls, 1, `${label}: diagnosis was attempted`);
+          assertSafetyOnly(body, pattern);
+          assert.doesNotMatch(JSON.stringify(body), /org_PRIVATE/);
+        }
       }
     });
+  } finally { delete require.cache[routePath]; restores.reverse().forEach(restore => restore()); }
+});
+
+test('critical safety: a slow diagnosis is bounded by the deadline and returns safety-only', async () => {
+  const capture = {providerDelayMs: 400, providerText: JSON.stringify(brakeDiagnosis)};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  const route = require(routePath);
+  const originalDeadline = route.criticalDiagnosisLimits.deadlineMs;
+  route.criticalDiagnosisLimits.deadlineMs = 50;
+  try {
+    await withServer(route, async base => {
+      const started = Date.now();
+      const {status, body} = await postDiagnose(base, brakeRequest());
+      assert.equal(status, 200);
+      assert.ok(Date.now() - started < 400, 'deadline answers before the slow provider');
+      assertSafetyOnly(body, /sinking brake pedal/i);
+      await new Promise(resolve => setTimeout(resolve, 450));
+    });
   } finally {
-    delete require.cache[routePath];
-    restores.reverse().forEach(restore => restore());
+    route.criticalDiagnosisLimits.deadlineMs = originalDeadline;
+    delete require.cache[routePath]; restores.reverse().forEach(restore => restore());
   }
 });
 
