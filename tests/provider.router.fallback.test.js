@@ -255,3 +255,15 @@ test('authentication failure does not fall back', async () => {
     assert.equal(fallback,0);
   });
 });
+test('malformed messages never reach a provider', async () => {
+  await withProviderMocks(async () => {
+    process.env.GROQ_API_KEY = 'test-only-key';
+    geminiProvider.isConfigured = () => true;
+    let calls = 0;
+    groqProvider.chat = geminiProvider.chat = async () => { calls++; return normalizedGroqResponse(); };
+    for (const messages of [undefined, null, {}, [], [null], [{role:'user'}]]) {
+      await assert.rejects(require('../src/services/ai/providerRouter').routeProvider({messages}), {code:'PROVIDER_NOT_CONFIGURED'});
+    }
+    assert.equal(calls,0);
+  });
+});

@@ -61,7 +61,7 @@ function priority() {
 
 function supports(name, payload) {
   const type = payload.response_format?.type;
-  if (payload.messages.some(m => !['system', 'user', 'assistant'].includes(m.role) || typeof m.content !== 'string')) return false;
+  if (!Array.isArray(payload.messages) || !payload.messages.length || payload.messages.some(m => !m || !['system', 'user', 'assistant'].includes(m.role) || typeof m.content !== 'string')) return false;
   if (payload.tools || payload.tool_choice || payload.stream) return false;
   if (!type || type === 'text') return true;
   if (name === 'groq' || name === 'gemini') return ['json_object', 'json_schema'].includes(type);
