@@ -15,7 +15,13 @@
  *  - sanitizeUserFacingPayload, a deep pass applied to every JSON response of
  *    /api/diagnose, /api/test/diagnose, /api/estimate and /api/quick-ask, which
  *    scrubs mirror URLs and branding from any string that slipped through
- *    (AI-echoed text, trace logs, source-health labels, warnings).
+ *    (AI-echoed text, trace logs, warnings).
+ *
+ * Internal source identifiers (LEMON_MANUALS, LEMON_TSB_CORPUS, NHTSA_BULK, ...)
+ * inside machine telemetry (sourceHealth, sources, evidenceSources,
+ * scanTelemetry, sourceRules) are enum IDs, not citations: runtime gates, the
+ * persisted job record and downstream code key on them, so they are kept as-is.
+ * URL fields and free text inside those blocks are still scrubbed.
  */
 
 const ALLOWED_CITATION_HOSTS = Object.freeze([
@@ -41,6 +47,10 @@ const URL_FIELDS = new Set([
 ]);
 const DROP_FIELDS = new Set(['alternateSourceUrls', 'navigationLinks', 'manualPathHint']);
 const SOURCE_FIELDS = new Set(['source', 'sourceAuthority', 'repairDiagnosisSource']);
+// Machine status/telemetry blocks whose source identifiers are internal enum IDs.
+const ENUM_ID_CONTEXT_KEYS = new Set(['sourceHealth', 'sources', 'evidenceSources', 'scanTelemetry', 'sourceRules']);
+// A bare identifier token (no spaces, dots, slashes or hyphens), e.g. LEMON_MANUALS.
+const ENUM_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/;
 
 // Any URL-ish token pointing at a lemon-manuals host, with or without scheme.
 const MIRROR_URL_PATTERN = /(?:https?:\/\/)?(?:[a-z0-9-]+\.)*lemon-manuals\.[a-z.]{2,}(?:[/?#][^\s"'<>)\]]*)?/gi;
@@ -123,10 +133,17 @@ function formatKnownIssues(refs = [], limit = 3) {
   return (Array.isArray(refs) ? refs : []).slice(0, limit).map(formatKnownIssue);
 }
 
-function sanitizeValue(value, key, depth) {
+function isEnumId(value) {
+  return typeof value === 'string' && ENUM_ID_PATTERN.test(value);
+}
+
+function sanitizeValue(value, key, depth, inEnumContext = false) {
   if (depth > 40) return value;
+  const enumContext = inEnumContext || (key != null && ENUM_ID_CONTEXT_KEYS.has(key));
   if (typeof value === 'string') {
     if (key && URL_FIELDS.has(key)) return allowedCitationUrl(value);
+    // Internal enum IDs in telemetry blocks pass through untouched.
+    if (enumContext && isEnumId(value)) return value;
     if (key && SOURCE_FIELDS.has(key)) return neutralSourceId(stripMirrorBranding(value));
     return stripMirrorBranding(value);
   }
@@ -135,7 +152,7 @@ function sanitizeValue(value, key, depth) {
     for (const item of value) {
       // Drop bare URL strings for blocked mirrors entirely rather than leaving ''.
       if (typeof item === 'string' && isBlockedMirrorUrl(item) && /^\s*(?:https?:\/\/)?[^\s]+\s*$/.test(item)) continue;
-      out.push(sanitizeValue(item, null, depth + 1));
+      out.push(sanitizeValue(item, null, depth + 1, enumContext));
     }
     return out;
   }
@@ -144,7 +161,7 @@ function sanitizeValue(value, key, depth) {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
       if (DROP_FIELDS.has(k)) continue;
-      out[k] = sanitizeValue(v, k, depth + 1);
+      out[k] = sanitizeValue(v, k, depth + 1, enumContext);
     }
     return out;
   }
@@ -177,6 +194,7 @@ function citationSanitizerMiddleware(req, res, next) {
 module.exports = {
   ALLOWED_CITATION_HOSTS,
   NEUTRAL_SOURCE_IDS,
+  ENUM_ID_CONTEXT_KEYS,
   isAllowedCitationUrl,
   allowedCitationUrl,
   isBlockedMirrorUrl,

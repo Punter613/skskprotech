@@ -30,6 +30,12 @@ const {
 
 const LEMON_HOST = /lemon-manuals/i;
 const LEMON_BRAND = /lemon[\s_-]*manuals?/i;
+// Internal source-health / source-list enum IDs are telemetry, not citations,
+// and are intentionally kept verbatim (gates and job records key on them).
+// Remove exactly those JSON string tokens before checking for branding.
+function withoutInternalSourceIds(text) {
+  return String(text).replace(/"(?:LEMON_MANUALS|LEMON_TSB_CORPUS)"/g, '"<source-id>"');
+}
 
 const EXAMPLE_KNOWN_ISSUE_TITLE =
   'KIA Smart Battery Tester (B2Q) And Warranty Policy (SST070) — 2017 Kia Sorento ~ LEMON Manuals';
@@ -281,11 +287,47 @@ test('deep payload sanitizer scrubs nested strings, source ids, and URL fields',
   });
   const text = JSON.stringify(payload);
   assert.doesNotMatch(text, LEMON_HOST);
-  assert.doesNotMatch(text, LEMON_BRAND);
+  assert.doesNotMatch(withoutInternalSourceIds(text), LEMON_BRAND);
   assert.equal(payload.result.evidence.oem[0].url, '');
   assert.equal(payload.result.evidence.tsbs[0].url, 'https://www.nhtsa.gov/vehicle/2017/KIA/SORENTO');
-  assert.deepEqual(payload.result.evidence.sources, ['EXTERNAL_MANUAL_REFERENCE', 'NHTSA_BULK']);
+  // evidence.sources is a machine enum list: IDs are preserved.
+  assert.deepEqual(payload.result.evidence.sources, ['LEMON_MANUALS', 'NHTSA_BULK']);
+  // Citation-level source fields are still neutralized.
+  assert.equal(payload.result.evidence.oem[0].source, 'EXTERNAL_MANUAL_REFERENCE');
   assert.match(payload.result.notes, /check the battery/);
+});
+
+test('deep payload sanitizer keeps internal source-health IDs but scrubs URLs and branding there', () => {
+  const payload = sanitizeUserFacingPayload({
+    result: {
+      evidence: {
+        sourceHealth: {
+          policy: 'NO_SINGLE_EXTERNAL_SOURCE_REQUIRED',
+          entries: [
+            { source: 'LEMON_MANUALS', status: 'SKIPPED', sourceClass: 'OPTIONAL_EXTERNAL_REFERENCE', reason: 'LEMON Manuals disabled', url: EXAMPLE_LEMON_URL },
+            { source: 'LEMON_TSB_CORPUS', status: 'SKIPPED', sourceClass: 'OPTIONAL_EXTERNAL_REFERENCE' },
+            { source: 'NHTSA_BULK', status: 'AVAILABLE', url: 'https://static.nhtsa.gov/odi/tsbs/2017/MC-1.pdf' }
+          ]
+        },
+        evidenceSources: ['LEMON_TSB_CORPUS', EXAMPLE_LEMON_URL],
+        scanTelemetry: { source: 'vehicle_tsb_corpus', rowsScanned: 3 },
+        sourceRules: { source: 'LEMON_MANUALS', note: 'see lemon-manuals.la/Kia' }
+      }
+    }
+  });
+  const ev = payload.result.evidence;
+  assert.deepEqual(ev.sourceHealth.entries.map(e => [e.source, e.status]), [
+    ['LEMON_MANUALS', 'SKIPPED'], ['LEMON_TSB_CORPUS', 'SKIPPED'], ['NHTSA_BULK', 'AVAILABLE']
+  ]);
+  assert.equal(ev.sourceHealth.entries[0].url, '');
+  assert.equal(ev.sourceHealth.entries[2].url, 'https://static.nhtsa.gov/odi/tsbs/2017/MC-1.pdf');
+  assert.doesNotMatch(ev.sourceHealth.entries[0].reason, LEMON_BRAND);
+  assert.deepEqual(ev.evidenceSources, ['LEMON_TSB_CORPUS']);
+  assert.equal(ev.scanTelemetry.source, 'vehicle_tsb_corpus');
+  assert.equal(ev.sourceRules.source, 'LEMON_MANUALS');
+  const text = JSON.stringify(payload);
+  assert.doesNotMatch(text, LEMON_HOST);
+  assert.doesNotMatch(withoutInternalSourceIds(text), LEMON_BRAND);
 });
 
 // ---------------------------------------------------------------------------
@@ -386,8 +428,11 @@ test('/api/diagnose knownIssues and evidence contain no lemon host or branding',
       assert.equal(response.status, 200);
       const raw = await response.text();
       assert.doesNotMatch(raw, LEMON_HOST);
-      assert.doesNotMatch(raw, LEMON_BRAND);
+      assert.doesNotMatch(withoutInternalSourceIds(raw), LEMON_BRAND);
       const body = JSON.parse(raw);
+      assert.doesNotMatch(JSON.stringify(body.result.knownIssues), LEMON_BRAND);
+      assert.doesNotMatch(JSON.stringify(body.result.evidence.oem), LEMON_BRAND);
+      assert.doesNotMatch(JSON.stringify(body.result.evidence.tsbs), LEMON_BRAND);
       const knownIssues = body.result.knownIssues;
       assert.equal(knownIssues.length, 2);
       // Bulletin number already appears in the title, so no duplicate suffix and no URL.
