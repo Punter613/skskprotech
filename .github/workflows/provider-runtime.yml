@@ -163,6 +163,7 @@ jobs:
         with:
           db-key: ${{ secrets.SKSK_CI_SUPABASE_SERVICE_ROLE_KEY }}
           groq-key: ${{ secrets.SKSK_CI_GROQ_API_KEY }}
+          google-key: ${{ secrets.SKSK_CI_GOOGLE_API_KEY }}
 
       - name: Wait for exact Render preview head
         if: env.NO_PREVIEW_WAIVER != 'true' && env.NO_PREVIEW_WAIVER_237 != 'true'

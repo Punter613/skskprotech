@@ -7,6 +7,9 @@ inputs:
   groq-key:
     required: true
     description: CI provider credential
+  google-key:
+    required: false
+    description: Optional CI Gemini provider credential
 runs:
   using: composite
   steps:
@@ -19,6 +22,7 @@ runs:
       env:
         SUPABASE_SERVICE_ROLE_KEY: ${{ inputs.db-key }}
         GROQ_API_KEY: ${{ inputs.groq-key }}
+        GOOGLE_API_KEY: ${{ inputs.google-key }}
       run: |
         set -euo pipefail
         test "$(git rev-parse HEAD)" = "$HEAD_SHA"
