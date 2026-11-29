@@ -7,6 +7,7 @@ const CONFIGURATION_STATUS = Object.freeze({
 });
 
 const COMPONENT_RULES = Object.freeze([
+  { key: 'IDLE_AIR_CONTROL', family: 'ENGINE', proof: 'PRESENCE', pattern: /\b(?:idle air control(?: valve| motor)?|IAC(?: valve| motor)?|fast[- ]idle valve)\b/i },
   {
     key: 'CENTER_SUPPORT_BEARING',
     family: 'DRIVELINE',
@@ -232,6 +233,13 @@ function applyComponentApplicabilityGuard(result = {}, boundary = {}, context = 
     return qualifyTest(test, rules);
   }).filter(Boolean);
 
+  const filterAdvice = values => (Array.isArray(values) ? values : []).filter(item => {
+    const rules = unresolvedRules(item, boundary, mechanicObservations);
+    rules.forEach(rule => guardedKeys.add(rule.key));
+    return !rules.length;
+  });
+  const repairSteps = filterAdvice(result.repairSteps);
+  const proTips = filterAdvice(result.proTips);
   const guardApplied = guardedKeys.size > 0 || (Array.isArray(boundary.contradictions) && boundary.contradictions.length > 0);
   const warning = guardedKeys.size
     ? 'Component-specific diagnosis was bounded because exact vehicle fitment has not been established. Verify VIN/configuration or physically establish that the component is present before promoting it as the diagnosis.'
@@ -247,6 +255,8 @@ function applyComponentApplicabilityGuard(result = {}, boundary = {}, context = 
       probability,
       recommendedTests,
       additionalChecks,
+      repairSteps,
+      proTips,
       notes,
       diagnosticConfidence: lowerConfidence(result.diagnosticConfidence, primaryRules.length > 0 || (boundary.contradictions || []).length > 0),
       vehicleConfiguration: {

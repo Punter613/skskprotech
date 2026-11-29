@@ -315,3 +315,23 @@ test('flashing MIL route overrides unsafe provider advice and survives provider 
     restores.reverse().forEach(restore => restore());
   }
 });
+
+test('initial diagnosis bounds unsupported components and prioritizes verified cylinder tests', async () => {
+  const capture = {providerText: JSON.stringify({...JSON.parse(diagnosticPayload), primaryCause:'Failed IAC valve', recommendedTests:['Inspect fast-idle valve'], proTips:['Clean IAC valve']})};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  try {
+    await withServer(require(routePath), async base => {
+      for (const verified of [false,true]) {
+        const response = await fetch(base+'/api/diagnose',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(baseRequest({vin:'',vehicle:{year:2007,make:'Ford',model:'F-150',engine:'5.4L'},customerStates:['rough idle'],mechanicNotices:[],dtcEvidence:[{code:'P0304',source:verified?'SCAN_TOOL':'MANUAL',verified}]}))});
+        assert.equal(response.status,200);
+        const {result} = await response.json();
+        assert.doesNotMatch(result.primaryCause,/IAC/i);
+        assert.equal(result.proTips.length,0);
+        assert.match(result.recommendedTests[0],verified?/cylinder 4/i:/confirm entered codes/i);
+        assert.match(result.recommendedTests.at(-1),/if equipped/i);
+      }
+    });
+  } finally { delete require.cache[routePath]; restores.reverse().forEach(restore=>restore()); }
+});
