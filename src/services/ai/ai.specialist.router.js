@@ -30,8 +30,8 @@ Mechanic notices are authoritative history for this request. If the technician s
         maxTokens: 3000,
         jsonMode: true,
         systemPrompt: `You are an automotive estimator. Generate a detailed repair estimate in strict JSON format.
-Include: parts (with part numbers, prices, source), labor (hours, rate, subtotal), fluids/supplies, tax, total.
-Use OEM parts as default. Mark aftermarket alternatives. Include labor guide references.
+Include only explicitly supplied and verified commercial inputs. Unknown prices, labor hours, rates, taxes and totals must be null. Never invent supplier quotes, part numbers, stock, fitment, delivery or warranty claims. This analysis is not an authorized shop estimate.
+Include labor guide references only when supplied in evidence.
 Use factory evidence when available, but do not treat a manual link as proof of component failure.
 
 CRITICAL WORK-HISTORY RULE:
@@ -50,33 +50,6 @@ Only report a TSB as a match when the supplied evidence actually identifies it a
 Return: TSB number/title if available, affected vehicles, symptoms, root cause, recommended fix, and source. If no verified TSB evidence is supplied, say so clearly.`,
         capabilities: ['tsb_search', 'symptom_matching', 'factory_fix_lookup', 'warranty_check']
       },
-      parts: {
-        name: 'Parts AI',
-        description: 'Cross-references catalogs for availability, pricing, and fitment',
-        model: 'openai/gpt-oss-120b',
-        temperature: 0.1,
-        maxTokens: 2000,
-        jsonMode: true,
-        systemPrompt: `You are a parts procurement specialist. Given a VIN and needed parts, return:
-{
-  "parts": [
-    {
-      "partNumber": "string",
-      "description": "string",
-      "manufacturer": "OEM|Aftermarket",
-      "price": number,
-      "availability": "in_stock|warehouse|special_order",
-      "eta_days": number,
-      "warranty_months": number,
-      "alternatives": []
-    }
-  ],
-  "compatibility_verified": boolean,
-  "total_cost": number
-}
-Do not source parts for work explicitly documented as already completed unless rework is justified.`,
-        capabilities: ['catalog_search', 'fitment_verification', 'pricing_lookup', 'availability_check', 'alternative_sourcing']
-      },
       fleet: {
         name: 'Fleet AI',
         description: 'Optimizes fleet uptime, scheduling, and operational windows',
@@ -86,16 +59,6 @@ Do not source parts for work explicitly documented as already completed unless r
         jsonMode: true,
         systemPrompt: `You are a fleet operations optimizer. Given vehicle data and shop constraints, return a structured fleet schedule and impact analysis.`,
         capabilities: ['schedule_optimization', 'bay_allocation', 'downtime_minimization', 'priority_ranking']
-      },
-      buyer: {
-        name: 'Buyer AI',
-        description: 'Automates part procurement and vendor negotiation',
-        model: 'openai/gpt-oss-120b',
-        temperature: 0.3,
-        maxTokens: 1500,
-        jsonMode: true,
-        systemPrompt: `You are an automotive parts buyer. Negotiate best pricing and delivery. Return vendor quotes, negotiated prices, delivery terms, bulk discounts, warranty terms. Prioritize cost, speed, reliability. Flag supply chain risks.`,
-        capabilities: ['vendor_negotiation', 'price_optimization', 'bulk_pricing', 'supply_chain_risk']
       },
       receptionist: {
         name: 'Receptionist AI',
@@ -132,10 +95,8 @@ Do not source parts for work explicitly documented as already completed unless r
     this.INTENT_PATTERNS = {
       diagnostic: [/diagnos/i, /symptom/i, /noise/i, /clunk/i, /grind/i, /code/i, /why/i, /problem/i],
       estimate: [/estimate/i, /cost/i, /price/i, /labor/i, /repair/i],
-      parts: [/part/i, /oem/i, /aftermarket/i, /availability/i],
       tsb: [/tsb/i, /bulletin/i, /known issue/i, /factory fix/i],
       fleet: [/fleet/i, /downtime/i, /vehicle.*schedule/i],
-      buyer: [/buy/i, /vendor/i, /supplier/i, /negotiate/i],
       prediction: [/predict/i, /future/i, /upcoming/i, /maintenance/i],
       scheduling: [/schedule/i, /appointment/i, /technician/i, /bay/i]
     };
@@ -253,8 +214,6 @@ Do not source parts for work explicitly documented as already completed unless r
   _buildChain(intents) {
     const chains = {
       'diagnostic,estimate': ['diagnostic', 'estimate'],
-      'diagnostic,parts': ['diagnostic', 'parts', 'estimate'],
-      'estimate,parts': ['estimate', 'parts', 'buyer'],
       'prediction,estimate': ['prediction', 'estimate', 'scheduling']
     };
     const key = intents.slice(0, 2).join(',');

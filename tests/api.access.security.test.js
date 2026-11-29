@@ -291,12 +291,9 @@ test('testing key is isolated from shop routes and accepted only by dedicated te
 test('production server protects stateful shop routes with the shared auth contract', () => {
   const server = fs.readFileSync(path.join(__dirname, '../api/server.js'), 'utf8');
   for (const route of [
-    "app.use('/api/scrape', requireApiAccess, scrapeRouter);",
-    "app.use('/api/parts', requireApiAccess, partsRouter);",
     "app.use('/api/jobs', requireApiAccess, jobsRouter);",
     "app.use('/api/estimateHeuristic', requireApiAccess, estimateLifecycle, estimateHeuristic);",
     "app.use('/api/fleet', requireApiAccess, fleetRouter);",
-    "app.use('/api/buyer', requireApiAccess, require('../src/routes/buyer'));"
   ]) assert.ok(server.includes(route), route);
   assert.equal(server.includes("app.use('/api/invoice'"), false, 'retired generic invoice route must stay unmounted');
 });

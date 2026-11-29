@@ -79,10 +79,7 @@ app.use(express.urlencoded({ extended: true }));
 const diagnose = require('../src/routes/diagnose');
 const estimateHeuristic = require('../src/routes/estimate.authorized');
 const oemRouter = require('../src/routes/oem');
-const scrapeRouter = require('../src/routes/scrape');
-const partsRouter = require('../src/routes/parts');
 const jobsRouter = require('../src/routes/jobs.protected');
-const partsLookupRouter = require('../src/routes/partsLookup');
 const fleetRouter = require('../src/routes/fleet');
 const vehicleRouter = require('../src/routes/vehicle');
 const quickAskRouter = require('../src/routes/quick.ask');
@@ -98,8 +95,6 @@ const {
   estimateLifecycle
 } = require('../src/middleware/job.lifecycle.middleware');
 
-app.use('/api/scrape', requireApiAccess, scrapeRouter);
-app.use('/api/parts', requireApiAccess, partsRouter);
 app.use('/api/jobs', requireApiAccess, jobsRouter);
 
 app.use('/api/diagnose', ...protectAi, diagnosisLifecycle, diagnose);
@@ -110,7 +105,6 @@ app.use('/api/test/diagnose', requireGuestDiagnosisKey,
 app.use('/api/estimateHeuristic', requireApiAccess, estimateLifecycle, estimateHeuristic);
 
 app.use('/api/translate', ...protectAi, require('../src/routes/translate'));
-app.use('/api/parts-lookup', requireApiAccess, partsLookupRouter);
 app.use('/api/fleet', requireApiAccess, fleetRouter);
 app.use('/api/vehicle', requireApiAccess, vehicleRouter);
 app.use('/api/quick-ask', ...protectAi, quickAskRouter);
@@ -118,7 +112,6 @@ app.use(oemRouter);
 
 // ─── SKSK MODULE REBUILD ADDITIONS (As Clean Side-by-Side Lanes) ───
 app.use('/api/intelligence', ...protectAi, require('../src/routes/intelligence.routes'));
-app.use('/api/buyer', requireApiAccess, require('../src/routes/buyer'));
 
 // Procurement checkout retired (SEC-01). Stripe webhook remains mounted above.
 

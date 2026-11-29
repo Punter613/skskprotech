@@ -82,6 +82,13 @@ for (const configured of [false, true]) {
         assert.equal(response.status, 404);
         assert.deepEqual(await response.json(), { success: false, error: 'Not found' });
       }
+      for (const route of ['/api/parts/search', '/api/scrape', '/api/buyer/evaluate', '/api/parts-lookup']) {
+        for (const headers of [{}, {'x-sksk-api-key': 'synthetic-shop-key'}, {'x-sksk-api-key': 'wrong-key'}]) {
+          const response = await post(route, JSON.stringify({year: 2020, make: 'Ford', model: 'Focus', partType: 'pads', keyword: 'pads', name: 'pads', mileage: 100000, askingPrice: 5000}), headers);
+          assert.equal(response.status, 404, route);
+          assert.deepEqual(await response.json(), {success: false, error: 'Not found'});
+        }
+      }
       const body = JSON.stringify({ id: 'evt_test', type: 'checkout.session.completed' });
       const timestamp = Math.floor(Date.now() / 1000);
       const sign = secret => 't=' + timestamp + ',v1=' + crypto.createHmac('sha256', secret).update(timestamp + '.' + body).digest('hex');
