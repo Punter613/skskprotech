@@ -1,7 +1,10 @@
 'use strict';
 const express = require('express');
 const { randomUUID } = require('node:crypto');
-const fields = new Set(['vehicle','complaint','suggestedTest','usefulTest','wrongTest','excessiveCertainty','confirmedRepair']);
+const fields = new Set(['vehicle','complaint','suggestedTest','usefulTest','wrongTest','excessiveCertainty','confirmedRepair','traceId']);
+// Matches the id /api/diagnose emits: 'TR-' + Date.now() in uppercase hex (src/routes/diagnose.js).
+const TRACE_ID = /^TR-[0-9A-F]{8,16}$/;
+const TRACE_ID_MAX = 19;
 const vehicleFields = new Set(['year','make','model','engine']);
 const sensitive = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|\b(?:\d[ .()-]?){10,}\b|\b[A-HJ-NPR-Z0-9]{17}\b/i;
 function clean(value, max) {
@@ -21,6 +24,13 @@ function validate(body) {
   if (!result.excessiveCertainty && !['suggestedTest','usefulTest','wrongTest','confirmedRepair'].some(k => result[k])) throw new Error('Feedback required');
   return result;
 }
+// Optional link to the diagnosis being graded. Client-supplied and unverified:
+// it only lets a reviewer find the matching trace; it proves nothing about content.
+function validateTraceId(body) {
+  if (body.traceId === undefined) return undefined;
+  if (typeof body.traceId !== 'string' || body.traceId.length > TRACE_ID_MAX || !TRACE_ID.test(body.traceId)) throw new Error('Invalid trace id');
+  return body.traceId;
+}
 async function persist(row) {
   const FeedbackSupabaseAdapter = require('../core/learning/feedback.supabase.adapter');
   await new FeedbackSupabaseAdapter().savePendingGuestFeedback(row);
@@ -29,12 +39,15 @@ function createFeedbackRouter(save = persist) {
   const router = express.Router();
   router.post('/', async (req,res) => {
     let feedback;
-    try { feedback = validate(req.body); } catch { return res.status(400).json({success:false,error:'Invalid feedback; use vehicle and technical details only, without personal information'}); }
+    let traceId;
+    try { feedback = validate(req.body); traceId = validateTraceId(req.body); } catch { return res.status(400).json({success:false,error:'Invalid feedback; use vehicle and technical details only, without personal information'}); }
     const id = randomUUID();
-    try { await save({id,feedback,status:'pending_review'}); }
+    const row = {id,feedback,status:'pending_review'};
+    if (traceId) row.traceId = traceId;
+    try { await save(row); }
     catch { return res.status(503).json({success:false,error:'Feedback storage unavailable'}); }
     return res.status(201).json({success:true,id,status:'pending_review'});
   });
   return router;
 }
-module.exports = { createFeedbackRouter, validate };
+module.exports = { createFeedbackRouter, validate, validateTraceId };
