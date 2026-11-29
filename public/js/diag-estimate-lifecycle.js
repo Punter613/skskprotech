@@ -181,12 +181,69 @@
     });
   }
 
+  // Mirrors the server's drive-required filter (src/core/orchestrator/reported.safety.js).
+  // Defence in depth: under a DO NOT DRIVE lock no step that needs the vehicle moving is shown.
+  const DRIVE_REQUIRED = /\b(?:road[- ]?test(?:s|ed|ing)?|test[- ]?driv(?:e|es|ing|en)|drive[- ]?cycles?|driv(?:e|ing|en)\s+(?:it|the (?:vehicle|car|truck|suv)|home|normally|gently|carefully|slowly|to)|(?:while|when|during)\s+driving|continue\s+(?:to\s+)?driv|keep\s+driving|(?:safe|ok|okay|fine)\s+to\s+drive|can\s+(?:still\s+)?be\s+driven|driv(?:e)?able|on the road|highway|at speed|\d+\s*mph|under load|brake[- ]torque|power[- ]brake|stall[- ]test)\b/i;
+  const SAFETY_UNAVAILABLE = 'Diagnosis unavailable right now; safety guidance above stands.';
+  const LOCKED_LISTS = ['recommendedTests', 'secondaryCauses', 'repairSteps', 'proTips', 'knownIssues', 'additionalChecks'];
+
+  function withoutDriveSteps(result) {
+    const out = { ...result };
+    for (const key of LOCKED_LISTS) {
+      out[key] = (Array.isArray(result[key]) ? result[key] : []).filter(item => typeof item === 'string' && !DRIVE_REQUIRED.test(item));
+    }
+    out.probability = (Array.isArray(result.probability) ? result.probability : []).filter(p => p && typeof p.cause === 'string' && !DRIVE_REQUIRED.test(p.cause));
+    return out;
+  }
+
+  // Persistent, non-dismissable DO NOT DRIVE lock. It sits outside the result card so
+  // re-rendering the diagnosis never removes it; textContent only.
+  function showSafetyLock(card, warning, note) {
+    let lock = byId('skskSafetyLock');
+    if (!lock && card?.parentNode) {
+      lock = document.createElement('div');
+      lock.id = 'skskSafetyLock';
+      lock.className = 'safety-banner';
+      lock.setAttribute('role', 'alert');
+      const title = document.createElement('div');
+      title.textContent = '⛔ DO NOT DRIVE';
+      const text = document.createElement('div');
+      text.id = 'skskSafetyLockText';
+      const sub = document.createElement('div');
+      sub.id = 'skskSafetyLockNote';
+      lock.append(title, text, sub);
+      card.parentNode.insertBefore(lock, card);
+    }
+    if (!lock) return;
+    const text = byId('skskSafetyLockText');
+    if (warning) text.textContent = warning;
+    else if (!text.textContent) text.textContent = 'Critical safety symptom reported. Do not drive this vehicle; arrange towing or a stationary professional inspection.';
+    byId('skskSafetyLockNote').textContent = note || 'The diagnosis below is a hypothesis for stationary inspection only. It does not make the vehicle safe to drive.';
+  }
+
+  function clearSafetyLock() {
+    byId('skskSafetyLock')?.remove();
+  }
+
+  function showSafetyOnly(card, detail) {
+    setSession(ACTIVE_JOB_KEY, '');
+    setSession(VERIFIED_JOB_KEY, '');
+    showSafetyLock(card, null, SAFETY_UNAVAILABLE);
+    if (card) {
+      card.className = 'result-card visible error';
+      card.textContent = SAFETY_UNAVAILABLE + (detail ? ` (${detail})` : '') + ' No repair authorization. Estimate locked.';
+    }
+    card?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
   async function runProtectedDiagnosis(button) {
     setLoading(button, true);
     setSession(ACTIVE_JOB_KEY, '');
     setSession(VERIFIED_JOB_KEY, '');
     const card = byId('diagnoseResult');
     if (card) card.className = 'result-card';
+    clearSafetyLock();
+    let locked = false;
 
     try {
       const dsField = byId('diagSymptoms');
@@ -194,18 +251,19 @@
       if (observations.symptoms.length || observations.notes.length) {
         const triage = await postJson(`${API_BASE}/api/safety-triage`, observations);
         if (triage.triggered) {
-          setSession(ACTIVE_JOB_KEY, '');
-          setSession(VERIFIED_JOB_KEY, '');
-          if (card) {
-            card.className = 'result-card visible error';
-            card.textContent = 'Safety triage only — ' + triage.result.safetyWarning + ' No diagnosis or repair authorization. Estimate locked.';
-          }
-          card?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-          return;
+          // Safety first: the deterministic warning shows now (no AI needed) and stays;
+          // the diagnosis still runs and renders underneath it.
+          locked = true;
+          showSafetyLock(card, triage.result?.safetyWarning, 'Diagnosis is still running; it will appear below this warning.');
+          byId('skskSafetyLock')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
       }
       if (dsField && dsField.value.trim() && dsField.dataset.aiTranslated !== '1') {
-        await translateCustomerSpeak('diagSymptoms', byId('btnTranslateDiag'), { silent: true });
+        try {
+          await translateCustomerSpeak('diagSymptoms', byId('btnTranslateDiag'), { silent: true });
+        } catch (err) {
+          if (!locked) throw err;
+        }
       }
 
       let keywords = [];
@@ -223,13 +281,31 @@
         keywords
       };
 
-      const data = await postJson(`${API_BASE}/api/diagnose`, payload);
+      let data;
+      try {
+        data = await postJson(`${API_BASE}/api/diagnose`, payload);
+      } catch (err) {
+        if (!locked) throw err;
+        showSafetyOnly(card, err.message);
+        return;
+      }
+      const raw = data.result || {};
+      if (raw.driveDisposition === 'DO_NOT_DRIVE' || raw.safetyTriage === 'DETERMINISTIC') {
+        if (!locked) showSafetyLock(card, raw.safetyWarning);
+        locked = true;
+      }
+      if (locked && raw.diagnosisGenerated === false) {
+        showSafetyOnly(card);
+        return;
+      }
       if (!data.jobId) throw new Error('Diagnosis returned without a job ID; verification cannot continue safely.');
 
+      const result = locked ? withoutDriveSteps(raw) : raw;
+      if (locked) showSafetyLock(card, null);
       setSession(ACTIVE_JOB_KEY, data.jobId);
       setSession(VERIFIED_JOB_KEY, '');
-      renderDiagnose(data.result || {});
-      appendVerificationPanel(data.result || {}, data.jobId);
+      renderDiagnose(result);
+      appendVerificationPanel(result, data.jobId);
       card?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } catch (err) {
       showCardError('diagnoseResult', err.message || 'Diagnosis failed');
@@ -315,6 +391,7 @@
 
     const clearButton = event.target.closest?.('#btnClearJob');
     if (clearButton) {
+      clearSafetyLock();
       setSession(ACTIVE_JOB_KEY, '');
       setSession(VERIFIED_JOB_KEY, '');
     }
