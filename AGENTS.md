@@ -6,7 +6,6 @@
 - Do not create new Supabase client instances in other files.
 
 ## Testing
-- Use `scripts/generate_random_test.js` to run randomized end-to-end tests on the `/api/full-estimate` pipeline.
 - Use `tests/testForemanPipeline.js` for AI structure validation. This test requires `GROQ_API_KEY` and is intentionally excluded from credential-free CI.
 
 ## Merge Gate — Runtime Verification Required

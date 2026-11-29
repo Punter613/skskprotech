@@ -149,7 +149,13 @@ function buildDiagnosticEvidencePacket(input = {}) {
     vehicleProfile: compactDeterministicProfile(resolvedDeterministicProfile),
     safetyTriggered: input.localSafetyTriggered === true,
     safetyNotes: boundedText(input.safetyNotes || '', 800),
-    matchedPatterns: boundedList(input.matchedPatterns || [], 12, 240)
+    matchedPatterns: boundedList(input.matchedPatterns || [], 12, 240),
+    knownPatternHypotheses: (Array.isArray(input.knownPatternHypotheses) ? input.knownPatternHypotheses : []).slice(0, 12).map(hit => ({
+      source: 'KNOWN_PATTERN_HYPOTHESIS',
+      patternId: boundedText(hit.patternId, 80),
+      patternName: boundedText(hit.patternName, 160),
+      possibleCause: boundedText(hit.possibleCause, 400)
+    }))
   };
 
   const contradictions = [];

@@ -111,12 +111,14 @@ test('componentData outside vehicle is ignored', { concurrency: false }, async (
   assert.equal(body.result.tagStatus, 'NO_MEASUREMENTS'); assert.equal(body.result.urgency, 'monitor');
 });
 
-test('local-pattern early return still gets TAG and never calls AI', { concurrency: false }, async () => {
+test('local-pattern hypothesis reaches AI and independent critical measurement still triggers TAG', { concurrency: false }, async () => {
   const { body, capture } = await post(
     base({ componentData: { tires: { treadDepth32nds: 1.5 } } }),
     { patternHit: { patternName: 'Known pattern', primaryCause: 'Known cause', likelihood: 90, linkProtocol: 'x' } }
   );
-  assert.equal(capture.payload, undefined, 'AI must not run on a local-pattern hit');
+  assert.ok(capture.payload, 'AI must run on a local-pattern hit');
+  assert.equal(packetFrom(capture).deterministic.knownPatternHypotheses[0].source, 'KNOWN_PATTERN_HYPOTHESIS');
+  assert.equal(body.result.urgency, 'immediate');
   assert.equal(body.result.tagStatus, 'CHECKED'); assert.equal(body.result.tagOverrides[0].component, 'tires');
   assert.equal(body.result.safetyRisk, true);
 });

@@ -111,7 +111,6 @@ function getVehicleRiskProfile(vehicle = {}, vin = '') {
   const model = normalizeVehicleToken(vehicle.model);
   const trim = (vehicle.trim || '').toLowerCase();
   const year = parseInt(vehicle.year) || 0;
-  const cleanVin = (vin || '').toUpperCase().trim();
 
   for (const profile of Object.values(VEHICLE_FLEET_DB)) {
     const profileMake = normalizeVehicleToken(profile.make);
@@ -123,9 +122,12 @@ function getVehicleRiskProfile(vehicle = {}, vin = '') {
     if (makeMatch && modelMatch) {
       if (year >= profile.minYear && year <= profile.maxYear) {
         // If we have engine specific info, try to match it
-        const engineInfo = (trim + ' ' + (vehicle.engine || '')).toLowerCase();
+        const engineInfo = String(vehicle.engine || trim).toLowerCase();
+        const displacement = engineInfo.match(/\b\d+\.\d+(?!\d)/g) || [];
+        const expected = profile.engineCode.match(/\b\d+\.\d+(?!\d)/)?.[0];
+        if (displacement.length && displacement.some(value => value !== expected)) continue;
 
-        if (engineInfo.includes('5.4') || engineInfo.includes('triton') || cleanVin.includes('5.4')) {
+        if (engineInfo.includes('5.4') || engineInfo.includes('triton')) {
           if (profile.engineCode.includes('3V')) return profile;
         }
         if (engineInfo.includes('5.3') || engineInfo.includes('vortec') || engineInfo.includes('afm')) {
@@ -150,7 +152,8 @@ function getVehicleRiskProfile(vehicle = {}, vin = '') {
           if (profile.engineCode.includes('DPS6')) return profile;
         }
 
-        return profile;
+        // Unknown or incompatible engine: do not inherit a platform profile.
+        continue;
       }
     }
   }

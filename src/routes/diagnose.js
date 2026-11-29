@@ -5,7 +5,6 @@ const { aiChat } = require('../services/ai/aiClient');
 const { calibrateProbabilityArray } = require('../core/metrics/index');
 const { getVehicleRiskProfile } = require('../knowledge/vehicle.risk.table');
 const { findKnownPatterns } = require('../knowledge/failure.patterns');
-const { getLocalProcedure } = require('../knowledge/procedure.data');
 const { applyCompletedWorkGuard } = require('../core/orchestrator/completed.work.guard');
 const { applyDiagnosticStageGuard } = require('../core/orchestrator/diagnostic.stage.guard');
 const { evaluateTag, applyTagOverlay } = require('../core/orchestrator/tag.overlay');
@@ -122,15 +121,13 @@ router.post('/', async (req, res) => {
     else if (tagResult.overrides.length) executionTrace.log('TAG_OVERRIDE', `${tagResult.overrides.length} safety rule(s) triggered`);
 
     const localProfile = getVehicleRiskProfile(resolvedVehicle, vin);
-    const platformHits = findKnownPatterns(localProfile, targetSymptoms, targetCodes);
-    if (platformHits && platformHits.length > 0) {
-      const hit = platformHits[0]; const procedureSpecs = getLocalProcedure(hit.linkProtocol);
-      executionTrace.log('LOCAL_MATCH', `Deterministic hit: ${hit.patternName}`);
-      const rawTips = procedureSpecs && procedureSpecs.criticalSpecs ? [procedureSpecs.criticalSpecs.torqueSequence, procedureSpecs.criticalSpecs.antiseizeNote] : [];
-      const cleanTips = rawTips.filter(Boolean); if (!cleanTips.length) cleanTips.push('Always verify clearance specifications against factory block data prior to teardown.');
-      const localResult = safeResult({ urgency: 'immediate', safetyRisk: true, primaryCause: hit.patternName.toUpperCase(), notes: `Offline deterministic match active. ${hit.primaryCause}`.trim(), diagnosticConfidence: confidence || { percentage: 95, rating: 'HIGH' }, localVehicleTelemetry: withDynamicRisk(localProfile, dynamicRisk), probability: [{ cause: hit.patternName, likelihood: hit.likelihood }], recommendedTests: procedureSpecs ? procedureSpecs.clearanceSteps : [], repairSteps: [], proTips: cleanTips, dtcProvenance: { ...dtcProvenance, records: publicDtcEvidence(normalizedDtcEvidence) } });
-      return res.json({ success: true, result: applyTagOverlay(localResult, tagResult), traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
-    }
+    const knownPatternHypotheses = findKnownPatterns(localProfile, targetSymptoms, targetCodes).map(hit => ({
+      source: 'KNOWN_PATTERN_HYPOTHESIS',
+      patternId: hit.patternId,
+      patternName: hit.patternName,
+      possibleCause: hit.primaryCause
+    }));
+    if (knownPatternHypotheses.length) executionTrace.log('LOCAL_HYPOTHESES', 'Known patterns supplied as unverified candidates.');
 
     const inputMake = (resolvedVehicle.make || '').toLowerCase(); const inputModel = (resolvedVehicle.model || '').toLowerCase(); const profileId = profile ? profile.vehicleId : '';
     let isProfileValidContext = false;
@@ -167,6 +164,7 @@ router.post('/', async (req, res) => {
       localSafetyTriggered,
       safetyNotes,
       matchedPatterns,
+      knownPatternHypotheses,
       symptomTelemetry,
       oemReferences,
       tsbReferences: relevantTsbs,
@@ -193,6 +191,7 @@ RULES:
 - Treat DIAGNOSTIC_EVIDENCE_PACKET_V2 as the sole structured case context for reasoning.
 - Evidence source health is retrieval telemetry, not vehicle evidence. An unavailable/disabled source is not evidence that a fault is absent and must never block diagnostic reasoning from the evidence that remains.
 - No single external manual provider is required. Continue from trusted measurements, mechanic observations, deterministic knowledge, stored official bulletins, and any other available sources.
+- KNOWN_PATTERN_HYPOTHESIS entries are historical candidates only, not case evidence, measured confidence, or confirmation. Use them to suggest discriminating tests; never set immediate urgency or safetyRisk solely from a pattern. Independent current-case evidence is required.
 - EVIDENCE HIERARCHY: trusted measurements and deterministic knowledge outrank mechanic observations; mechanic observations outrank customer symptom wording.
 - Customer observations are directional context only and must not override trusted measurements or deterministic evidence.
 - Never invent a TSB, recall, campaign, measurement, completed repair, or vehicle-specific fact absent from the packet.
@@ -255,7 +254,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     finalResult.diagnosticConfidence = confidence || { percentage: 30, rating: 'LOW' };
     finalResult.localVehicleTelemetry = withDynamicRisk(localProfile, dynamicRisk);
     finalResult.vinManufacturingTelemetry = vinBuildProfile || null;
-    finalResult.injectedFieldProtocols = matchedPatterns || [];
+    finalResult.injectedFieldProtocols = knownPatternHypotheses;
     finalResult.calculatedLaborBreakdown = assemblyData ? assemblyData.breakdowns : [];
     finalResult.partsRiskAnalysis = assemblyData ? assemblyData.partsRisks : [];
     finalResult.dtcProvenance = { ...dtcProvenance, records: publicDtcEvidence(normalizedDtcEvidence) };
