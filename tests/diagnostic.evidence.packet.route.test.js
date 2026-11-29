@@ -51,6 +51,7 @@ function stubs(capture) {
     stubModule('../src/services/ai/aiClient', {
       aiChat: async payload => {
         capture.payload = payload;
+        if (capture.quotaError) throw Object.assign(new Error("429 org_PRIVATE quota exhausted"), {status:429,code:"rate_limit_exceeded"});
         if (capture.providerError) throw new Error("provider unavailable");
         if (capture.providerTimeout) throw Object.assign(new Error("provider timeout"), {code:"ETIMEDOUT"});
         if (capture.providerText !== undefined) return capture.providerText;
@@ -356,6 +357,24 @@ test('vehicle-specific test hypotheses are bounded to matching intake and remain
         if(expected) assert.match(result.recommendedTests.join(' '),expected);
         else assert.doesNotMatch(result.recommendedTests.join(' '),/oil-control ring|fuel pressure retention/i);
       }
+    });
+  } finally { delete require.cache[routePath]; restores.reverse().forEach(restore=>restore()); }
+});
+
+ test('quota exhaustion is a sanitized temporary failure, not a fabricated diagnosis', async () => {
+  const capture = {quotaError:true};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  try {
+    await withServer(require(routePath), async base => {
+      const response = await fetch(base+'/api/diagnose',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(baseRequest())});
+      assert.equal(response.status,503);
+      const body = await response.json();
+      assert.equal(body.code,'PROVIDER_CAPACITY');
+      assert.equal(body.success,false);
+      assert.equal(body.result,undefined);
+      assert.doesNotMatch(JSON.stringify(body),/org_PRIVATE/);
     });
   } finally { delete require.cache[routePath]; restores.reverse().forEach(restore=>restore()); }
 });
