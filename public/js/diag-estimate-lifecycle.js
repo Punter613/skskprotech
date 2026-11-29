@@ -36,7 +36,7 @@
       body: JSON.stringify(payload)
     });
     const data = await readBody(res);
-    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    if (!res.ok) { const e = new Error(data.error || `Request failed (${res.status})`); e.status = res.status; e.code = data.code; throw e; }
     return data;
   }
 
@@ -285,7 +285,15 @@
       try {
         data = await postJson(`${API_BASE}/api/diagnose`, payload);
       } catch (err) {
-        if (!locked) throw err;
+        if (!locked) {
+          if (err.status !== 503 || err.code !== 'PROVIDER_CAPACITY') throw err;
+          const v = payload.vehicle || {};
+          const offline = await postJson(`${API_BASE}/api/offline-assistance`, {vehicle:{...(v.year?{year:v.year}:{}),make:v.make||'',model:v.model||'',engine:v.engine||''},symptoms:payload.symptoms,notes:payload.notes,codes:payload.codes});
+          if (offline.mode !== 'OFFLINE_LIMITED_ASSISTANCE' || offline.diagnosisGenerated !== false || offline.persisted !== false || offline.repairAuthorized !== false) throw new Error('Invalid offline response');
+          if (offline.driveDisposition === 'DO_NOT_DRIVE') { showSafetyLock(card, offline.safety?.safetyWarning); showSafetyOnly(card); return; }
+          if (card) { card.className = 'result-card visible'; card.textContent = ['OFFLINE — LIMITED DIAGNOSTIC ASSISTANCE',offline.notice,...(offline.recommendedTests||[])].filter(Boolean).join(' • '); }
+          return;
+        }
         showSafetyOnly(card, err.message);
         return;
       }

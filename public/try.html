@@ -176,6 +176,14 @@
         });
         data = await response.json();
          displayedTraceId = String(data.traceLog?.traceId || data.trace || '');
+        if (!locked && response.status === 503 && data.code === 'PROVIDER_CAPACITY') {
+          const offlineResponse = await fetch('/api/test/offline-assistance', {method:'POST',headers:{'Content-Type':'application/json','X-SKSK-API-Key':key},body:JSON.stringify({vehicle,symptoms:payload.symptoms,mechanicNotices:payload.mechanicNotices,obdCodes:payload.obdCodes}),signal:AbortSignal.timeout(10000)});
+          const offline = await offlineResponse.json();
+          if (!offlineResponse.ok || offline.mode !== 'OFFLINE_LIMITED_ASSISTANCE' || offline.diagnosisGenerated !== false || offline.persisted !== false || offline.repairAuthorized !== false) throw new Error('Offline assistance unavailable');
+          if (offline.driveDisposition === 'DO_NOT_DRIVE') { locked = true; lockSafety(offline.safety?.safetyWarning, UNAVAILABLE); $('status').textContent = 'DO NOT DRIVE. No shop job was created.'; return; }
+          $('status').textContent = ['OFFLINE — LIMITED DIAGNOSTIC ASSISTANCE',offline.notice,...(offline.recommendedTests||[])].filter(Boolean).join(' • ');
+          return;
+        }
         if (!response.ok || !data.success) {
           const reason = data.details || data.error || `HTTP ${response.status}`;
           failure = response.status === 400 ? `Request rejected (HTTP 400): ${reason}` : reason;
