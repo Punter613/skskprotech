@@ -38,6 +38,8 @@
       <div><label for="make">Make</label><input id="make" maxlength="60" placeholder="Kia"></div>
       <div><label for="model">Model</label><input id="model" maxlength="60" placeholder="Sorento"></div>
     </div>
+    <label for="engine">Engine size / type (optional)</label>
+    <input id="engine" maxlength="60" placeholder="5.0L V8, 3.8L V6, 2.0L Turbo">
     <label for="symptoms">What is the vehicle doing?</label>
     <textarea id="symptoms" required maxlength="960" placeholder="Engine stumbles when idling and hesitates on acceleration."></textarea>
     <details><summary>Optional details: VIN, mileage, codes, observations</summary>
@@ -59,6 +61,7 @@
     <h3>Next verification tests</h3><ul id="tests"></ul>
     <h3>Other possibilities</h3><ul id="alternatives"></ul>
     <h3>Known-pattern hypotheses</h3><ul id="patterns"></ul>
+    <h3>Prior shop-confirmed cases — historical only</h3><ul id="priorCases"></ul>
     <h3>Excluded OBD codes</h3><ul id="excluded"></ul>
     <h3>Admitted scan-tool evidence</h3><ul id="admitted"></ul>
     <p class="muted">Admitted codes are evidence, not proof of a failed component. Known patterns are historical candidates, not measured confidence.</p>
@@ -69,10 +72,11 @@
   <form id="feedbackForm" class="panel" hidden>
     <h2>Mechanic feedback</h2>
     <p>Technical details only. Do not include names, contact details, VINs, plates or customer information. Feedback awaits owner review.</p>
-    <label for="fbYear">Vehicle (year, make, model)</label>
+    <label for="fbYear">Vehicle (year, make, model, engine)</label>
     <input id="fbYear" type="number" min="1886" required aria-label="Vehicle year">
     <input id="fbMake" maxlength="60" required aria-label="Vehicle make">
     <input id="fbModel" maxlength="60" required aria-label="Vehicle model">
+    <input id="fbEngine" maxlength="60" aria-label="Engine size / type (optional)" placeholder="Engine size / type (optional)">
     <label for="fbComplaint">Complaint</label><textarea id="fbComplaint" required maxlength="500"></textarea>
     <label for="suggestedTest">Suggested test</label><textarea id="suggestedTest" maxlength="500"></textarea>
     <label for="usefulTest">Useful test</label><textarea id="usefulTest" maxlength="500"></textarea>
@@ -100,6 +104,7 @@
     if ($('year').value) vehicle.year = Number($('year').value);
     if ($('make').value.trim()) vehicle.make = $('make').value.trim();
     if ($('model').value.trim()) vehicle.model = $('model').value.trim();
+    if ($('engine').value.trim()) vehicle.engine = $('engine').value.trim();
     const payload = {
       vin: $('vin').value.trim().toUpperCase(), vehicle,
       mileage: Number($('mileage').value || 0),
@@ -126,6 +131,8 @@
       showItems('tests', result.recommendedTests);
       const patterns = Array.isArray(result.injectedFieldProtocols) ? result.injectedFieldProtocols : [];
       showItems('patterns', patterns.filter(p => p?.source === 'KNOWN_PATTERN_HYPOTHESIS').map(p => [p.patternName, p.possibleCause].filter(Boolean).join(' — ')));
+      const prior = (Array.isArray(result.evidence?.priorConfirmedCases) ? result.evidence.priorConfirmedCases : []).filter(c => c?.type === 'PRIOR_CONFIRMED_CASE').slice(0,3).map(c => c.cause);
+      showItems('priorCases', prior.length ? prior : ['No shop-confirmed cases yet']);
       const records = Array.isArray(result.dtcProvenance?.records) ? result.dtcProvenance.records : [];
       showItems('excluded', records.filter(r => r?.verified !== true || r.source !== 'SCAN_TOOL').map(r => r.code + ' — excluded: not verified scan-tool evidence (' + r.source + ')'));
       showItems('admitted', records.filter(r => r?.verified === true && r.source === 'SCAN_TOOL').map(r => r.code));
@@ -137,6 +144,7 @@
       $('fbYear').value = vehicle.year || '';
       $('fbMake').value = vehicle.make || '';
       $('fbModel').value = vehicle.model || '';
+      $('fbEngine').value = vehicle.engine || '';
       // Require a fresh technical-only complaint; do not copy potentially private intake text.
       $('feedbackStatus').textContent = '';
       $('feedbackForm').hidden = false;
@@ -149,6 +157,7 @@
   $('feedbackForm').addEventListener('submit', async event => {
     event.preventDefault();
     const payload = {vehicle:{year:Number($('fbYear').value),make:$('fbMake').value.trim(),model:$('fbModel').value.trim()},complaint:$('fbComplaint').value.trim(),excessiveCertainty:$('excessiveCertainty').checked};
+    if ($('fbEngine').value.trim()) payload.vehicle.engine = $('fbEngine').value.trim();
     for (const field of ['suggestedTest','usefulTest','wrongTest','confirmedRepair']) {
       if ($(field).value.trim()) payload[field] = $(field).value.trim();
     }
