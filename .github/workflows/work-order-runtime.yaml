@@ -163,13 +163,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Checkout exact candidate for CI runtime
-        if: github.event.pull_request.number == 248 && github.event.pull_request.head.repo.full_name == github.repository
+        if: (github.event.pull_request.number == 248 || github.event.pull_request.number == 249) && github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - name: Start exact-head CI backend
-        if: github.event.pull_request.number == 248 && github.event.pull_request.head.repo.full_name == github.repository
+        if: (github.event.pull_request.number == 248 || github.event.pull_request.number == 249) && github.event.pull_request.head.repo.full_name == github.repository
         uses: ./.github/actions/ci-runtime
         with:
           db-key: ${{ secrets.SKSK_CI_SUPABASE_SERVICE_ROLE_KEY }}
