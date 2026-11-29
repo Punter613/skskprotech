@@ -19,6 +19,8 @@ const {
 } = require('../core/evidence/dtc.provenance');
 const { collectVehicleEvidence, selectRelevantTsbs } = require('../services/vehicle.evidence');
 const { resolveVehicleProfile, waitForVehicleWarmup } = require('../services/vehicle.warmup');
+const { BoundedQuickAskRetriever } = require('../core/knowledge/quick.ask.bounded');
+const { buildDtcRetrievalIntent, applyQuickAskRetrievalGuards } = require('../core/knowledge/dtc.retrieval.intent');
 const { assertValidDiagnosticResult } = require('../core/evidence/diagnostic.candidate');
 
 function extractJSON(text) {
@@ -153,7 +155,18 @@ router.post('/', async (req, res) => {
       } catch (err) { executionTrace.log('EVIDENCE_WARN', `Vehicle evidence unavailable: ${err.message}`); }
     }
     const relevantTsbs = selectRelevantTsbs(vehicleEvidence, evidenceContext, 12); const oemReferences = (vehicleEvidence.oem?.references || []).slice(0, 6);
+    let priorConfirmedCases = [];
+    // Advisory retrieval is deliberately outside the AI reasoning and safety path.
+    if (resolvedVehicle?.year && resolvedVehicle?.make && resolvedVehicle?.model) {
+      try {
+        const intent = buildDtcRetrievalIntent(resolvedVehicle, [...targetSymptoms, ...targetCodes].join(' '));
+        const history = { priorConfirmedCases: await new BoundedQuickAskRetriever().priorCases({vehicle: resolvedVehicle, query: intent.searchQuery}) };
+        applyQuickAskRetrievalGuards(history, resolvedVehicle, intent);
+        priorConfirmedCases = history.priorConfirmedCases || [];
+      } catch { executionTrace.log('HISTORY_WARN', 'Optional historical repair advisory unavailable.'); }
+    }
     const evidencePacket = buildDiagnosticEvidencePacket({
+      priorConfirmedCases,
       vin,
       mileage,
       vehicle: tagVehicle,
@@ -246,6 +259,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
       sources: vehicleEvidence.sources || [],
       available: vehicleEvidence.available,
       warmup: warmupStatus,
+      priorConfirmedCases: evidencePacket.advisory.priorConfirmedCases,
       packetSchemaVersion: evidencePacket.schemaVersion,
       sourceHealth: publicSourceHealth(vehicleEvidence.sourceHealth || {}),
       sourceStatusMessage: vehicleEvidence.sourceStatusMessage || ''

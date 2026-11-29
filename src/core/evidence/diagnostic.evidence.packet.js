@@ -193,12 +193,24 @@ function buildDiagnosticEvidencePacket(input = {}) {
       warmupStatus: boundedText(input.warmupStatus?.status || '', 80) || undefined,
       sourceHealth: publicSourceHealth(input.sourceHealth || {})
     },
+    advisory: {
+      priorConfirmedCases: (Array.isArray(input.priorConfirmedCases) ? input.priorConfirmedCases : [])
+        .filter(item => item?.type === 'PRIOR_CONFIRMED_CASE' && typeof item.cause === 'string')
+        .slice(0, 3).map(item => ({
+          type: 'PRIOR_CONFIRMED_CASE',
+          cause: boundedText(item.cause, 400),
+          historicalOnly: true,
+          verifiesCurrentFault: false,
+          authorizesRepair: false
+        }))
+    },
     contradictions
   };
 }
 
 function compactDiagnosticEvidencePacket(packet) {
-  return JSON.stringify(packet);
+  const { advisory, ...reasoningPacket } = packet;
+  return JSON.stringify(reasoningPacket);
 }
 
 module.exports = {
