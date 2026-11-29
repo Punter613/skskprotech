@@ -31,6 +31,8 @@ runs:
         export SUPABASE_URL=https://bzgdovasolhoslruyfev.supabase.co
         export IS_PULL_REQUEST=true NODE_ENV=production SKSK_REQUIRE_PERSISTENCE=true
         export RENDER_GIT_COMMIT="$HEAD_SHA" RENDER_SERVICE_NAME="ci-${GITHUB_RUN_ID}-${GITHUB_JOB}"
+        # Allow bounded Gemini reasoning within the 120-second diagnosis canary.
+        export GEMINI_REQUEST_TIMEOUT_MS=90000
         export PORT=3000
         key="$(openssl rand -hex 32)"
         echo "::add-mask::$key"
