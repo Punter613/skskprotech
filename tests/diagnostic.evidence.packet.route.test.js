@@ -335,3 +335,27 @@ test('initial diagnosis bounds unsupported components and prioritizes verified c
     });
   } finally { delete require.cache[routePath]; restores.reverse().forEach(restore=>restore()); }
 });
+
+test('vehicle-specific test hypotheses are bounded to matching intake and remain advisory', async () => {
+  const capture = {};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  try {
+    await withServer(require(routePath), async base => {
+      for (const [vehicle, symptom, expected] of [
+        [{year:2008,make:'Toyota',model:'Camry',engine:'2.4L'},'oil consumption one quart per 1000 miles',/oil-control ring/i],
+        [{year:2017,make:'Kia',model:'Sorento',engine:'3.3L'},'extended crank after overnight soak',/fuel pressure retention/i],
+        [{year:2008,make:'Toyota',model:'Camry',engine:'3.5L'},'oil consumption',null],
+        [{year:2017,make:'Kia',model:'Sorento',engine:'3.3L'},'brake noise',null]
+      ]) {
+        const response = await fetch(base+'/api/diagnose',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(baseRequest({vin:'',vehicle,customerStates:[symptom],mechanicNotices:[],dtcEvidence:[]}))});
+        assert.equal(response.status,200);
+        const {result} = await response.json();
+        assert.equal(result.primaryCause,JSON.parse(diagnosticPayload).primaryCause);
+        if(expected) assert.match(result.recommendedTests.join(' '),expected);
+        else assert.doesNotMatch(result.recommendedTests.join(' '),/oil-control ring|fuel pressure retention/i);
+      }
+    });
+  } finally { delete require.cache[routePath]; restores.reverse().forEach(restore=>restore()); }
+});
