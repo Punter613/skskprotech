@@ -8,7 +8,7 @@ on:
 jobs:
   exact-head-dtc-provenance:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 15
     env:
       ISOLATED_RUNTIME_240: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 240 && github.event.pull_request.head.sha == '5a5cf160a3be1adbb236b5860228b58d77cceed7' && contains(github.event.pull_request.labels.*.name, 'isolated-runtime-test') }}
       ISOLATED_RUNTIME_244: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 244 && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'ci/isolated-runtime-target-240-review' && github.event.pull_request.head.sha == vars.SKSK_ISOLATED_244_HEAD_SHA && vars.SKSK_ISOLATED_244_HEAD_SHA != '' }}
@@ -128,6 +128,19 @@ jobs:
             echo "PR #244 exact head $HEAD_SHA, pinned by repository variable SKSK_ISOLATED_244_HEAD_SHA."
             echo 'Test-only service https://p613-backend-pr-244.onrender.com; no runtime waiver.'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout exact candidate for CI runtime
+        if: github.event.pull_request.number == 248 && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Start exact-head CI backend
+        if: github.event.pull_request.number == 248 && github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/ci-runtime
+        with:
+          db-key: ${{ secrets.SKSK_CI_SUPABASE_SERVICE_ROLE_KEY }}
+          groq-key: ${{ secrets.SKSK_CI_GROQ_API_KEY }}
 
       - name: Wait for exact Render preview head
         run: |

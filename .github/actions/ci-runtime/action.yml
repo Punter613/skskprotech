@@ -1,0 +1,48 @@
+name: Exact-head CI runtime
+description: Start a real backend against the approved test database
+inputs:
+  db-key:
+    required: true
+    description: Test database service role
+  groq-key:
+    required: true
+    description: CI provider credential
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+    - shell: bash
+      run: npm ci --ignore-scripts
+    - shell: bash
+      env:
+        SUPABASE_SERVICE_ROLE_KEY: ${{ inputs.db-key }}
+        GROQ_API_KEY: ${{ inputs.groq-key }}
+      run: |
+        set -euo pipefail
+        test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+        test -n "$SUPABASE_SERVICE_ROLE_KEY"
+        test -n "$GROQ_API_KEY"
+        export SUPABASE_URL=https://bzgdovasolhoslruyfev.supabase.co
+        export IS_PULL_REQUEST=true NODE_ENV=production SKSK_REQUIRE_PERSISTENCE=true
+        export RENDER_GIT_COMMIT="$HEAD_SHA" RENDER_SERVICE_NAME="ci-${GITHUB_RUN_ID}-${GITHUB_JOB}"
+        export PORT=3000
+        key="$(openssl rand -hex 32)"
+        echo "::add-mask::$key"
+        export SKSK_API_KEYS="$key"
+        export SKSK_SHOP_KEY_BINDINGS="$(node -e 'console.log(JSON.stringify({[process.argv[1]]:process.argv[2]}))' "$key" "ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}")"
+        export SKSK_PREVIEW_CANARY_API_KEY="$key"
+        node -e 'const r=require("./src/startup/preview.database.guard").evaluatePreviewDatabaseConfig(); if(!r.preview||!r.allowed) process.exit(1)'
+        node api/server.js > "$RUNNER_TEMP/sksk-runtime.log" 2>&1 &
+        pid=$!
+        for attempt in $(seq 1 30); do
+          kill -0 "$pid"
+          if curl -fsS http://127.0.0.1:3000/health > "$RUNNER_TEMP/sksk-health.json" && node -e 'const h=require(process.argv[1]); if(h.ok!==true||h.db!=="connected"||h.preview?.commit!==process.env.HEAD_SHA||h.preview?.service!==process.env.RENDER_SERVICE_NAME)process.exit(1)' "$RUNNER_TEMP/sksk-health.json"; then
+            printf 'PREVIEW_URL=http://127.0.0.1:3000\nSKSK_PREVIEW_API_KEY=%s\n' "$key" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          sleep 2
+        done
+        echo "::error::CI backend failed identity or database readiness"
+        exit 1
