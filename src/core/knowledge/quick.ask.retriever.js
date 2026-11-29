@@ -5,6 +5,7 @@
 const { supabase: defaultSupabase } = require('../../db');
 const { scrapeLEMONManuals } = require('../../services/lemon');
 const { buildCanonicalSearchTerms, extractCanonicalProfile, extractDtcs, normalizeText } = require('../automotive.normalization');
+const { deidentifyKnowledgeExamples, deidentifyQuickAskResult } = require('./deidentify');
 
 const STOP = new Set(['the','a','an','and','or','of','to','in','on','for','with','is','it','this','that','what','would','could','cause','causes','issue','issues','problem','problems','most','common']);
 const SHORT_TOKENS = new Set(['ac','cv','tp','o2']);
@@ -430,10 +431,13 @@ class QuickAskRetriever {
         observedRepairShare: total ? Number((g.count / total).toFixed(3)) : null,
         evidenceStrength: total >= 20 ? 'HIGH' : total >= 5 ? 'MEDIUM' : total > 0 ? 'LOW' : 'NONE'
       }));
+    // Cross-shop knowledge leaves this method de-identified (allowlist). Matching
+    // above used the full internal rows; nothing below carries VIN, shop, mechanic,
+    // job or free-text note identity. See ./deidentify.js.
     return {
       sampleSize: total,
-      priorConfirmedCases,
-      ranked,
+      priorConfirmedCases: deidentifyKnowledgeExamples(priorConfirmedCases),
+      ranked: deidentifyKnowledgeExamples(ranked),
       telemetry: scanTelemetry('feedback_examples', bounds, rows.length, scanLimitReached, 'database-json')
     };
   }
@@ -465,7 +469,7 @@ class QuickAskRetriever {
     if (!tokens(queryText).length) {
       warnings.unshift('No question or symptom text was provided; published and manual evidence are not ranked without a query.');
     }
-    return {
+    return deidentifyQuickAskResult({
       status: 'SUCCESS',
       mode: 'RETRIEVAL_ONLY',
       queryMode: tokens(queryText).length ? 'QUERY' : 'VEHICLE_ONLY',
@@ -483,7 +487,7 @@ class QuickAskRetriever {
         confirmedRepairs: repairs.telemetry
       },
       warnings
-    };
+    });
   }
 }
 

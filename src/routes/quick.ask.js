@@ -10,6 +10,7 @@ const {
   publicIntent
 } = require('../core/knowledge/dtc.retrieval.intent');
 const { decodeVinNhtsa } = require('../services/vin');
+const { deidentifyQuickAskResult } = require('../core/knowledge/deidentify');
 
 function clean(value) { return String(value || '').trim(); }
 
@@ -64,7 +65,8 @@ router.post('/', async (req, res) => {
     if (resolved.warning) warnings.unshift(resolved.warning);
     result.warnings = warnings;
 
-    return res.json(result);
+    // Response boundary: cross-shop repair knowledge is shared, identity is not.
+    return res.json(deidentifyQuickAskResult(result));
   } catch (error) {
     const status = /requires vehicle\.make and vehicle\.model/.test(error.message) ? 400 : 500;
     return res.status(status).json({

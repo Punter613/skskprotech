@@ -11,6 +11,7 @@ const {
 } = require('./dtc.provenance');
 const { publicSourceHealth } = require('./source.resilience');
 const { buildDtcReasoning } = require('./dtc.reasoning');
+const { deidentifyKnowledgeExample } = require('../knowledge/deidentify');
 
 const SCHEMA_VERSION = 2;
 const MAX_OBSERVATIONS = 12;
@@ -196,6 +197,11 @@ function buildDiagnosticEvidencePacket(input = {}) {
     advisory: {
       priorConfirmedCases: (Array.isArray(input.priorConfirmedCases) ? input.priorConfirmedCases : [])
         .filter(item => item?.type === 'PRIOR_CONFIRMED_CASE' && typeof item.cause === 'string')
+        // Prior confirmed cases can come from other shops. De-identify before
+        // they enter the packet (persisted on the job, returned to the client,
+        // and reachable by any AI that is later handed the full packet).
+        .map(item => ({ ...deidentifyKnowledgeExample(item), type: item.type }))
+        .filter(item => item.cause)
         .slice(0, 3).map(item => ({
           type: 'PRIOR_CONFIRMED_CASE',
           cause: boundedText(item.cause, 400),
