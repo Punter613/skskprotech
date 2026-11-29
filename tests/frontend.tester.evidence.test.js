@@ -18,3 +18,18 @@ test('tester separates evidence and hypotheses without substituting repair steps
   assert.equal(get('tests').children[0].textContent,'None supplied');
   assert.equal(get('result').style.display,'block');
 });
+
+test('tester displays explicit stop-driving warning on success and provider failure', async () => {
+  const elements = new Map();
+  const make = () => ({value:'',style:{},children:[],reset(){},replaceChildren(){this.children=[]},append(x){this.children.push(x)},addEventListener(_,fn){this.submit=fn}});
+  const get = id => {if(!elements.has(id))elements.set(id,make());return elements.get(id)};
+  get('key').value='test'; get('symptoms').value='flashing CEL';
+  const warning='Stop driving and arrange towing';
+  let fail=false;
+  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],{document:{getElementById:get,createElement:make},performance:{now:()=>0},AbortSignal,fetch:async()=>({ok:!fail,json:async()=>fail?{success:false,details:warning}:{success:true,result:{safetyRisk:true,safetyWarning:warning}}})});
+  await get('testerForm').submit({preventDefault(){}});
+  assert.equal(get('risk').textContent,warning);
+  fail=true;
+  await get('testerForm').submit({preventDefault(){}});
+  assert.match(get('status').textContent,/Stop driving/);
+});

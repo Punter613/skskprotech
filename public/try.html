@@ -127,7 +127,7 @@
       if (!response.ok || !data.success) throw new Error(data.details || data.error || `HTTP ${response.status}`);
       const result = data.result || {};
       $('cause').textContent = result.primaryCause || 'No specific cause identified';
-      $('risk').textContent = result.safetyRisk ? 'Safety risk: verify immediately' : `Priority: ${result.urgency || 'unknown'}`;
+      $('risk').textContent = result.safetyRisk ? (result.safetyWarning || 'Safety risk: verify immediately') : `Priority: ${result.urgency || 'unknown'}`;
       showItems('tests', result.recommendedTests);
       const patterns = Array.isArray(result.injectedFieldProtocols) ? result.injectedFieldProtocols : [];
       showItems('patterns', patterns.filter(p => p?.source === 'KNOWN_PATTERN_HYPOTHESIS').map(p => [p.patternName, p.possibleCause].filter(Boolean).join(' — ')));
