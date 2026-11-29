@@ -101,6 +101,15 @@ class BoundedQuickAskRetriever extends QuickAskRetriever {
     this.sourceBudgets = sourceBudgets(budgetOverrides);
   }
 
+  async priorCases({ vehicle = {}, query = '' } = {}) {
+    if (!vehicle.year || !vehicle.make || !vehicle.model || !String(query).trim()) return [];
+    const result = await settleWithin('historical advisory',
+      () => this._confirmedRepairs(vehicle, query, 3),
+      Math.min(1500, this.sourceBudgets.confirmedRepairsMs),
+      () => ({ priorConfirmedCases: [] }));
+    return result.value?.priorConfirmedCases || [];
+  }
+
   async ask({ vehicle = {}, query = '', limit = 5 } = {}) {
     const capped = Math.min(10, Math.max(1, Number(limit) || 5));
     const make = String(vehicle.make || '').trim();
@@ -258,6 +267,7 @@ class BoundedQuickAskRetriever extends QuickAskRetriever {
       repairDiagnosisSource: manual.source,
       repairDiagnosisFromCache: manual.fromCache,
       commonConfirmedRepairs: repairs.ranked,
+      priorConfirmedCases: repairs.priorConfirmedCases || [],
       confirmedRepairSampleSize: repairs.sampleSize,
       publishedEvidence: tsbs.ranked,
       sourceHealth: publicSourceHealth(sourceHealth),

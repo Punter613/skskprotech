@@ -309,6 +309,9 @@ function applyQuickAskRetrievalGuards(result = {}, vehicle = {}, intent = {}) {
   result.repairDiagnosisEvidence = manual;
   result.publishedEvidence = tsbs;
   result.commonConfirmedRepairs = repairs;
+  result.priorConfirmedCases = (result.priorConfirmedCases || []).filter(item =>
+    intent.mode !== 'DTC_ANCHORED' || Boolean(annotateAnchoredItem(item, item.cause, intent))
+  ).slice(0, 3);
   result.confirmedRepairSampleSize = repairs.reduce((sum, item) => sum + Number(item.confirmedCases || 0), 0);
   result.retrievalTelemetry = {
     ...(result.retrievalTelemetry || {}),

@@ -123,6 +123,7 @@ function packetFromDiagnosisRequest(req, payload) {
     localSafetyTriggered: payload?.result?.safetyRisk === true,
     safetyNotes: payload?.result?.notes || '',
     matchedPatterns: payload?.result?.injectedFieldProtocols || [],
+    priorConfirmedCases: evidence.priorConfirmedCases || [],
     oemReferences: evidence.oem || [],
     tsbReferences: evidence.tsbs || [],
     sources: evidence.sources || [],

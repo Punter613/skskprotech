@@ -176,3 +176,19 @@ test('missing or placeholder zero mileage stays unknown while measurement zero r
   assert.equal(packet.vehicle.mileage, undefined);
   assert.equal(packet.measurements.values.brakes.padThickness, 0);
 });
+
+test('historical advisory survives packet rebuild but never enters AI reasoning', () => {
+  const priorConfirmedCases = Array.from({length: 5}, () => ({
+    type: 'PRIOR_CONFIRMED_CASE', cause: 'Historical brake failure',
+    safetyRisk: true, verifiesCurrentFault: true, authorizesRepair: true
+  }));
+  const packet = build({priorConfirmedCases});
+  assert.equal(packet.advisory.priorConfirmedCases.length, 3);
+  for (const item of packet.advisory.priorConfirmedCases) {
+    assert.equal(item.verifiesCurrentFault, false);
+    assert.equal(item.authorizesRepair, false);
+    assert.equal(item.safetyRisk, undefined);
+  }
+  assert.deepEqual(build({priorConfirmedCases: packet.advisory.priorConfirmedCases}).advisory, packet.advisory);
+  assert.equal(compactDiagnosticEvidencePacket(packet), compactDiagnosticEvidencePacket(build()));
+});

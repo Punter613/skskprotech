@@ -391,6 +391,26 @@ class QuickAskRetriever {
 
     if (qt.length) matched = matched.filter(x => x.relevance > 0);
 
+    const priorConfirmedCases = qt.length ? matched
+      .filter(({row}) => row.metadata?.source === 'confirmed_repair_case' &&
+        row.labels?.confirmedRepairCase?.fingerprint &&
+        row.labels?.confirmedRepairCase?.verifiedCaseFingerprint &&
+        row.labels?.mechanicAssessment?.fixWorked === true)
+      .filter(({row}) => {
+        const v = vehicleFromExample(row);
+        return vehicle.year && Number(v.year) === Number(vehicle.year) &&
+          (!vehicle.engine || (v.engine && norm(v.engine) === norm(vehicle.engine)));
+      })
+      .sort((a,b) => b.relevance - a.relevance)
+      .slice(0, Math.min(3, limit))
+      .map(({cause}) => ({
+        type: 'PRIOR_CONFIRMED_CASE',
+        cause,
+        historicalOnly: true,
+        verifiesCurrentFault: false,
+        authorizesRepair: false
+      })) : [];
+
     const groups = new Map();
     for (const item of matched) {
       const key = norm(item.cause);
@@ -412,6 +432,7 @@ class QuickAskRetriever {
       }));
     return {
       sampleSize: total,
+      priorConfirmedCases,
       ranked,
       telemetry: scanTelemetry('feedback_examples', bounds, rows.length, scanLimitReached, 'database-json')
     };
@@ -454,6 +475,7 @@ class QuickAskRetriever {
       repairDiagnosisSource: manual.source,
       repairDiagnosisFromCache: manual.fromCache,
       commonConfirmedRepairs: repairs.ranked,
+      priorConfirmedCases: repairs.priorConfirmedCases || [],
       confirmedRepairSampleSize: repairs.sampleSize,
       publishedEvidence: tsbs.ranked,
       retrievalTelemetry: {

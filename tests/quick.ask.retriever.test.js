@@ -315,3 +315,25 @@ test('Quick Ask requires make and model', async () => {
   const client = fakeClient({ vehicle_tsb_corpus: [], feedback_examples: [] });
   await assert.rejects(() => new QuickAskRetriever(client, noManual).ask({ vehicle: { make: 'Kia' } }), /requires vehicle\.make and vehicle\.model/);
 });
+
+test('prior cases require successful trusted lineage, matching engine and active outcome', async () => {
+  const vehicle = {year:2008,make:'Kia',model:'Sorento',engine:'3.8L'};
+  const makeRow = (id, overrides = {}) => {
+    const row = trusted({id,job:id,cause:'A/C compressor clutch bearing',vehicle,...overrides});
+    row.metadata.source = 'confirmed_repair_case';
+    row.labels.confirmedRepairCase.verifiedCaseFingerprint = 'verified-'+id;
+    row.labels.mechanicAssessment.fixWorked = true;
+    return row;
+  };
+  const wrong = makeRow('wrong',{job:'corrected',result:'wrong',correctionCount:1});
+  const stale = makeRow('stale',{job:'corrected'});
+  const pending = makeRow('pending'); pending.metadata.trustedForTraining = false;
+  const missing = makeRow('missing'); delete missing.labels.confirmedRepairCase.verifiedCaseFingerprint;
+  const mismatch = makeRow('mismatch',{vehicle:{...vehicle,engine:'3.3L'}});
+  const eligible = ['a','b','c','d'].map(id=>makeRow(id));
+  const ask = rows => new QuickAskRetriever(fakeClient({feedback_examples:rows}),noManual).ask({vehicle,query:'A/C compressor clutch'});
+  assert.deepEqual((await ask([wrong,stale,pending,missing,mismatch])).priorConfirmedCases,[]);
+  const out = await ask(eligible);
+  assert.equal(out.priorConfirmedCases.length,3);
+  assert.ok(out.priorConfirmedCases.every(x=>x.type==='PRIOR_CONFIRMED_CASE' && x.historicalOnly && !x.verifiesCurrentFault && !x.authorizesRepair));
+});
