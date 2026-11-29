@@ -116,3 +116,10 @@ test('Groq validation error redaction removes raw payload and preserves classifi
   assert.equal(safe.cause, undefined);
   assert.doesNotMatch(String(safe.stack) + JSON.stringify(safe), /private|failed_generation/);
 });
+
+test('quota error strips upstream identifiers while retaining fallback status', () => {
+  const safe = sanitizeGroqError(Object.assign(new Error('org_PRIVATE token limit'), {status:429}));
+  assert.equal(safe.status,429);
+  assert.equal(safe.code,'rate_limit_exceeded');
+  assert.doesNotMatch(safe.message,/org_PRIVATE/);
+});

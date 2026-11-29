@@ -7,6 +7,9 @@ inputs:
   groq-key:
     required: true
     description: CI provider credential
+  google-key:
+    required: false
+    description: Optional CI Gemini provider credential
 runs:
   using: composite
   steps:
@@ -19,6 +22,7 @@ runs:
       env:
         SUPABASE_SERVICE_ROLE_KEY: ${{ inputs.db-key }}
         GROQ_API_KEY: ${{ inputs.groq-key }}
+        GOOGLE_API_KEY: ${{ inputs.google-key }}
       run: |
         set -euo pipefail
         test "$(git rev-parse HEAD)" = "$HEAD_SHA"
@@ -27,6 +31,8 @@ runs:
         export SUPABASE_URL=https://bzgdovasolhoslruyfev.supabase.co
         export IS_PULL_REQUEST=true NODE_ENV=production SKSK_REQUIRE_PERSISTENCE=true
         export RENDER_GIT_COMMIT="$HEAD_SHA" RENDER_SERVICE_NAME="ci-${GITHUB_RUN_ID}-${GITHUB_JOB}"
+        # Allow bounded Gemini reasoning within the 120-second diagnosis canary.
+        export GEMINI_REQUEST_TIMEOUT_MS=90000
         export PORT=3000
         key="$(openssl rand -hex 32)"
         echo "::add-mask::$key"

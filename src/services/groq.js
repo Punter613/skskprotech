@@ -26,6 +26,12 @@ async function requestGroqCompletion(create, body, now = Date.now) {
 }
 
 function sanitizeGroqError(error) {
+  if (Number(error?.status || error?.statusCode) === 429) {
+    const safe = new Error('AI provider capacity unavailable');
+    safe.status = 429;
+    safe.code = 'rate_limit_exceeded';
+    return safe;
+  }
   if (!isJsonValidationFailure(error)) return error;
   const safe = new Error('Groq JSON validation failed');
   safe.status = 400;

@@ -297,9 +297,12 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     executionTrace.log('COMPLETE', 'Diagnostic result assembled.');
     return res.json({ success: true, result: applyReportedSafety(applyTagOverlay(guarded, tagResult), flashingMil), traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
   } catch (err) {
-    console.error('[Diagnose] Error:', err); executionTrace.log('FATAL', err.message || 'Unknown diagnosis error');
+    const quota = Number(err?.status || err?.statusCode) === 429 || ['rate_limit_exceeded', 'RESOURCE_EXHAUSTED'].includes(err?.code);
+    console.error('[Diagnose] Error:', { category: quota ? 'PROVIDER_CAPACITY' : 'DIAGNOSIS_FAILED' });
+    executionTrace.log('FATAL', quota ? 'AI provider capacity unavailable' : 'Diagnosis could not be completed');
     if (flashingMil) return res.status(503).json({success:false,error:'Diagnosis unavailable',details:warning,trace:executionTrace.traceId});
-    return res.status(500).json({ success: false, error: 'Diagnosis failed', details: err.message || 'Unknown error', trace: executionTrace.traceId });
+    if (quota) return res.status(503).json({ success: false, code: 'PROVIDER_CAPACITY', error: 'Diagnosis temporarily unavailable', details: 'AI diagnostic capacity is temporarily exhausted. Try again later or arrange professional inspection. No diagnosis has been generated.', trace: executionTrace.traceId });
+    return res.status(500).json({ success: false, error: 'Diagnosis failed', details: 'Diagnosis could not be completed. No diagnosis has been generated.', trace: executionTrace.traceId });
   }
 });
 
