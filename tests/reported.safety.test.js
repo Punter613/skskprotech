@@ -19,3 +19,13 @@ test('reported safety removes contradictory and unknown provider fields', () => 
   assert.equal(out.dtcProvenance.excludedCount,1);
   assert.match(out.safetyWarning,/stop driving/);
 });
+
+test('sinking brake detection distinguishes reported hazard from unrelated observations', () => {
+  const {reportedSinkingBrake, criticalSafetyResult} = require('../src/core/orchestrator/reported.safety');
+  for (const s of ['brake pedal sinks', 'brake pedal goes to floor', 'brake pedal sank', 'brake pedal slowly falls']) assert.equal(reportedSinkingBrake([s]),true,s);
+  for (const s of ['brake pedal does not sink', 'brake pads worn', 'brake fluid level drops', 'brake pedal firm']) assert.equal(reportedSinkingBrake([s]),false,s);
+  const out = criticalSafetyResult({flashingMil:true,sinkingBrake:true});
+  assert.match(out.safetyWarning,/flashing check-engine/);
+  assert.match(out.safetyWarning,/sinking brake pedal/);
+  assert.equal(out.driveDisposition,'DO_NOT_DRIVE');
+});

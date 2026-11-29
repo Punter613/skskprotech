@@ -1,5 +1,5 @@
 'use strict';
-const warning = 'Reported flashing check-engine light: stop driving as soon as safely possible, shut off the engine and arrange towing or professional inspection. Do not road-test until the cause is verified.';
+const warning = 'Reported flashing check-engine light: stop driving as soon as safely possible, shut off the engine and arrange towing for professional inspection. Do not road-test until the cause is verified.';
 const lamp = /\b(?:check[ -]engine(?: light)?|cel|mil|malfunction indicator(?: lamp| light)?)\b/i;
 const flash = /\b(?:flash(?:es|ing|ed)?|blink(?:s|ing|ed)?)\b/i;
 function reportedFlashingMil(observations = []) {
@@ -27,4 +27,20 @@ function applyReportedSafety(result, triggered) {
     injectedFieldProtocols: [], calculatedLaborBreakdown: [], partsRiskAnalysis: []
   };
 }
-module.exports = {reportedFlashingMil, applyReportedSafety, warning};
+const brakeWarning = 'Reported sinking brake pedal: DO NOT DRIVE. If moving, stop as safely as possible. Arrange towing and professional brake-system inspection; do not road-test.';
+function reportedSinkingBrake(observations = []) {
+  return observations.some(value => String(value).split(/[;.!?\n]|\bbut\b/i).some(clause => {
+    if (!/\bbrake(?:s| pedal)?\b/i.test(clause) || !/\b(?:sink(?:s|ing)?|sank|go(?:es|ing)?|went|drop(?:s|ped|ping)?|slowly falls?)\b/i.test(clause)) return false;
+    if (/\b(?:not|never|no|doesn.t|didn.t)\s+(?:\w+\s+){0,2}(?:sink|go|drop|fall)/i.test(clause)) return false;
+    return /\bsink(?:s|ing)?\b|\bsank\b|\b(?:floor|bottom)\b|\bslowly falls?\b/i.test(clause);
+  }));
+}
+function criticalSafetyResult({flashingMil, sinkingBrake}, dtcProvenance) {
+  const warnings = [flashingMil && warning, sinkingBrake && brakeWarning].filter(Boolean);
+  const result = applyReportedSafety({dtcProvenance}, true);
+  return {...result, driveDisposition: 'DO_NOT_DRIVE', safetyWarning: warnings.join(' '), notes: warnings.join(' '),
+    primaryCause: 'Critical reported symptom; underlying fault not confirmed',
+    recommendedTests: [...warnings, 'Arrange stationary professional inspection before any road test.'],
+    diagnosticStatus: 'SAFETY_TRIAGE_ONLY'};
+}
+module.exports = {reportedFlashingMil, applyReportedSafety, warning, reportedSinkingBrake, criticalSafetyResult};

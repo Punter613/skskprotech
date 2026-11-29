@@ -26,10 +26,11 @@ test('tester displays explicit stop-driving warning on success and provider fail
   get('key').value='test'; get('symptoms').value='flashing CEL';
   const warning='Stop driving and arrange towing';
   let fail=false;
-  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],{document:{getElementById:get,createElement:make},performance:{now:()=>0},AbortSignal,fetch:async()=>({ok:!fail,json:async()=>fail?{success:false,details:warning}:{success:true,result:{safetyRisk:true,safetyWarning:warning}}})});
+  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],{document:{getElementById:get,createElement:make},performance:{now:()=>0},AbortSignal,fetch:async url=>{if(url!=='/api/test/safety-triage'){if(fail)throw new Error('Provider offline');throw new Error('Unexpected diagnosis request')}return {ok:true,json:async()=>({success:true,triggered:true,result:{safetyRisk:true,safetyWarning:warning}})}}});
   await get('testerForm').submit({preventDefault(){}});
   assert.equal(get('risk').textContent,warning);
   fail=true;
   await get('testerForm').submit({preventDefault(){}});
-  assert.match(get('status').textContent,/Stop driving/);
+  assert.match(get('risk').textContent,/Stop driving/);
+  assert.equal(get('feedbackForm').hidden,true);
 });

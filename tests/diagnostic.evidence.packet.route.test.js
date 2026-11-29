@@ -297,19 +297,20 @@ test('flashing MIL route overrides unsafe provider advice and survives provider 
       assert.equal(body.result.dtcProvenance.verifiedCount,0);
       assert.doesNotMatch(JSON.stringify(body.result), /drive home/);
       assert.match(body.result.safetyWarning,/stop driving/);
-      capture.providerText = 'malformed';
-      response = await send();
-      assert.equal(response.status,503);
-      assert.match((await response.json()).details,/stop driving/);
-      capture.providerError = true;
-      response = await send();
-      assert.equal(response.status,503);
-      assert.match((await response.json()).details,/stop driving/);
-      capture.providerError = false;
-      capture.providerTimeout = true;
-      response = await send();
-      assert.equal(response.status,503);
-      assert.match((await response.json()).details,/stop driving/);
+      for (const failure of [{providerText:'malformed'}, {providerError:true}, {providerError:false,providerTimeout:true}]) {
+        Object.assign(capture, failure);
+        response = await send();
+        assert.equal(response.status,200);
+        body = await response.json();
+        assert.equal(body.result.diagnosticStatus,'SAFETY_TRIAGE_ONLY');
+        assert.equal(body.result.driveDisposition,'DO_NOT_DRIVE');
+        assert.match(body.result.safetyWarning,/stop driving/);
+        assert.match(body.result.safetyWarning,/towing/);
+        assert.deepEqual(body.result.repairSteps,[]);
+        assert.equal(body.jobId,undefined);
+        assert.equal(body.estimate,undefined);
+        assert.equal(capture.payload,undefined,'critical triage must never invoke the provider');
+      }
     });
   } finally {
     delete require.cache[routePath];

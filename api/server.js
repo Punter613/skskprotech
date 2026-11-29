@@ -97,6 +97,10 @@ const {
 
 app.use('/api/jobs', requireApiAccess, jobsRouter);
 
+const safetyTriage = require('../src/routes/safety.triage');
+// Deterministic safety checks consume no AI budget; isolate their rate limits.
+app.use('/api/safety-triage', requireApiAccess, createRateLimiter({ max: 30, windowMs: 60_000 }), safetyTriage);
+app.use('/api/test/safety-triage', requireGuestDiagnosisKey, createRateLimiter({ max: 30, windowMs: 60_000 }), safetyTriage);
 app.use('/api/diagnose', ...protectAi, diagnosisLifecycle, diagnose);
 // Test-key access is scoped to diagnosis and untrusted feedback: no shop identity,
 // no job persistence, no verification/estimate/invoice lifecycle, and bounded AI cost.

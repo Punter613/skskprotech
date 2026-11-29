@@ -128,6 +128,18 @@ test('Diagnose does not require GROQ_API_KEY before delegating to aiClient/provi
       assert.equal(result.status, 200);
       assert.equal(result.body.success, true);
       assert.equal(aiCalls, 1, 'Diagnose must reach aiClient even when GROQ_API_KEY is absent');
+      for (const symptoms of [['flashing CEL'], ['brake pedal slowly sinks to floor'], ['flashing CEL', 'brake pedal goes to floor']]) {
+        const triage = await readJson(await fetch(`${base}/api/diagnose`, {
+          method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({symptoms})
+        }));
+        assert.equal(triage.status, 200);
+        assert.equal(triage.body.result.driveDisposition, 'DO_NOT_DRIVE');
+        assert.equal(triage.body.result.diagnosticStatus, 'SAFETY_TRIAGE_ONLY');
+        assert.equal(triage.body.result.safetyRisk, true);
+        assert.deepEqual(triage.body.result.repairSteps, []);
+        assert.equal(aiCalls, 1, 'Critical triage must never call AI');
+      }
+
     });
   } finally {
     delete require.cache[routePath];

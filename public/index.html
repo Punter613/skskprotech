@@ -1348,7 +1348,9 @@
                     })
                 });
                 const data = await readBody(res);
-                if (data.translated) el.value = data.translated;
+                // Keep the original observation visible and durable across form reloads.
+                if (el.value !== currentValue) return; // Do not overwrite edits made during translation.
+                el.value = raw;
                 el.dataset.aiTranslated = '1';
                 el.dataset.aiKeywords = JSON.stringify(Array.isArray(data.keywords) ? data.keywords : []);
                 saveForm();
@@ -1357,7 +1359,7 @@
                 // original raw text (never from a previously-wrapped fallback value).
                 // Don't mark as translated — this is a degraded fallback, not a real
                 // AI translation, so a retry is allowed once the API is reachable again.
-                el.value = `[CUSTOMER SAID]: ${raw}\n[TECH NOTE]: Needs inspection to confirm`;
+                // Leave original observations untouched when translation is unavailable.
             } finally {
                 btnEl.textContent = orig;
                 btnEl.disabled = false;
@@ -1850,6 +1852,7 @@
 
         restoreForm();
     </script>
+    <script src="/js/diag-estimate-lifecycle.js"></script>
 </body>
 
 </html>

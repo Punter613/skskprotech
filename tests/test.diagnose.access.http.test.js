@@ -46,6 +46,8 @@ async function withServer(options, run) {
       if (options.onIntake) options.onIntake(req, res);
       else res.json({ success: true, vin: req.body.vin, vehicle: req.body.vehicle });
     });
+  const safetyLimiter = createRateLimiter({max:30,windowMs:60_000});
+  app.use('/api/test/safety-triage', requireGuestDiagnosisKey, safetyLimiter, require('../src/routes/safety.triage'));
   app.use('/api/jobs', requireApiAccess, (req, res) => res.json({ success: true }));
   const server = await new Promise(resolve => {
     const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
@@ -56,7 +58,7 @@ async function withServer(options, run) {
     body: JSON.stringify(body)
   });
   try { await run({ base, post }); }
-  finally { limiter.close(); await new Promise(resolve => server.close(resolve)); restore(); }
+  finally { safetyLimiter.close(); limiter.close(); await new Promise(resolve => server.close(resolve)); restore(); }
 }
 
 const VALID = { vin: 'KNDJC736385765089', symptoms: ['Engine hesitates under load'], obdCodes: ['P0300'] };
@@ -100,7 +102,7 @@ test('tester intake strips shop, private customer, history and verification fiel
 });
 
 test('tester quotas cap requests and report retry guidance', async () => {
-  await withServer({ dailyMax: 2, perIpMax: 2 }, async ({ post }) => {
+  await withServer({ dailyMax: 2, perIpMax: 2 }, async ({ base, post }) => {
     assert.equal((await post(VALID)).status, 200);
     assert.equal((await post(VALID)).status, 200);
     const limited = await post(VALID);
