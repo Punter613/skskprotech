@@ -137,7 +137,7 @@
       $('fbYear').value = vehicle.year || '';
       $('fbMake').value = vehicle.make || '';
       $('fbModel').value = vehicle.model || '';
-      $('fbComplaint').value = payload.symptoms.join('; ').slice(0,500);
+      // Require a fresh technical-only complaint; do not copy potentially private intake text.
       $('feedbackStatus').textContent = '';
       $('feedbackForm').hidden = false;
       $('status').className = 'status ok'; $('status').textContent = 'Diagnosis returned. No shop job was created.';

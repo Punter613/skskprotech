@@ -26,3 +26,11 @@ test('guest-only feedback persists pending, never echoes private payload, fails 
     fail=true;const unavailable=await post('feedback-guest');assert.equal(unavailable.status,503);assert.doesNotMatch(await unavailable.text(),/private db error/);
   } finally {await new Promise(resolve=>server.close(resolve));}
 });
+test('pending guest feedback cannot enter confirmed repair retrieval',()=>{
+  const {activeTrustedExamples}=require('../src/core/knowledge/quick.ask.retriever');
+  const {latestTrustedRepairs}=require('../src/services/common.vehicle.knowledge.builder');
+  const row={id:'guest-test',metadata:{trusted:false,trustedForTraining:false,status:'pending_review'},labels:{guestFeedback:{...valid,confirmedRepair:'Replace pump'},confirmedRepairCase:null}};
+  assert.deepEqual(activeTrustedExamples([row]),[]);
+  assert.deepEqual(latestTrustedRepairs([row]),[]);
+  assert.throws(()=>validate({...valid,usefulTest:undefined}));
+});

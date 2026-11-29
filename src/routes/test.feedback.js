@@ -18,13 +18,12 @@ function validate(body) {
   for (const k of ['suggestedTest','usefulTest','wrongTest','confirmedRepair']) if (body[k] !== undefined) result[k] = clean(body[k],500);
   if (typeof body.excessiveCertainty !== 'boolean') throw new Error('Invalid certainty flag');
   result.excessiveCertainty = body.excessiveCertainty;
+  if (!result.excessiveCertainty && !['suggestedTest','usefulTest','wrongTest','confirmedRepair'].some(k => result[k])) throw new Error('Feedback required');
   return result;
 }
 async function persist(row) {
-  const { supabase } = require('../db');
-  if (!supabase) throw new Error('Feedback storage unavailable');
-  const { error } = await supabase.from('mechanic_feedback').insert(row);
-  if (error) throw new Error('Feedback storage unavailable');
+  const FeedbackSupabaseAdapter = require('../core/learning/feedback.supabase.adapter');
+  await new FeedbackSupabaseAdapter().savePendingGuestFeedback(row);
 }
 function createFeedbackRouter(save = persist) {
   const router = express.Router();

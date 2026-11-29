@@ -1,3 +1,3 @@
 Render preview trigger
-reason: Add pending-review mechanic feedback
-updated: 2026-11-29T02:16:49.738Z
+reason: Reuse existing feedback store and preserve trust boundary
+updated: 2026-11-29T02:21:57.673Z

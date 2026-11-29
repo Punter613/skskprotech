@@ -61,6 +61,20 @@ class FeedbackSupabaseAdapter {
     return example;
   }
 
+  async savePendingGuestFeedback(row) {
+    const { error } = await supabase.from('feedback_examples').insert({
+      id: row.id,
+      request_id: null,
+      mechanic_id: null,
+      weight: 0,
+      labels: { guestFeedback: row.feedback, confirmedRepairCase: null },
+      metadata: { source: 'guest_mechanic_feedback', status: 'pending_review', trusted: false, trustedForTraining: false },
+      signals: [],
+      stored_at: new Date().toISOString()
+    });
+    if (error) throw new Error('Feedback storage unavailable');
+  }
+
   async saveQuick(quick) {
     const q = {
       id: quick.id || `q_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
