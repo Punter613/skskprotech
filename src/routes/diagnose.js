@@ -7,7 +7,7 @@ const { getVehicleRiskProfile } = require('../knowledge/vehicle.risk.table');
 const { findKnownPatterns } = require('../knowledge/failure.patterns');
 const { applyCompletedWorkGuard } = require('../core/orchestrator/completed.work.guard');
 const { applyDiagnosticStageGuard } = require('../core/orchestrator/diagnostic.stage.guard');
-const { reportedFlashingMil, applyReportedSafety, warning } = require('../core/orchestrator/reported.safety');
+const { reportedFlashingMil, applyReportedSafety, warning, reportedSinkingBrake, criticalSafetyResult } = require('../core/orchestrator/reported.safety');
 const { evaluateTag, applyTagOverlay } = require('../core/orchestrator/tag.overlay');
 const { recordGuardCatch } = require('../core/learning/guard.catch.recorder');
 const { buildDiagnosticEvidencePacket, compactDiagnosticEvidencePacket } = require('../core/evidence/diagnostic.evidence.packet');
@@ -113,7 +113,11 @@ router.post('/', async (req, res) => {
     const targetSymptoms = [...customerSymptomContext, ...(Array.isArray(mechanicNotices) ? mechanicNotices : [])].map(s => String(s).toLowerCase().trim()).filter(Boolean);
 
     flashingMil = reportedFlashingMil([...customerSymptomContext, ...mechanicContext]);
-    if (flashingMil) executionTrace.log('REPORTED_SAFETY', 'Reported flashing MIL requires immediate safety guidance.');
+    const sinkingBrake = reportedSinkingBrake([...customerSymptomContext, ...mechanicContext]);
+    if (flashingMil || sinkingBrake) {
+      executionTrace.log('REPORTED_SAFETY', 'Critical reported symptom; provider-independent safety triage.');
+      return res.json({success: true, result: criticalSafetyResult({flashingMil, sinkingBrake}, {...dtcProvenance, records: publicDtcEvidence(normalizedDtcEvidence)}), traceLog: {traceId: executionTrace.traceId, logs: executionTrace.logs}});
+    }
     let resolvedVehicle = vehicle;
     try { resolvedVehicle = await resolveVehicleProfile(vin, vehicle); if (resolvedVehicle?.make) executionTrace.log('VIN_PROFILE', `${resolvedVehicle.year} ${resolvedVehicle.make} ${resolvedVehicle.model} ${resolvedVehicle.driveType || ''}`.trim()); }
     catch (err) { executionTrace.log('VIN_PROFILE_WARN', `VIN/profile resolution failed: ${err.message}`); }

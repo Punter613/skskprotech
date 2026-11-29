@@ -1,0 +1,43 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const express = require('express');
+const router = require('../src/routes/safety.triage');
+test('independent safety triage returns bounded non-persistent results', async () => {
+  const app = express();
+  app.use(express.json());
+  app.use('/safety', router);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  const post = async body => {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/safety', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body)
+    });
+    return {status: response.status, body: await response.json()};
+  };
+  try {
+    for (const observations of [
+      {symptoms:['Check engine light flashing']},
+      {notes:['Brake pedal sinks to the floor']},
+      {symptoms:['Flashing CEL'], mechanicNotices:['Brake pedal sinking']}
+    ]) {
+      const {status,body} = await post(observations);
+      assert.equal(status,200);
+      assert.equal(body.triggered,true);
+      assert.equal(body.persisted,false);
+      assert.equal(body.repairAuthorized,false);
+      assert.equal(body.result.driveDisposition,'DO_NOT_DRIVE');
+      assert.equal(body.result.diagnosticStatus,'SAFETY_TRIAGE_ONLY');
+      assert.match(body.result.safetyWarning,/tow/i);
+      assert.deepEqual(body.result.repairSteps,[]);
+      assert.equal(body.jobId,undefined);
+      assert.equal(body.estimate,undefined);
+    }
+    const normal = await post({symptoms:['Check engine light steady, not flashing']});
+    assert.equal(normal.body.triggered,false);
+    assert.equal(normal.body.result,null);
+    for (const invalid of [{}, {symptoms:'brake pedal sinks'}, {symptoms:['x'.repeat(2001)]}, {jobId:'fake'}]) {
+      assert.equal((await post(invalid)).status,400);
+    }
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});

@@ -178,11 +178,27 @@
 
   async function runProtectedDiagnosis(button) {
     setLoading(button, true);
+    setSession(ACTIVE_JOB_KEY, '');
+    setSession(VERIFIED_JOB_KEY, '');
     const card = byId('diagnoseResult');
     if (card) card.className = 'result-card';
 
     try {
       const dsField = byId('diagSymptoms');
+      const observations = { symptoms: splitLines(dsField?.value || ''), notes: splitLines(byId('diagNotes')?.value || '') };
+      if (observations.symptoms.length || observations.notes.length) {
+        const triage = await postJson(`${API_BASE}/api/safety-triage`, observations);
+        if (triage.triggered) {
+          setSession(ACTIVE_JOB_KEY, '');
+          setSession(VERIFIED_JOB_KEY, '');
+          if (card) {
+            card.className = 'result-card visible error';
+            card.textContent = 'Safety triage only — ' + triage.result.safetyWarning + ' No diagnosis or repair authorization. Estimate locked.';
+          }
+          card?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          return;
+        }
+      }
       if (dsField && dsField.value.trim() && dsField.dataset.aiTranslated !== '1') {
         await translateCustomerSpeak('diagSymptoms', byId('btnTranslateDiag'), { silent: true });
       }
