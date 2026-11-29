@@ -60,3 +60,10 @@ test('unknown vehicle remains explicit unknown context rather than missing adapt
   assert.ok(Object.prototype.hasOwnProperty.call(result, 'symptomTelemetry'));
   assert.equal(Object.prototype.hasOwnProperty.call(result, 'dynamicRisk'), false);
 });
+
+test('incompatible or unspecified F150 engine never inherits EcoBoost profile', () => {
+  for (const engine of ['5.0L', '6.2L', '', '3.7L', '5.0L EcoBoost']) {
+    assert.equal(getVehicleRiskProfile({year:2012,make:'Ford',model:'F-150',engine}), null);
+  }
+  assert.equal(getVehicleRiskProfile({year:2012,make:'Ford',model:'F-150',engine:'3.5L EcoBoost'}).vehicleId, 'FORD_3.5_ECOBOOST_V1');
+});

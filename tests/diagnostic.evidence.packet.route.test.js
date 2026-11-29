@@ -85,8 +85,8 @@ function stubs(capture) {
         };
       }
     }),
-    stubModule('../src/knowledge/vehicle.risk.table', { getVehicleRiskProfile: () => null }),
-    stubModule('../src/knowledge/failure.patterns', { findKnownPatterns: () => [] }),
+    stubModule('../src/knowledge/vehicle.risk.table', { getVehicleRiskProfile: capture.riskLookup || (() => null) }),
+    stubModule('../src/knowledge/failure.patterns', { findKnownPatterns: capture.patternLookup || (() => []) }),
     stubModule('../src/knowledge/procedure.data', { getLocalProcedure: () => null })
   ];
 }
@@ -232,6 +232,44 @@ test('legacy bare code arrays are untrusted and cannot silently become diagnosti
       assert.equal(Object.hasOwn(packet.dtcProvenance, 'records'), false);
       assert.deepEqual(body.result.codeExplanations, {});
       assert.equal(body.result.dtcProvenance.records[0].source, 'LEGACY_UNSPECIFIED');
+    });
+  } finally {
+    delete require.cache[routePath];
+    restores.reverse().forEach(restore => restore());
+  }
+});
+
+test('F150 coolant leak: incompatible engine excluded; matching pattern remains hypothesis through AI and guards', { concurrency: false }, async () => {
+  const capture = {
+    riskLookup: require('../src/knowledge/vehicle.risk.table').getVehicleRiskProfile,
+    patternLookup: require('../src/knowledge/failure.patterns').findKnownPatterns
+  };
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  try {
+    await withServer(require('../src/routes/diagnose'), async base => {
+      for (const engine of ['5.0L', '3.5L EcoBoost']) {
+        capture.payload = null;
+        const response = await fetch(base + '/api/diagnose', {
+          method: 'POST', headers: {'content-type':'application/json'},
+          body: JSON.stringify(baseRequest({vin:'', vehicle:{year:2012,make:'Ford',model:'F-150',engine}, customerStates:['coolant leak'], mechanicNotices:[], dtcEvidence:[]}))
+        });
+        assert.equal(response.status, 200);
+        const {result} = await response.json();
+        assert.ok(capture.payload, 'must reach AI instead of returning a pattern');
+        const packet = JSON.parse(capture.payload.messages[1].content.split('\n').slice(1).join('\n'));
+        const hits = packet.deterministic.knownPatternHypotheses;
+        assert.equal(hits.length, engine === '5.0L' ? 0 : 1);
+        assert.equal(result.safetyRisk, false);
+        assert.notEqual(result.urgency, 'immediate');
+        assert.deepEqual(result.injectedFieldProtocols, hits);
+        if (hits.length) {
+          assert.equal(hits[0].source, 'KNOWN_PATTERN_HYPOTHESIS');
+          assert.equal(hits[0].patternId, 'ecoboost_turbo_leak');
+          assert.equal('likelihood' in hits[0], false);
+        }
+      }
     });
   } finally {
     delete require.cache[routePath];
