@@ -1,9 +1,9 @@
-name: Cerebras CI qualification
+name: Mistral CI qualification
 on:
   pull_request:
     paths:
-      - scripts/qualify-cerebras.cjs
-      - .github/workflows/cerebras-qualification.yml
+      - scripts/qualify-mistral.cjs
+      - .github/workflows/mistral-qualification.yml
 permissions:
   contents: read
 jobs:
@@ -19,7 +19,7 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts
-      - run: node scripts/qualify-cerebras.cjs
+      - run: node scripts/qualify-mistral.cjs
         env:
-          CEREBRAS_API_KEY: ${{ secrets.SKSK_CI_CEREBRAS_API_KEY }}
-          CEREBRAS_MODEL: qwen-3.8-27b
+          MISTRAL_API_KEY: ${{ secrets.SKSK_CI_MISTRAL_API_KEY }}
+          MISTRAL_MODEL: mistral-small-latest
