@@ -109,10 +109,12 @@ async function routeProvider(payload) {
             if (valid && request.response_format.type === 'json_schema') valid = matchesSchema(parsed, request.response_format.json_schema?.schema); }
           catch { valid = false; }
         }
+        if (!valid) { console.warn('[AI_ROUTER_EVENT]', JSON.stringify({provider:name,category:'invalid_output',format:request.response_format?.type || 'text'})); }
         if (!valid) throw Object.assign(new Error('Invalid provider output'), { status: 502 });
         return { ...response, _provider: name, _fallbackReason: reason };
       } catch (error) {
         if (signal.aborted) throw deadlineError();
+        console.warn('[AI_ROUTER_EVENT]', JSON.stringify({provider:name,category:'provider_error',status:Number(error?.status || error?.statusCode || 0) || null,retryable:isRetryableProviderError(error)}));
         if (!isRetryableProviderError(error)) throw error;
         lastError = error;
         reason = fallbackReason(error);

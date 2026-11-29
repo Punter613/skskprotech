@@ -362,3 +362,23 @@ jobs:
             echo 'This workflow executed its real HTTP runtime assertions successfully; no runtime waiver was used.'
             echo "Evidence: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report sanitized provider routing events
+        if: failure()
+        shell: bash
+        run: |
+          node - <<'NODE'
+          const fs = require('fs');
+          const path = process.env.RUNNER_TEMP + '/sksk-runtime.log';
+          if (!fs.existsSync(path)) process.exit(0);
+          for (const line of fs.readFileSync(path, 'utf8').split('\n')) {
+            const marker = '[AI_ROUTER_EVENT] ';
+            if (!line.startsWith(marker)) continue;
+            try {
+              const e = JSON.parse(line.slice(marker.length));
+              if (!['groq','gemini','cloudflare','cerebras','mistral','openai'].includes(e.provider)) continue;
+              if (!['invalid_output','provider_error'].includes(e.category)) continue;
+              console.log(JSON.stringify({provider:e.provider,category:e.category,status:Number.isInteger(e.status)?e.status:null,retryable:e.retryable===true}));
+            } catch {}
+          }
+          NODE
