@@ -62,6 +62,8 @@ function stubs(capture) {
       resolveVehicleProfile: async (vin, vehicle = {}) => vehicle,
       waitForVehicleWarmup: async () => ({ status: 'READY' })
     }),
+    // No live NHTSA calls: the VIN decode fails open to the entered vehicle.
+    stubModule('../src/services/vin', { decodeVinNhtsa: async () => null, clearVinDecodeCache() {}, normalizeVin: v => String(v || '').trim().toUpperCase() }),
     stubModule('../src/services/vehicle.evidence', {
       collectVehicleEvidence: async () => ({
         available: true,
