@@ -8,11 +8,15 @@
 // the caller (see intelligence.routes.js) can decide whether to fall back
 // to the in-memory adapter instead of failing the request.
 
-const { supabase } = require('../../db');
+// Tenant scope (SEC-02 / D-13): feedback_examples and quick_feedback have no
+// shop column, so the owning shop lives in metadata.shopId (set server-side)
+// and every aggregate read filters on it. Rows without it never match.
+
+const db = require('../../db');
 
 class FeedbackSupabaseAdapter {
   constructor() {
-    if (!supabase) {
+    if (!db.supabase) {
       throw new Error('FeedbackSupabaseAdapter requires SUPABASE_URL/SUPABASE_KEY to be configured');
     }
   }
@@ -42,7 +46,7 @@ class FeedbackSupabaseAdapter {
       teachingSignal: example.teachingSignal ?? null
     };
 
-    const { error } = await supabase
+    const { error } = await db.supabase
       .from('feedback_examples')
       .upsert({
         id: example.id,
@@ -62,7 +66,7 @@ class FeedbackSupabaseAdapter {
   }
 
   async savePendingGuestFeedback(row) {
-    const { error } = await supabase.from('feedback_examples').insert({
+    const { error } = await db.supabase.from('feedback_examples').insert({
       id: row.id,
       request_id: null,
       mechanic_id: null,
@@ -85,7 +89,7 @@ class FeedbackSupabaseAdapter {
       metadata: quick.metadata || {}
     };
 
-    const { error } = await supabase
+    const { error } = await db.supabase
       .from('quick_feedback')
       .upsert({
         id: q.id,
@@ -103,7 +107,7 @@ class FeedbackSupabaseAdapter {
   }
 
   async getExamples(limit = 100) {
-    const { data, error } = await supabase
+    const { data, error } = await db.supabase
       .from('feedback_examples')
       .select('*')
       .order('weight', { ascending: false })
@@ -134,11 +138,14 @@ class FeedbackSupabaseAdapter {
     }));
   }
 
-  async getMechanicStats(mechanicId) {
-    const { data, error } = await supabase
+  async getMechanicStats(mechanicId, shopId) {
+    const empty = { mechanicId, totalExamples: 0, correct: 0, wrong: 0, partial: 0, quick: { up: 0, down: 0 }, accuracy: null };
+    if (!shopId) return empty;
+    const { data, error } = await db.supabase
       .from('feedback_examples')
       .select('*')
-      .eq('mechanic_id', mechanicId);
+      .eq('mechanic_id', mechanicId)
+      .eq('metadata->>shopId', shopId);
 
     if (error) {
       console.warn('[FeedbackSupabaseAdapter] getMechanicStats failed:', error.message);
@@ -151,10 +158,10 @@ class FeedbackSupabaseAdapter {
     const wrong = byMechanic.filter(e => e.labels?.diagnosis === 'wrong').length;
     const partial = byMechanic.filter(e => e.labels?.diagnosis === 'partial').length;
 
-    const { data: quickData } = await supabase
+    const { data: quickData } = await db.supabase
       .from('quick_feedback')
       .select('*')
-      .contains('metadata', { mechanicId });
+      .contains('metadata', { mechanicId, shopId });
 
     const quickByMechanic = quickData || [];
     const quickUp = quickByMechanic.filter(q => q.verdict === 'up').length;
@@ -171,10 +178,12 @@ class FeedbackSupabaseAdapter {
     };
   }
 
-  async getBlindspots() {
-    const { data, error } = await supabase
+  async getBlindspots(shopId) {
+    if (!shopId) return [];
+    const { data, error } = await db.supabase
       .from('feedback_examples')
-      .select('*');
+      .select('*')
+      .eq('metadata->>shopId', shopId);
 
     if (error) {
       console.warn('[FeedbackSupabaseAdapter] getBlindspots failed:', error.message);
@@ -198,7 +207,7 @@ class FeedbackSupabaseAdapter {
 
   async markRetrained(ids = []) {
     if (!ids.length) return [];
-    const { error } = await supabase
+    const { error } = await db.supabase
       .from('feedback_examples')
       .update({ retrained: true })
       .in('id', ids);
@@ -207,7 +216,7 @@ class FeedbackSupabaseAdapter {
       console.warn('[FeedbackSupabaseAdapter] markRetrained failed:', error.message);
     }
 
-    const { data } = await supabase
+    const { data } = await db.supabase
       .from('feedback_examples')
       .select('id')
       .eq('retrained', true);
