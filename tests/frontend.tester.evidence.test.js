@@ -1,0 +1,20 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const html = fs.readFileSync('public/try.html','utf8');
+test('tester separates evidence and hypotheses without substituting repair steps', async () => {
+  const elements = new Map();
+  const make = () => ({value:'',style:{},children:[],replaceChildren(){this.children=[]},append(x){this.children.push(x)},addEventListener(_,fn){this.submit=fn}});
+  const get = id => {if(!elements.has(id))elements.set(id,make());return elements.get(id)};
+  get('key').value='test'; get('symptoms').value='rough idle';
+  const result={primaryCause:'candidate',repairSteps:['replace part'],injectedFieldProtocols:[{source:'KNOWN_PATTERN_HYPOTHESIS',patternName:'historical',possibleCause:'possible fault'}],dtcProvenance:{records:[{code:'P0300',source:'MANUAL_ENTRY',verified:false},{code:'P0171',source:'SCAN_TOOL',verified:true}]}};
+  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],{document:{getElementById:get,createElement:make},performance:{now:()=>0},AbortSignal,fetch:async()=>({ok:true,json:async()=>({success:true,result})})});
+  await get('testerForm').submit({preventDefault(){}});
+  assert.match(html,/Primary hypothesis — not confirmed/);
+  assert.match(get('patterns').children[0].textContent,/historical — possible fault/);
+  assert.match(get('excluded').children[0].textContent,/P0300.*not verified scan-tool evidence/);
+  assert.equal(get('admitted').children[0].textContent,'P0171');
+  assert.equal(get('tests').children[0].textContent,'None supplied');
+  assert.equal(get('result').style.display,'block');
+});

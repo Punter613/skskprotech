@@ -53,9 +53,13 @@
   </form>
   <section id="result" class="panel result" aria-live="polite">
     <h2>Diagnostic result <span id="risk" class="pill"></span></h2>
-    <h3>Primary candidate</h3><p id="cause"></p>
+    <h3>Primary hypothesis — not confirmed</h3><p id="cause"></p>
     <h3>Next verification tests</h3><ul id="tests"></ul>
     <h3>Other possibilities</h3><ul id="alternatives"></ul>
+    <h3>Known-pattern hypotheses</h3><ul id="patterns"></ul>
+    <h3>Excluded OBD codes</h3><ul id="excluded"></ul>
+    <h3>Admitted scan-tool evidence</h3><ul id="admitted"></ul>
+    <p class="muted">Admitted codes are evidence, not proof of a failed component. Known patterns are historical candidates, not measured confidence.</p>
     <h3>Notes</h3><p id="notesOut" class="muted"></p>
     <p class="muted" id="trace"></p>
     <p class="status">Diagnosis is a hypothesis, not verified repair authorization. A mechanic must measure and confirm the fault before repairs or estimates.</p>
@@ -100,7 +104,12 @@
       const result = data.result || {};
       $('cause').textContent = result.primaryCause || 'No specific cause identified';
       $('risk').textContent = result.safetyRisk ? 'Safety risk: verify immediately' : `Priority: ${result.urgency || 'unknown'}`;
-      showItems('tests', result.recommendedTests || result.repairSteps);
+      showItems('tests', result.recommendedTests);
+      const patterns = Array.isArray(result.injectedFieldProtocols) ? result.injectedFieldProtocols : [];
+      showItems('patterns', patterns.filter(p => p?.source === 'KNOWN_PATTERN_HYPOTHESIS').map(p => [p.patternName, p.possibleCause].filter(Boolean).join(' — ')));
+      const records = Array.isArray(result.dtcProvenance?.records) ? result.dtcProvenance.records : [];
+      showItems('excluded', records.filter(r => r?.verified !== true || r.source !== 'SCAN_TOOL').map(r => r.code + ' — excluded: not verified scan-tool evidence (' + r.source + ')'));
+      showItems('admitted', records.filter(r => r?.verified === true && r.source === 'SCAN_TOOL').map(r => r.code));
       showItems('alternatives', result.secondaryCauses);
       $('notesOut').textContent = result.notes || 'Physical confirmation is required.';
       $('trace').textContent = `Elapsed ${(performance.now() - start).toFixed(0)} ms · Trace ${data.traceLog?.traceId || 'unknown'}`;
