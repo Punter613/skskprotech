@@ -51,6 +51,9 @@ function stubs(capture) {
     stubModule('../src/services/ai/aiClient', {
       aiChat: async payload => {
         capture.payload = payload;
+        if (capture.providerError) throw new Error("provider unavailable");
+        if (capture.providerTimeout) throw Object.assign(new Error("provider timeout"), {code:"ETIMEDOUT"});
+        if (capture.providerText !== undefined) return capture.providerText;
         return { choices: [{ message: { content: diagnosticPayload } }], model: 'test-model' };
       }
     }),
@@ -270,6 +273,42 @@ test('F150 coolant leak: incompatible engine excluded; matching pattern remains 
           assert.equal('likelihood' in hits[0], false);
         }
       }
+    });
+  } finally {
+    delete require.cache[routePath];
+    restores.reverse().forEach(restore => restore());
+  }
+});
+
+test('flashing MIL route overrides unsafe provider advice and survives provider failure', async () => {
+  const capture = {providerText: JSON.stringify({...JSON.parse(diagnosticPayload), notes:'drive home', proTips:['drive home'], recommendedTests:['road test']})};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  try {
+    await withServer(require(routePath), async base => {
+      const send = () => fetch(base + '/api/diagnose', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(baseRequest({customerStates:['CEL: flashing'],dtcEvidence:[{code:'P0304',source:'MANUAL',verified:false}]}))});
+      let response = await send();
+      assert.equal(response.status,200);
+      let body = await response.json();
+      assert.equal(body.result.urgency,'immediate');
+      assert.equal(body.result.safetyRisk,true);
+      assert.equal(body.result.dtcProvenance.verifiedCount,0);
+      assert.doesNotMatch(JSON.stringify(body.result), /drive home/);
+      assert.match(body.result.safetyWarning,/stop driving/);
+      capture.providerText = 'malformed';
+      response = await send();
+      assert.equal(response.status,503);
+      assert.match((await response.json()).details,/stop driving/);
+      capture.providerError = true;
+      response = await send();
+      assert.equal(response.status,503);
+      assert.match((await response.json()).details,/stop driving/);
+      capture.providerError = false;
+      capture.providerTimeout = true;
+      response = await send();
+      assert.equal(response.status,503);
+      assert.match((await response.json()).details,/stop driving/);
     });
   } finally {
     delete require.cache[routePath];

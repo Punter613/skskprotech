@@ -7,6 +7,7 @@ const { getVehicleRiskProfile } = require('../knowledge/vehicle.risk.table');
 const { findKnownPatterns } = require('../knowledge/failure.patterns');
 const { applyCompletedWorkGuard } = require('../core/orchestrator/completed.work.guard');
 const { applyDiagnosticStageGuard } = require('../core/orchestrator/diagnostic.stage.guard');
+const { reportedFlashingMil, applyReportedSafety, warning } = require('../core/orchestrator/reported.safety');
 const { evaluateTag, applyTagOverlay } = require('../core/orchestrator/tag.overlay');
 const { recordGuardCatch } = require('../core/learning/guard.catch.recorder');
 const { buildDiagnosticEvidencePacket, compactDiagnosticEvidencePacket } = require('../core/evidence/diagnostic.evidence.packet');
@@ -92,6 +93,7 @@ function filterCodeExplanations(value, trustedCodes = []) {
 router.post('/', async (req, res) => {
   const executionTrace = { traceId: 'TR-' + Date.now().toString(16).toUpperCase(), stage: 'INGESTION', logs: [], log(stage, message) { this.stage = stage; this.logs.push(`[${stage}] ${message}`); } };
   executionTrace.log('API_ROUTER', 'Payload received.');
+  let flashingMil = false;
   try {
     const { vin = '', mileage = 0, symptoms = [], customerStates = [], mechanicNotices = [], notes = [], keywords = [], vehicle = {}, laborRate = 65, axleCode = '' } = req.body;
     const normalizedDtcEvidence = resolveRequestDtcEvidence(req.body || {});
@@ -108,6 +110,8 @@ router.post('/', async (req, res) => {
     const mechanicContext = [...(Array.isArray(mechanicNotices) ? mechanicNotices : []), ...(Array.isArray(notes) ? notes : [])].map(s => String(s).trim()).filter(Boolean);
     const targetSymptoms = [...customerSymptomContext, ...(Array.isArray(mechanicNotices) ? mechanicNotices : [])].map(s => String(s).toLowerCase().trim()).filter(Boolean);
 
+    flashingMil = reportedFlashingMil([...customerSymptomContext, ...mechanicContext]);
+    if (flashingMil) executionTrace.log('REPORTED_SAFETY', 'Reported flashing MIL requires immediate safety guidance.');
     let resolvedVehicle = vehicle;
     try { resolvedVehicle = await resolveVehicleProfile(vin, vehicle); if (resolvedVehicle?.make) executionTrace.log('VIN_PROFILE', `${resolvedVehicle.year} ${resolvedVehicle.make} ${resolvedVehicle.model} ${resolvedVehicle.driveType || ''}`.trim()); }
     catch (err) { executionTrace.log('VIN_PROFILE_WARN', `VIN/profile resolution failed: ${err.message}`); }
@@ -174,8 +178,8 @@ router.post('/', async (req, res) => {
       mechanicObservations: mechanicContext,
       dtcEvidence: normalizedDtcEvidence,
       deterministicProfile: isProfileValidContext ? profile : null,
-      localSafetyTriggered,
-      safetyNotes,
+      localSafetyTriggered: localSafetyTriggered || flashingMil,
+      safetyNotes: [safetyNotes, flashingMil ? warning : ''].filter(Boolean).join(' '),
       matchedPatterns,
       knownPatternHypotheses,
       symptomTelemetry,
@@ -278,9 +282,10 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     if (localSafetyTriggered) { finalResult.safetyRisk = true; finalResult.urgency = 'immediate'; finalResult.notes = `${finalResult.notes || ''} ${safetyNotes || ''}`.trim(); }
     if (symptomTelemetry?.hasMismatchedSignals) finalResult.notes = `${finalResult.notes || ''} Multiple symptom classes detected; verify whether one fault or multiple faults are present.`.trim();
     executionTrace.log('COMPLETE', 'Diagnostic result assembled.');
-    return res.json({ success: true, result: applyTagOverlay(finalResult, tagResult), traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
+    return res.json({ success: true, result: applyReportedSafety(applyTagOverlay(finalResult, tagResult), flashingMil), traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
   } catch (err) {
     console.error('[Diagnose] Error:', err); executionTrace.log('FATAL', err.message || 'Unknown diagnosis error');
+    if (flashingMil) return res.status(503).json({success:false,error:'Diagnosis unavailable',details:warning,trace:executionTrace.traceId});
     return res.status(500).json({ success: false, error: 'Diagnosis failed', details: err.message || 'Unknown error', trace: executionTrace.traceId });
   }
 });
