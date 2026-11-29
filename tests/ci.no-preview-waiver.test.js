@@ -74,8 +74,20 @@ test('every Render-dependent workflow has the same exact, labeled, head-pinned w
       assert.match(block, /if: .*env\.NO_PREVIEW_WAIVER != 'true'/, `${file}: ${name}`);
       assert.match(block, /if: .*env\.NO_PREVIEW_WAIVER_237 != 'true'/, `${file}: ${name}`);
     }
-    assert.equal(countOccurrences(yaml, "env.NO_PREVIEW_WAIVER != 'true'"), liveSteps.length, file);
-    assert.equal(countOccurrences(yaml, "env.NO_PREVIEW_WAIVER_237 != 'true'"), liveSteps.length, file);
+    const startupSteps = ['Checkout exact candidate for CI runtime', 'Start exact-head CI backend'];
+    for (const name of startupSteps) {
+      const block = stepBlock(yaml, name);
+      assert.match(block, /if: .*github.event_name == 'pull_request'/, file);
+      assert.match(block, /github.event.pull_request.base.ref == 'main'/, file);
+      assert.match(block, /github.event.pull_request.head.repo.full_name == github.repository/, file);
+      assert.match(block, /env\.NO_PREVIEW_WAIVER != 'true'/, file);
+      assert.match(block, /env\.NO_PREVIEW_WAIVER_237 != 'true'/, file);
+      for (const flag of yaml.matchAll(/^\s+(ISOLATED_RUNTIME_\d+):/gm)) {
+        assert.ok(block.includes("env." + flag[1] + " != 'true'"), file + ': ' + flag[1]);
+      }
+    }
+    assert.equal(countOccurrences(yaml, "env.NO_PREVIEW_WAIVER != 'true'"), liveSteps.length + startupSteps.length, file);
+    assert.equal(countOccurrences(yaml, "env.NO_PREVIEW_WAIVER_237 != 'true'"), liveSteps.length + startupSteps.length, file);
   }
 });
 

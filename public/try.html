@@ -27,27 +27,29 @@
 <body>
 <main>
   <div class="brand"><div class="mark">SK</div><div><strong>SKSK ProTech</strong><small>Independent diagnostic tester lab</small></div></div>
-  <h1>Take the diagnostic brain for a spin.</h1>
-  <p class="muted">Enter your invited testing key, a vehicle, and an issue. This runs the real diagnosis engine, including AI and safety checks, without creating shop jobs, estimates, invoices, or permanent customer records.</p>
+  <h1>Test a vehicle diagnosis.</h1>
+  <p class="muted">Enter your test key, vehicle and complaint. Get diagnostic hypotheses and next tests, not a repair authorization.</p>
   <form id="testerForm" class="panel">
     <label for="key">Testing access key</label>
     <input id="key" type="password" required autocomplete="off" placeholder="Paste the key you were given">
     <p class="muted" style="font-size:.79rem">The key stays in this page until you leave. Do not put it in a public post or URL.</p>
-    <label for="vin">VIN (optional if you enter year, make, and model below)</label>
-    <input id="vin" maxlength="17" spellcheck="false" placeholder="17-character VIN">
     <div class="grid three">
       <div><label for="year">Year</label><input id="year" type="number" min="1886" placeholder="2017"></div>
       <div><label for="make">Make</label><input id="make" maxlength="60" placeholder="Kia"></div>
       <div><label for="model">Model</label><input id="model" maxlength="60" placeholder="Sorento"></div>
     </div>
+    <label for="symptoms">What is the vehicle doing?</label>
+    <textarea id="symptoms" required maxlength="960" placeholder="Engine stumbles when idling and hesitates on acceleration."></textarea>
+    <details><summary>Optional details: VIN, mileage, codes, observations</summary>
+    <label for="vin">VIN (optional if year, make and model are entered)</label>
+    <input id="vin" maxlength="17" spellcheck="false" placeholder="17-character VIN">
     <div class="grid">
       <div><label for="mileage">Mileage</label><input id="mileage" type="number" min="0" max="2000000" placeholder="85000"></div>
       <div><label for="codes">OBD codes (comma-separated)</label><input id="codes" placeholder="P0300, P0171" spellcheck="false"></div>
     </div>
-    <label for="symptoms">What is the vehicle doing?</label>
-    <textarea id="symptoms" required maxlength="960" placeholder="Engine stumbles when idling and hesitates on acceleration."></textarea>
     <label for="notes">Mechanic observations (optional)</label>
     <textarea id="notes" maxlength="960" placeholder="Observed a rough idle. No repairs completed yet."></textarea>
+    </details>
     <button id="run" type="submit">Run diagnosis</button>
     <div id="status" class="status" role="status" aria-live="polite">Ready. Test keys have a limited daily request budget.</div>
   </form>

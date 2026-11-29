@@ -6,8 +6,6 @@ const express = require('express');
 const { requireApiAccess } = require('../src/middleware/api.access');
 
 const protectedMounts = [
-  '/api/scrape',
-  '/api/parts',
   '/api/jobs',
   '/api/diagnose',
   '/api/estimateHeuristic',
@@ -15,8 +13,6 @@ const protectedMounts = [
   '/api/fleet',
   '/api/quick-ask',
   '/api/intelligence',
-  '/api/buyer',
-  '/api/parts-lookup',
   '/api/vehicle'
 ];
 

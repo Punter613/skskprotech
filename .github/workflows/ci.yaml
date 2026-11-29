@@ -262,6 +262,19 @@ jobs:
         }
         NODE
 
+    - name: Checkout exact candidate for CI runtime
+      if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && env.NO_PREVIEW_WAIVER != 'true' && env.NO_PREVIEW_WAIVER_237 != 'true' && env.ISOLATED_RUNTIME_240 != 'true' && env.ISOLATED_RUNTIME_244 != 'true' && env.ISOLATED_RUNTIME_241 != 'true' && env.ISOLATED_RUNTIME_243 != 'true' && env.ISOLATED_RUNTIME_246 != 'true' && env.ISOLATED_RUNTIME_233 != 'true' && env.ISOLATED_RUNTIME_247 != 'true' && env.ISOLATED_RUNTIME_228 != 'true' && env.ISOLATED_RUNTIME_245 != 'true'
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+        persist-credentials: false
+    - name: Start exact-head CI backend
+      if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && env.NO_PREVIEW_WAIVER != 'true' && env.NO_PREVIEW_WAIVER_237 != 'true' && env.ISOLATED_RUNTIME_240 != 'true' && env.ISOLATED_RUNTIME_244 != 'true' && env.ISOLATED_RUNTIME_241 != 'true' && env.ISOLATED_RUNTIME_243 != 'true' && env.ISOLATED_RUNTIME_246 != 'true' && env.ISOLATED_RUNTIME_233 != 'true' && env.ISOLATED_RUNTIME_247 != 'true' && env.ISOLATED_RUNTIME_228 != 'true' && env.ISOLATED_RUNTIME_245 != 'true'
+      uses: ./.github/actions/ci-runtime
+      with:
+        db-key: ${{ secrets.SKSK_CI_SUPABASE_SERVICE_ROLE_KEY }}
+        groq-key: ${{ secrets.SKSK_CI_GROQ_API_KEY }}
+
     - name: Render PR Runtime Evidence Smoke
       if: github.event_name == 'pull_request' && env.NO_PREVIEW_WAIVER != 'true' && env.NO_PREVIEW_WAIVER_237 != 'true'
       env:
