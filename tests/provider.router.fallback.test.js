@@ -140,6 +140,7 @@ test('retryable Gemini runtime failure falls back to Groq exactly once with prov
   await withProviderMocks(async () => {
     process.env.GROQ_API_KEY = 'test-only-key';
     aiClient.setProvider('gemini');
+    geminiProvider.isConfigured = () => true;
 
     let groqCalls = 0;
     let geminiCalls = 0;
@@ -178,7 +179,9 @@ test('direct Gemini and Groq fallback receive the same Diagnose semantic schema'
     geminiProvider.isConfigured = () => true;
     geminiProvider.chat = async payload => {
       capturedPayloads.push(payload);
-      return normalizedGeminiResponse(payload.fallbackReason || null);
+      const response = normalizedGeminiResponse(payload.fallbackReason || null);
+      response.choices[0].message.content = JSON.stringify({ urgency: 'soon', safetyRisk: false, primaryCause: 'test', secondaryCauses: [], codeExplanations: { P0300: 'test', P0171: 'test' }, probability: [], repairSteps: [], proTips: [], recommendedTests: [], additionalChecks: [], estimatedRepairTime: 'unknown', notes: 'test' });
+      return response;
     };
 
     aiClient.setProvider('gemini');
@@ -203,5 +206,52 @@ test('direct Gemini and Groq fallback receive the same Diagnose semantic schema'
       assert.ok(schema.properties[field], `${field} must be present for both Gemini paths`);
     }
     assert.equal(Object.hasOwn(schema.properties, 'knownIssues'), false);
+  });
+});
+
+test('priority deduplicates and rejects invalid structured output', async () => {
+  await withProviderMocks(async () => {
+    const old = process.env.AI_PROVIDER_PRIORITY;
+    try {
+      process.env.AI_PROVIDER_PRIORITY = 'groq,groq,gemini';
+      process.env.GROQ_API_KEY = 'test-only-key';
+      geminiProvider.isConfigured = () => true;
+      let calls = 0;
+      groqProvider.chat = async () => { calls++; return normalizedGroqResponse(); };
+      geminiProvider.chat = async () => ({choices:[{message:{content:'{"answer":"valid"}'},finish_reason:'stop'}]});
+      const result = await aiClient.aiChat({messages:[{role:'user',content:'test'}],response_format:{type:'json_schema',json_schema:{schema:{type:'object',required:['answer'],additionalProperties:false,properties:{answer:{type:'string'}}}}}});
+      assert.equal(calls,1);
+      assert.equal(result._provider,'gemini');
+      assert.equal(result._fallbackReason,'HTTP_502');
+    } finally { if (old === undefined) delete process.env.AI_PROVIDER_PRIORITY; else process.env.AI_PROVIDER_PRIORITY = old; }
+  });
+});
+
+test('shared deadline aborts in-flight provider and prevents fallback', async () => {
+  await withProviderMocks(async () => {
+    const old = process.env.AI_REQUEST_DEADLINE_MS;
+    try {
+      process.env.AI_REQUEST_DEADLINE_MS = '30';
+      process.env.GROQ_API_KEY = 'test-only-key';
+      geminiProvider.isConfigured = () => true;
+      let signal, fallback = 0;
+      groqProvider.chat = async p => { signal = p.signal; return new Promise(() => {}); };
+      geminiProvider.chat = async () => { fallback++; return normalizedGeminiResponse(null); };
+      await assert.rejects(aiClient.aiChat({messages:[{role:'user',content:'test'}]}), {code:'request_timeout'});
+      assert.equal(signal.aborted,true);
+      assert.equal(fallback,0);
+    } finally { if (old === undefined) delete process.env.AI_REQUEST_DEADLINE_MS; else process.env.AI_REQUEST_DEADLINE_MS = old; }
+  });
+});
+
+test('authentication failure does not fall back', async () => {
+  await withProviderMocks(async () => {
+    process.env.GROQ_API_KEY = 'test-only-key';
+    geminiProvider.isConfigured = () => true;
+    let fallback = 0;
+    groqProvider.chat = async () => { throw Object.assign(new Error('auth'),{status:401}); };
+    geminiProvider.chat = async () => { fallback++; return normalizedGeminiResponse(null); };
+    await assert.rejects(aiClient.aiChat({messages:[{role:'user',content:'test'}]}), {status:401});
+    assert.equal(fallback,0);
   });
 });

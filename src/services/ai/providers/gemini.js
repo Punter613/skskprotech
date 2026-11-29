@@ -273,7 +273,7 @@ async function chat(payload = {}) {
         'x-goog-api-client': 'sksk-protech/1.0.0'
       },
       body: JSON.stringify(request.body),
-      signal: controller.signal
+      signal: payload.signal ? AbortSignal.any([controller.signal, payload.signal]) : controller.signal
     });
 
     response = await httpResponse.json().catch(() => ({}));
@@ -300,10 +300,10 @@ async function chat(payload = {}) {
       failure.schemaVariant = request.schemaVariant;
     }
     console.error('[geminiChat] request FAILED after', Date.now() - startedAt, 'ms:', {
-      message: failure.message,
+      message: 'Provider request failed',
       status: failure.status || null,
       code: failure.code || null,
-      details: compactErrorDetails(failure.details),
+
       schemaVariant: failure.schemaVariant || request.schemaVariant,
       schemaBytes
     });

@@ -119,7 +119,7 @@ async function groqChat(messages, options = {}) {
   const startedAt = Date.now();
   let response;
   try {
-    response = await requestGroqCompletion((body, config) => groqClient.chat.completions.create(body, config), requestBody);
+    response = await requestGroqCompletion((body, config) => groqClient.chat.completions.create(body, options.signal ? { ...config, signal: options.signal, maxRetries: 0 } : config), requestBody);
   } catch (err) {
     console.error('[groqChat] request FAILED', { latencyMs: Date.now() - startedAt, status: Number(err?.status || err?.statusCode || 0), code: isJsonValidationFailure(err) ? 'json_validate_failed' : 'provider_error' });
     if (options.disable_fallback !== true && isRetryableGroqError(err)) {

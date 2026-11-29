@@ -28,7 +28,8 @@ async function chat(payload = {}) {
     max_tokens,
     response_format,
     reasoning_effort,
-    disable_fallback: true
+    disable_fallback: true,
+    signal: payload.signal
   });
 }
 
