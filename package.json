@@ -37,7 +37,7 @@
     "test:misc": "node --test tests/oem.exec.route.removed.test.js tests/automotive.normalization.regression.test.js tests/automotive.normalization.test.js tests/confirmed.repair.outcome.supabase.test.js tests/confirmed.repair.outcome.test.js tests/deterministic.thresholds.test.js tests/economic.engine.usage-metric.test.js tests/observation-normalizer.test.js tests/orchestrator.canUseAI.test.js tests/repair.authorization.guard.test.js tests/repair.authorization.job-mapping.test.js tests/repair.authorization.middleware.test.js",
     "test:diagnose-input": "node --test tests/diagnose.input.validation.test.js",
     "test:api-access": "node --test tests/api.access.security.test.js",
-    "test:guest": "node --test tests/test.diagnose.access.http.test.js",
+    "test:guest": "node --test tests/test.diagnose.access.http.test.js tests/frontend.tester.evidence.test.js",
     "test:persistence-integrity": "node --test tests/persistence.integrity.test.js tests/job.revision.guard.test.js",
     "test:observability": "node --test tests/observability.security.test.js",
     "test:runtime-performance": "node --test tests/runtime.performance.config.test.js",
