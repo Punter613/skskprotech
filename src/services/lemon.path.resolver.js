@@ -1,3 +1,4 @@
+const { assertLemonSourceEnabled } = require('../core/evidence/lemon.source.flag');
 const LEMON_HOSTS = new Set(['lemon-manuals.la', 'lemon-manuals.org.ua', 'lemon-manuals.gy']);
 const CHARM_HOST = 'charm.li';
 const MANUAL_HOSTS = new Set([...LEMON_HOSTS, CHARM_HOST]);
@@ -121,6 +122,7 @@ function extractLinks(html, baseUrl, allowedHosts) {
 }
 
 async function fetchHtml(url, timeoutMs = 9000) {
+  assertLemonSourceEnabled(`manual path fetch ${url}`);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
   try {
@@ -370,6 +372,7 @@ async function resolveRepairDiagnosisUrlUncached(vehicle = {}, options = {}) {
 }
 
 async function resolveRepairDiagnosisUrl(vehicle = {}, options = {}) {
+  assertLemonSourceEnabled('Repair & Diagnosis path resolution');
   const key = [vehicle.year, vehicle.make, vehicle.model, vehicle.trim, vehicle.engine, vehicle.engineCylinders, vehicle.drivetrain, vehicle.driveType]
     .map(normalize)
     .join('|');

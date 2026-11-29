@@ -1,5 +1,7 @@
 'use strict';
 
+const { isLemonSourceEnabled } = require('./lemon.source.flag');
+
 const SOURCE_RESILIENCE_POLICY = 'NO_SINGLE_EXTERNAL_SOURCE_REQUIRED';
 
 const SOURCE_STATUS = Object.freeze({
@@ -30,15 +32,10 @@ function clean(value, max = 300) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
-function booleanEnv(name, fallback = true) {
-  const raw = process.env[name];
-  if (raw === undefined || raw === null || raw === '') return fallback;
-  return !/^(?:0|false|off|no|disabled)$/i.test(String(raw).trim());
-}
-
 function isOptionalExternalSourceEnabled(source) {
   if (source === 'LEMON_MANUALS' || source === 'LEMON_TSB_CORPUS') {
-    return booleanEnv('LEMON_EVIDENCE_ENABLED', true);
+    // Default OFF: requires SKSK_LEMON_SOURCE_ENABLED=true; LEMON_EVIDENCE_ENABLED=false still wins.
+    return isLemonSourceEnabled();
   }
   return true;
 }

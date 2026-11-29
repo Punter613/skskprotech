@@ -1,5 +1,10 @@
 const { supabase, buildVehicleCacheKey } = require('../db');
 const { resolveRepairDiagnosisUrl } = require('./lemon.path.resolver');
+const {
+  isLemonSourceEnabled,
+  assertLemonSourceEnabled,
+  LEMON_SOURCE_DISABLED_REASON
+} = require('../core/evidence/lemon.source.flag');
 
 const LEMON_HOSTS = new Set(['lemon-manuals.la', 'lemon-manuals.org.ua', 'lemon-manuals.gy']);
 
@@ -28,6 +33,7 @@ function normalize(value) {
 }
 
 async function fetchHtml(url, timeoutMs = 10000) {
+  assertLemonSourceEnabled(`TSB corpus fetch ${url}`);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -221,6 +227,11 @@ async function persistTsbCorpus(vehicle, bulletins) {
 async function harvestVehicleTsbs(vehicle, context = {}, options = {}) {
   if (!vehicle?.year || !vehicle?.make || !vehicle?.model) {
     return { bulletins: [], error: 'Vehicle year, make, and model are required' };
+  }
+  // Licensing gate: the LEMON TSB corpus (stored or live) is not used unless
+  // SKSK_LEMON_SOURCE_ENABLED=true. Degrade to an empty corpus, never throw.
+  if (!isLemonSourceEnabled()) {
+    return { bulletins: [], fromStore: false, harvested: false, total: 0, skipped: true, disabled: true, reason: LEMON_SOURCE_DISABLED_REASON };
   }
 
   const refresh = options.refresh === true;

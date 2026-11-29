@@ -1,5 +1,8 @@
 const express = require('express');
 const router = express.Router();
+const { citationSanitizerMiddleware, formatKnownIssues } = require('../core/evidence/citation.sanitizer');
+// Never surface unlicensed manual-mirror URLs or branding to API clients.
+router.use(citationSanitizerMiddleware);
 const { runDiagnosticPipeline } = require('../services/pipeline.engine');
 const { aiChat } = require('../services/ai/aiClient');
 const { calibrateProbabilityArray } = require('../core/metrics/index');
@@ -307,7 +310,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
 
     const finalResult = { ...safeResult(), ...parsed };
     finalResult.codeExplanations = filterCodeExplanations(parsed.codeExplanations, targetCodes);
-    finalResult.knownIssues = relevantTsbs.slice(0, 3).map(x => `TSB candidate: ${x.title || 'Factory service bulletin reference'}${x.url ? ` — ${x.url}` : ''}`);
+    finalResult.knownIssues = formatKnownIssues(relevantTsbs, 3);
     finalResult.evidence = {
       oem: oemReferences,
       tsbs: relevantTsbs.slice(0, 5),

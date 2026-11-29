@@ -1,5 +1,8 @@
 const express = require('express');
 const router = express.Router();
+const { citationSanitizerMiddleware, formatKnownIssues } = require('../core/evidence/citation.sanitizer');
+// Never surface unlicensed manual-mirror URLs or branding to API clients.
+router.use(citationSanitizerMiddleware);
 const { aiChat } = require('../services/ai/aiClient');
 const { verifiedEstimateInput } = require('../core/evidence/verified.case');
 const {
@@ -275,9 +278,7 @@ router.post('/', async (req, res) => {
     enforceVerifiedFinalEstimate(finalEstimate, verifiedCause, verificationRef);
     finalEstimate.repairResolution = lockedRepairResolution;
 
-    finalEstimate.knownIssues = relevantTsbs.slice(0, 3).map(x =>
-      `TSB candidate: ${x.title || 'Factory service bulletin reference'}${x.url ? ` — ${x.url}` : ''}`
-    );
+    finalEstimate.knownIssues = formatKnownIssues(relevantTsbs, 3);
     const unsupportedTorqueSpecsRemoved = sanitizeUnsupportedTorque(finalEstimate, evidenceText);
 
     finalEstimate.rustAdjustment = hasVerifiedRustMultiplier

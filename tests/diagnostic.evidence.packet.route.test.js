@@ -161,7 +161,7 @@ test('Diagnose sends one canonical bounded evidence packet with only verified DT
       assert.deepEqual(responseBody.result.proTips, ['Compare cold and warm mount movement']);
       assert.equal(responseBody.result.estimatedRepairTime, '0.5 hour diagnostic inspection');
       assert.deepEqual(responseBody.result.knownIssues, [
-        'TSB candidate: Engine performance bulletin'
+        'TSB candidate: Engine performance bulletin (Bulletin KT-TEST-001)'
       ]);
       assert.doesNotMatch(JSON.stringify(responseBody.result.knownIssues), /Untrusted model-memory/);
     });

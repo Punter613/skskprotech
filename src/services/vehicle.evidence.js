@@ -187,8 +187,9 @@ async function collectVehicleEvidence(vehicle, context = {}, options = {}) {
   };
 
   // Every source settles independently. Optional external manual providers are never
-  // required for Diagnose to continue, and can be disabled immediately with
-  // LEMON_EVIDENCE_ENABLED=false without changing the diagnostic workflow.
+  // required for Diagnose to continue. The LEMON lanes are default-OFF for
+  // licensing reasons and run only with SKSK_LEMON_SOURCE_ENABLED=true
+  // (LEMON_EVIDENCE_ENABLED=false still forces them off).
   const [manualResult, tsbResult, nhtsaCorpusResult, nhtsaResult] = await Promise.allSettled([
     manualEnabled ? scrapeLEMONManuals(vehicle, context) : Promise.resolve(null),
     lemonTsbEnabled ? harvestVehicleTsbs(vehicle, { ...context, keywords: context.keywords || [] }) : Promise.resolve(null),
