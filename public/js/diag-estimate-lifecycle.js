@@ -1,6 +1,8 @@
 'use strict';
 
 (() => {
+  // Shared output encoding (public/js/sksk-escape.js, loaded by index.html).
+  const { escapeHtml } = window.SKSKEscape;
   const ACTIVE_JOB_KEY = 'sksk_active_diag_job';
   const VERIFIED_JOB_KEY = 'sksk_verified_diag_job';
 
@@ -24,7 +26,7 @@
     const card = byId(cardId);
     if (!card) return;
     card.className = 'result-card visible error';
-    card.innerHTML = `<div class="result-header"><div class="result-header-left">❌ Action Required</div></div><div class="result-body"><div class="result-text">${message}</div></div>`;
+    card.innerHTML = `<div class="result-header"><div class="result-header-left">❌ Action Required</div></div><div class="result-body"><div class="result-text">${escapeHtml(message)}</div></div>`;
   }
 
   async function postJson(url, payload) {
@@ -79,20 +81,23 @@
     const old = byId('skskVerificationPanel');
     if (old) old.remove();
 
-    const suggestedTest = Array.isArray(result?.recommendedTests) && result.recommendedTests.length
+    const firstTest = Array.isArray(result?.recommendedTests) && result.recommendedTests.length
       ? result.recommendedTests[0]
       : '';
+    const suggestedTest = typeof firstTest === 'string'
+      ? firstTest
+      : String(firstTest?.name || firstTest?.test || firstTest?.description || '');
 
     const panel = document.createElement('div');
     panel.id = 'skskVerificationPanel';
     panel.className = 'result-section';
     panel.innerHTML = `
       <div class="result-section-title"><span class="icon">🧪</span> Test → Verify Gate</div>
-      <div class="result-muted">Job ${jobId}. Record what you actually tested. Estimate stays locked until you explicitly verify a bounded fault.</div>
+      <div class="result-muted">Job ${escapeHtml(jobId)}. Record what you actually tested. Estimate stays locked until you explicitly verify a bounded fault.</div>
       <div class="grid-1" style="margin-top:8px">
         <div class="field">
           <label>Test performed</label>
-          <input id="skskTestName" type="text" value="${suggestedTest.replace(/"/g, '&quot;')}" placeholder="Example: compare all four wheel-speed PIDs">
+          <input id="skskTestName" type="text" value="${escapeHtml(suggestedTest)}" placeholder="Example: compare all four wheel-speed PIDs">
         </div>
         <div class="field">
           <label>Observed test result</label>
