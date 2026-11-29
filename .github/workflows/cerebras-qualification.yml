@@ -1,0 +1,25 @@
+name: Cerebras CI qualification
+on:
+  pull_request:
+    paths:
+      - scripts/qualify-cerebras.cjs
+      - .github/workflows/cerebras-qualification.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: node scripts/qualify-cerebras.cjs
+        env:
+          CEREBRAS_API_KEY: ${{ secrets.SKSK_CI_CEREBRAS_API_KEY }}
+          CEREBRAS_MODEL: gpt-oss-120b
