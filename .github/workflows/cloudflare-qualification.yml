@@ -1,9 +1,9 @@
-name: Mistral CI qualification
+name: Cloudflare CI qualification
 on:
   pull_request:
     paths:
-      - scripts/qualify-mistral.cjs
-      - .github/workflows/mistral-qualification.yml
+      - scripts/qualify-cloudflare.cjs
+      - .github/workflows/cloudflare-qualification.yml
 permissions:
   contents: read
 jobs:
@@ -19,7 +19,8 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts
-      - run: node scripts/qualify-mistral.cjs
+      - run: node scripts/qualify-cloudflare.cjs
         env:
-          MISTRAL_API_KEY: ${{ secrets.SKSK_CI_MISTRAL_API_KEY }}
-          MISTRAL_MODEL: mistral-small-latest
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.SKSK_CI_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.SKSK_CI_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_MODEL: '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
