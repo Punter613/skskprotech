@@ -98,10 +98,13 @@ const {
 app.use('/api/jobs', requireApiAccess, jobsRouter);
 
 app.use('/api/diagnose', ...protectAi, diagnosisLifecycle, diagnose);
-// Test-key access is intentionally scoped to DIAGNOSE only: no shop identity,
+// Test-key access is scoped to diagnosis and untrusted feedback: no shop identity,
 // no job persistence, no verification/estimate/invoice lifecycle, and bounded AI cost.
 app.use('/api/test/diagnose', requireGuestDiagnosisKey,
   validateTestDiagnosis, testerRateLimit, testerDailyQuota, diagnose);
+app.use('/api/test/feedback', requireGuestDiagnosisKey,
+  createRateLimiter({ max: 6, windowMs: 60_000 }),
+  require('../src/routes/test.feedback').createFeedbackRouter());
 app.use('/api/estimateHeuristic', requireApiAccess, estimateLifecycle, estimateHeuristic);
 
 app.use('/api/translate', ...protectAi, require('../src/routes/translate'));
