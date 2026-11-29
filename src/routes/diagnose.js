@@ -11,6 +11,7 @@ const { reportedFlashingMil, applyReportedSafety, warning } = require('../core/o
 const { evaluateTag, applyTagOverlay } = require('../core/orchestrator/tag.overlay');
 const { recordGuardCatch } = require('../core/learning/guard.catch.recorder');
 const { buildDiagnosticEvidencePacket, compactDiagnosticEvidencePacket } = require('../core/evidence/diagnostic.evidence.packet');
+const { buildVehicleConfigurationBoundary, applyComponentApplicabilityGuard } = require('../core/evidence/component.applicability');
 const { publicSourceHealth } = require('../core/evidence/source.resilience');
 const {
   resolveRequestDtcEvidence,
@@ -201,6 +202,7 @@ RULES:
 - codeExplanations must cover every code in packet.dtcs, keyed exactly as given, and must not invent explanations for excluded/unlisted codes.
 - dtcReasoning is deterministic pre-analysis. Preserve each code's individual assertion before synthesis. Never add a bank, sensor, circuit, or causal relationship that dtcReasoning does not assert.
 - dtcReasoning.commonCauseCandidates are HYPOTHESIS_ONLY. They may guide ranking and tests but are not confirmation evidence. Use dtcReasoning.discriminatingTests to separate shared-cause from independent-fault explanations before synthesis.
+- Do not assume a separate idle air control valve, fast-idle valve, turbocharger or other configuration-sensitive component exists. Verify fitment first. For verified cylinder-specific misfire codes, prioritize that cylinder: ignition, injector and compression tests as applicable. Confirm unverified codes with a scan tool before cylinder-specific reasoning.
 - probability likelihoods should roughly sum to 100; rank by evidence, not symptom order.
 - All array values must be strings.
 - DIAGNOSIS STAGE IS TEST-FIRST. No component is repair-authorized yet. repairSteps MUST contain only non-invasive inspection, measurement, verification, or confirmation steps. Do not instruct removal, teardown, replacement, installation, adjustment, lubrication-as-a-fix, or alignment as a repair. Put discriminating tests in recommendedTests. Actual repair procedure belongs only after TEST -> VERIFY.
@@ -281,8 +283,16 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     }
     if (localSafetyTriggered) { finalResult.safetyRisk = true; finalResult.urgency = 'immediate'; finalResult.notes = `${finalResult.notes || ''} ${safetyNotes || ''}`.trim(); }
     if (symptomTelemetry?.hasMismatchedSignals) finalResult.notes = `${finalResult.notes || ''} Multiple symptom classes detected; verify whether one fault or multiple faults are present.`.trim();
+    const boundary = buildVehicleConfigurationBoundary({vin, suppliedVehicle: vehicle, resolvedVehicle, vinDecoded: false});
+    const applicability = applyComponentApplicabilityGuard(finalResult, boundary, {mechanicObservations: []});
+    const guarded = applicability.output;
+    const cylinders = targetCodes.filter(code => /^P03(?:0[1-9]|1[0-2])$/.test(code)).map(code => Number(code.slice(3)));
+    const verification = [];
+    if (dtcProvenance.excludedCount) verification.push('Confirm entered codes using a scan tool and record stored/pending codes and freeze-frame before code-specific diagnosis.');
+    for (const cylinder of cylinders) verification.push(`Verify cylinder ${cylinder} misfire counts; identify the cylinder using service information, then test ignition (if equipped), injector operation and compression as applicable before replacing parts.`);
+    guarded.recommendedTests = [...verification, ...guarded.recommendedTests];
     executionTrace.log('COMPLETE', 'Diagnostic result assembled.');
-    return res.json({ success: true, result: applyReportedSafety(applyTagOverlay(finalResult, tagResult), flashingMil), traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
+    return res.json({ success: true, result: applyReportedSafety(applyTagOverlay(guarded, tagResult), flashingMil), traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
   } catch (err) {
     console.error('[Diagnose] Error:', err); executionTrace.log('FATAL', err.message || 'Unknown diagnosis error');
     if (flashingMil) return res.status(503).json({success:false,error:'Diagnosis unavailable',details:warning,trace:executionTrace.traceId});
