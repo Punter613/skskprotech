@@ -51,11 +51,13 @@ router.get('/coverage', async (req, res) => {
     });
     return res.json({ success: true, fromCache, cacheTtlMs: SNAPSHOT_TTL_MS, ...filtered });
   } catch (error) {
-    console.error('[Knowledge Builder] coverage failed:', error.stack || error.message || error);
+    // Server-side only. The client gets a generic message and a category, never
+    // database or stack text (SEC-05).
+    console.error('[Knowledge Builder] coverage failed:', error?.code || 'NO_CODE', error?.message || String(error));
     return res.status(500).json({
       success: false,
       error: 'Knowledge coverage build failed',
-      details: error.message || 'Unknown error'
+      code: 'COVERAGE_BUILD_FAILED'
     });
   }
 });
