@@ -205,3 +205,32 @@ test('reassessment fails closed instead of inheriting stale diagnosis when candi
     error => error?.code === 'DIAG_REASSESSMENT_INCOMPLETE'
   );
 });
+
+test('reassessment cannot downgrade a persisted critical safety lock', () => {
+  const job = sorentoJob();
+  const previous = {...job.diagnosis.result, driveDisposition:'DO_NOT_DRIVE', safetyRisk:true, safetyWarning:'Arrange towing; do not drive.', repairAuthorized:false};
+  job.diagnosis.result = previous;
+  const result = sanitizeReassessment(job, previous, {
+    primaryCause:'Misfire', driveDisposition:'OK_TO_DRIVE', safetyRisk:false,
+    safetyWarning:'Safe to drive', repairAuthorized:true, urgency:'routine',
+    recommendedTests:['Drive around the block'], repairSteps:['Replace coil'],
+    nested:{repairAuthorized:true}, notes:'Drive home'
+  });
+  assert.equal(result.driveDisposition,'DO_NOT_DRIVE');
+  assert.equal(result.repairAuthorized,false);
+  assert.equal(result.safetyRisk,true);
+  assert.equal(result.urgency,'immediate');
+  assert.match(result.safetyWarning,/towing/);
+  assert.deepEqual(result.repairSteps,[]);
+  assert.equal(result.nested,undefined);
+  assert.ok(result.recommendedTests.every(t=>!t.includes('around the block')));
+});
+
+test('new critical observations lock reassessment even without a previous lock', () => {
+  const job = sorentoJob();
+  job.tests.push({result:'Brake pedal sinks to floor'});
+  const result = sanitizeReassessment(job,job.diagnosis.result,{primaryCause:'Brake issue',repairAuthorized:true});
+  assert.equal(result.driveDisposition,'DO_NOT_DRIVE');
+  assert.equal(result.repairAuthorized,false);
+  assert.match(result.safetyWarning,/tow/i);
+});
