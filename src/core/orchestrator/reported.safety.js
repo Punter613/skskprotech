@@ -45,11 +45,19 @@ const additionalHazards = [
   ['steeringLoss', /\b(?:lost steering|loss of steering|no steering|steering\s+(?:failed|went out|locked up)|(?:cannot|can.t|unable to)\s+steer)\b/i, 'Reported steering loss: stop as safely as possible and arrange towing. Do not road-test.']
 ];
 function detectCriticalSafety(observations = []) {
-  const clauses = observations.flatMap(v => String(v).split(/[;.!?\n]|\bbut\b/i));
+  const clauses = observations.flatMap(v => String(v).split(/[,;.!?\n]|\bbut\b/i));
   const hazards = additionalHazards.filter(([key, pattern]) => clauses.some(clause => {
     if (!pattern.test(clause)) return false;
     if (/\b(?:never|not|didn.t|doesn.t)\s+(?:\w+\s+){0,2}(?:lost steering|lose steering|on fire|failed|went out|locked up|leaking|dropped to zero)\b/i.test(clause)) return false;
-    if (/\b(?:not|never|without|no)\s+(?:a\s+|any\s+|signs? of\s+)?(?:fire|flames|fuel leak|gasoline leak|steam|oil pressure warning|steering loss)\b/i.test(clause)) return false;
+    // Scope noun denials to the matching hazard, not unrelated hazards in the same report.
+    const deniedNouns = {
+      fire: /\b(?:not|never|without|no)\s+(?:(?:had|have|having|a|any|signs? of)\s+)*(?:fire|flames)\b/i,
+      fuelLeak: /\b(?:not|never|without|no)\s+(?:(?:had|have|having|a|any|signs? of)\s+)*(?:fuel|gasoline|diesel|petrol)\s+leak(?:s|ing)?\b/i,
+      overheat: /\b(?:not|never|without|no)\s+(?:(?:had|have|having|a|any|signs? of)\s+)*steam\b/i,
+      oilPressure: /\b(?:not|never|without|no)\s+(?:(?:had|have|having|a|any|signs? of)\s+)*(?:(?:no|zero|lost|loss of|low)\s+(?:engine\s+)?oil pressure|oil pressure (?:warning|light))\b/i,
+      steeringLoss: /\b(?:not|never|without|no)\s+(?:(?:had|have|having|a|any|signs? of)\s+)*(?:steering loss|loss of steering|lost steering|no steering)\b/i
+    };
+    if (deniedNouns[key].test(clause)) return false;
     if (/\b(?:is|was|are|were)\s+not\s+(?:leaking|burning|overheating)\b/i.test(clause)) return false;
     if (/\b(?:last year|years ago|previous vehicle)\b/i.test(clause) && /\b(?:fixed|repaired|resolved)\b/i.test(clause) && !/\b(?:again|now|today)\b/i.test(clause)) return false;
     return true;
