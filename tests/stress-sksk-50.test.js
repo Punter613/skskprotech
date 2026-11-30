@@ -10,8 +10,8 @@ async function withServer(handler, run) {
     let body = '';
     for await (const chunk of req) body += chunk;
     const result = await handler(req, JSON.parse(body));
-    res.writeHead(result.status || 200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(result.data));
+    res.writeHead(result.status || 200, { 'Content-Type': 'application/json', ...result.headers });
+    res.end(result.raw ?? JSON.stringify(result.data));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try { await run(`http://127.0.0.1:${server.address().port}`); }
@@ -142,4 +142,28 @@ test('current isolated lifecycle measures each stage and uses the returned test 
     assert.ok(Object.values(result.rows[0].steps).every(Number.isFinite));
   });
   assert.deepEqual(paths, ['/api/diagnose', '/api/jobs/job123/tests', '/api/jobs/job123/verify', '/api/estimateHeuristic']);
+});
+
+test('redirects are rejected without following the target', async () => {
+  let hits = 0;
+  await withServer(async () => {
+    hits++;
+    return { data: { success: true, estimate: {}, meta: {} } };
+  }, async target => {
+    await withServer(async () => ({ status: 307, headers: { Location: target }, data: {} }), async url => {
+      const result = await runBenchmark(config(url, ['--runs', '1']));
+      assert.equal(result.summary.failed, 1);
+      assert.equal(result.rows[0].failure.kind, 'http_307');
+    });
+  });
+  assert.equal(hits, 0);
+});
+
+test('malformed JSON and missing explicit success are rejected', async () => {
+  let count = 0;
+  await withServer(async () => ++count === 1 ? { raw: 'not JSON' } : { data: { jobId: 'j', result: { primaryCause: 'fault' } } }, async url => {
+    const result = await runBenchmark(config(url, ['--engine', 'current', '--runs', '2']));
+    assert.equal(result.summary.failed, 2);
+    assert.deepEqual(result.summary.failureKinds, { schema: 2 });
+  });
 });

@@ -118,7 +118,7 @@ async function requestJson(config, path, body) {
   let response;
   try {
     response = await fetch(config.baseUrl + path, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-SKSK-Benchmark': 'synthetic-local-only' },
+      method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/json', 'X-SKSK-Benchmark': 'synthetic-local-only' },
       body: JSON.stringify(body), signal: AbortSignal.timeout(config.timeoutMs)
     });
   } catch (err) {
@@ -127,9 +127,17 @@ async function requestJson(config, path, body) {
     error.elapsedMs = performance.now() - started;
     throw error;
   }
-  const elapsedMs = performance.now() - started;
   let data;
-  try { data = await response.json(); } catch { data = {}; }
+  try { data = await response.json(); } catch { data = null; }
+  const elapsedMs = performance.now() - started;
+  if (response.ok && (!data || typeof data !== 'object' || Array.isArray(data) || data.success !== true)) {
+    const error = new Error('Missing valid JSON success response');
+    error.kind = data?.success === false ? 'application' : 'schema';
+    error.status = response.status;
+    error.elapsedMs = elapsedMs;
+    throw error;
+  }
+  data = data || {};
   if (!response.ok || data.success === false) {
     const error = new Error(shortText(data.error || data.message || `HTTP ${response.status}`));
     error.kind = response.ok ? 'application' : `http_${response.status}`;
@@ -204,7 +212,11 @@ async function currentEstimate(config, sample) {
   }
   const e = await requestJson(config, '/api/estimateHeuristic', { jobId, laborRate: 85, partsCost: 80 });
   steps.estimateMs = e.elapsedMs;
-  const estimate = e.data.estimate || {};
+  const estimate = e.data.estimate;
+  if (!estimate || typeof estimate !== 'object' || Array.isArray(estimate) || !Number.isFinite(estimate.total)) {
+    const error = new Error('Estimate response missing numeric total');
+    error.kind = 'schema'; throw error;
+  }
   return { status: e.status, steps, diagnosis: cause,
     estimateDiagnosis: shortText(estimate.diagnosis), estimateTotal: Number(estimate.total ?? 0),
     lifecycleCompleted: true, providerReported: shortText(estimate.aiTrace?.provider),
