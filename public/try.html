@@ -106,10 +106,8 @@
     const rows = Array.isArray(values) && values.length ? values : ['None supplied'];
     for (const value of rows) { const li = document.createElement('li'); li.textContent = String(value); el.append(li); }
   };
-<<<<<<< HEAD
   // Trace id of the diagnosis currently displayed; sent with feedback so each rating links to it.
   let displayedTraceId = '';
-=======
   // Mirrors the server's drive-required filter (src/core/orchestrator/reported.safety.js).
   // Defence in depth only: under a DO NOT DRIVE lock no step that needs the vehicle moving is shown.
   const driveRequired = /\b(?:road[- ]?test(?:s|ed|ing)?|test[- ]?driv(?:e|es|ing|en)|drive[- ]?cycles?|driv(?:e|ing|en)\s+(?:it|the (?:vehicle|car|truck|suv)|home|normally|gently|carefully|slowly|to)|(?:while|when|during)\s+driving|continue\s+(?:to\s+)?driv|keep\s+driving|(?:safe|ok|okay|fine)\s+to\s+drive|can\s+(?:still\s+)?be\s+driven|driv(?:e)?able|on the road|highway|at speed|\d+\s*mph|under load|brake[- ]torque|power[- ]brake|stall[- ]test)\b/i;
@@ -122,7 +120,6 @@
     $('safetyLockNote').textContent = note || 'Diagnosis below is a hypothesis for stationary inspection only. It does not make the vehicle safe to drive.';
     $('safetyLock').hidden = false;
   };
->>>>>>> 26ab67a (UI: show the safety-first diagnosis under a locked DO NOT DRIVE banner)
   $('testerForm').addEventListener('submit', async event => {
     event.preventDefault();
     displayedTraceId = '';
@@ -171,22 +168,6 @@
           $('status').textContent = 'DO NOT DRIVE. Safety warning shown; diagnosis still running…';
         }
       }
-<<<<<<< HEAD
-      const response = triage?.triggered ? {ok:true,json:async()=>triage} : await fetch('/api/test/diagnose', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-SKSK-API-Key': key },
-        body: JSON.stringify(payload), signal: AbortSignal.timeout(90_000)
-      });
-      const data = await response.json();
-      displayedTraceId = String(data.traceLog?.traceId || data.trace || '');
-      if (!response.ok || !data.success) throw new Error(data.details || data.error || `HTTP ${response.status}`);
-      const result = data.result || {};
-      const mismatches = Array.isArray(result.vehicleIdentity?.mismatches) ? result.vehicleIdentity.mismatches : [];
-      $('identityWarning').textContent = mismatches.length ? `${mismatches.map(m => `Entered ${m.field} ${m.supplied} does not match VIN (${m.decoded}).`).join(' ')} Diagnosis uses the VIN-decoded configuration; confirm the vehicle.` : '';
-      $('identityWarning').hidden = !mismatches.length;
-      $('cause').textContent = result.primaryCause || 'No specific cause identified';
-      $('risk').textContent = result.safetyRisk ? (result.safetyWarning || 'Safety risk: verify immediately') : `Priority: ${result.urgency || 'unknown'}`;
-      showItems('tests', result.recommendedTests);
-=======
       let data = null, failure = '';
       try {
         const response = await fetch('/api/test/diagnose', {
@@ -194,6 +175,7 @@
           body: JSON.stringify(payload), signal: AbortSignal.timeout(90_000)
         });
         data = await response.json();
+         displayedTraceId = String(data.traceLog?.traceId || data.trace || '');
         if (!response.ok || !data.success) {
           const reason = data.details || data.error || `HTTP ${response.status}`;
           failure = response.status === 400 ? `Request rejected (HTTP 400): ${reason}` : reason;
@@ -219,11 +201,13 @@
         return;
       }
       if (locked) lockSafety($('safetyLockText').textContent, 'Diagnosis below is a hypothesis for stationary inspection only. It does not make the vehicle safe to drive.');
+      const mismatches = Array.isArray(result.vehicleIdentity?.mismatches) ? result.vehicleIdentity.mismatches : [];
+      $('identityWarning').textContent = mismatches.length ? `${mismatches.map(m => `Entered ${m.field} ${m.supplied} does not match VIN (${m.decoded}).`).join(' ')} Diagnosis uses the VIN-decoded configuration; confirm the vehicle.` : '';
+      $('identityWarning').hidden = !mismatches.length;
       const items = values => locked ? noDriveItems(values) : values;
       $('cause').textContent = (locked ? noDriveText(result.primaryCause) : result.primaryCause) || 'No specific cause identified';
       $('risk').textContent = locked ? 'DO NOT DRIVE' : result.safetyRisk ? (result.safetyWarning || 'Safety risk: verify immediately') : `Priority: ${result.urgency || 'unknown'}`;
       showItems('tests', items(result.recommendedTests));
->>>>>>> 26ab67a (UI: show the safety-first diagnosis under a locked DO NOT DRIVE banner)
       const patterns = Array.isArray(result.injectedFieldProtocols) ? result.injectedFieldProtocols : [];
       showItems('patterns', items(patterns.filter(p => p?.source === 'KNOWN_PATTERN_HYPOTHESIS').map(p => [p.patternName, p.possibleCause].filter(Boolean).join(' — '))));
       const prior = (Array.isArray(result.evidence?.priorConfirmedCases) ? result.evidence.priorConfirmedCases : []).filter(c => c?.type === 'PRIOR_CONFIRMED_CASE').slice(0,3).map(c => c.cause);
