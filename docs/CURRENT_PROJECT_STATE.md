@@ -1,6 +1,6 @@
 # SKSK ProTech — current project state
 
-Snapshot: 2026-11-30. Verified source baseline: main `d087f68829c1cbff51d233ead8287835413fbced` (#276). This is a living status index, not a claim of production readiness. Historical plans and audit records remain intact. Update this page after material merges, verification or scope changes.
+Snapshot: 2026-11-30. Verified source baseline: main `8ed02feb2bcabfecbf6f38a726f85eabb3224fb8` (#277). This is a living status index, not a claim of production readiness. Historical plans and audit records remain intact. Update this page after material merges, verification or scope changes.
 
 ## Mission and operating model
 
@@ -27,7 +27,7 @@ Automotive decision support: evidence, deterministic safety, AI-assisted hypothe
 
 ## Current capabilities and limits
 
-- Main supports deterministic flashing-MIL and sinking-brake safety triage, including guest and shop endpoints, offline assistance, and safety-first diagnosis. #276 prevents reassessment candidates from clearing DO_NOT_DRIVE at sanitizer and atomic persistence boundaries. Critical reassessment returns safety-only guidance. Downstream visibility of the restriction and provider-failure behavior during new critical reassessment still need review.
+- Main supports deterministic fire, fuel leak, severe overheating, oil-pressure loss, steering loss, flashing-MIL and sinking-brake safety triage, including guest and shop endpoints, offline assistance, and safety-first diagnosis. #276 prevents reassessment candidates from clearing DO_NOT_DRIVE at sanitizer and atomic persistence boundaries. Critical reassessment returns safety-only guidance. Downstream visibility of the restriction and provider-failure behavior during new critical reassessment still need review.
 - Offline assistance is not a full offline diagnostic engine. No fabricated component hypotheses, repair authorization or persisted job. See [offline assistance](OFFLINE_ASSISTANCE.md).
 - Evidence provenance, component applicability, atomic reassessment, work orders, customer estimates, final invoices and knowledge builder have dedicated contracts in this directory. Passing tests do not eliminate the open audit findings below.
 - Groq and Gemini remain the established provider path. Six-provider registry #259 is held, not activated. No paid provider decision made.
@@ -51,12 +51,12 @@ Automotive decision support: evidence, deterministic safety, AI-assisted hypothe
 | #274 | Merged | Network-isolated offline benchmark |
 | #275 | Merged | Deterministic offline safety benchmark |
 | #276 | Merged | Reassessment safety lock; Muse approved exact head 440bef2; 828/828 regression, 19/19 targeted, 271 syntax, 11/11 gates |
-| [#277](https://github.com/Punter613/skskprotech/pull/277) | Open draft | Expanded triage wording and five hazard categories; exact head 6ce31c448747bfee7837179b543221fed9526ec5; 829/829 regression, 27/27 targeted, 271 syntax; Muse and CI pending at initial snapshot |
+| [#277](https://github.com/Punter613/skskprotech/pull/277) | Merged | Expanded triage and corrected hazard negation; approved exact head 2d1bdce5ad39d9f6cb812a62e0a97130917d98f2; 829/829 regression, 27/27 targeted, 271 syntax, 11/11 gates; Muse approved and owner authorized |
 | [#259](https://github.com/Punter613/skskprotech/pull/259) | Open, held | Six-provider registry, exact head 5d0ec75b4ef533f5a2b1b9561181da34cc006c41; provider qualification/owner decision outstanding |
 
 ## Verification and CI
 
-Main #276: 828/828 reported test executions, 271 syntax files; independent Muse matched. Candidate #277: 829/829 reported executions, not unique test count. The audit reported 79.8% line and 70.8% branch coverage at the earlier baseline; single-process aggregate run had 38 failures attributed to shared global state. These are historical measurements, not refreshed coverage.
+Main #276: 828/828 reported test executions, 271 syntax files; independent Muse matched. Merged #277: 829/829 reported executions, not unique test count. The audit reported 79.8% line and 70.8% branch coverage at the earlier baseline; single-process aggregate run had 38 failures attributed to shared global state. These are historical measurements, not refreshed coverage.
 
 Mandatory gates: Integration Pipeline, Provider Runtime, Exact-Head Runtime, Component Applicability, Knowledge Builder, Work Order Authorization, Source Resilience, Atomic Evidence Reassessment, Customer Estimate, Final Invoice, DTC Provenance. **Audit confirmed the CI runtime action overrides PREVIEW_URL to localhost. Green gates are not actual Render deployment attestation.** Repair this before claiming deployed exact-head verification.
 
@@ -69,7 +69,7 @@ Muse reported 44 confirmed, 3 refuted, 1 unclear. This is a summary of the suppl
 | Priority | Finding | Status |
 |---|---|---|
 | 1 | Reassessment overrides safety | Closed by #276 for candidate overwrite |
-| 2 | Critical triage wordings/categories | #277 review pending |
+| 2 | Critical triage wordings/categories | Closed by #277 for scoped wording; broader vocabulary and dedicated per-category Diagnose/reassessment tests remain |
 | 3 | D-01 concurrent patchJob lost updates | Open, next implementation |
 | 4 | Torque guard bypass: 44 ft-lbs, 89 in-lbs, 22 foot-pounds | Open; executed regex confirmed |
 | 5 | Estimate Center missing auth script, 401 | Open |
