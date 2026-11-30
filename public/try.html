@@ -57,6 +57,7 @@
   </form>
   <section id="result" class="panel result" aria-live="polite">
     <h2>Diagnostic result <span id="risk" class="pill"></span></h2>
+    <p id="identityWarning" class="status error" role="alert" hidden></p>
     <h3>Primary hypothesis — not confirmed</h3><p id="cause"></p>
     <h3>Next verification tests</h3><ul id="tests"></ul>
     <h3>Other possibilities</h3><ul id="alternatives"></ul>
@@ -136,6 +137,9 @@
       const data = await response.json();
       if (!response.ok || !data.success) throw new Error(data.details || data.error || `HTTP ${response.status}`);
       const result = data.result || {};
+      const mismatches = Array.isArray(result.vehicleIdentity?.mismatches) ? result.vehicleIdentity.mismatches : [];
+      $('identityWarning').textContent = mismatches.length ? `${mismatches.map(m => `Entered ${m.field} ${m.supplied} does not match VIN (${m.decoded}).`).join(' ')} Diagnosis uses the VIN-decoded configuration; confirm the vehicle.` : '';
+      $('identityWarning').hidden = !mismatches.length;
       $('cause').textContent = result.primaryCause || 'No specific cause identified';
       $('risk').textContent = result.safetyRisk ? (result.safetyWarning || 'Safety risk: verify immediately') : `Priority: ${result.urgency || 'unknown'}`;
       showItems('tests', result.recommendedTests);

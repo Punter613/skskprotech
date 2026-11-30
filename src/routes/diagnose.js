@@ -25,6 +25,7 @@ const {
 } = require('../core/evidence/dtc.provenance');
 const { collectVehicleEvidence, selectRelevantTsbs } = require('../services/vehicle.evidence');
 const { resolveVehicleProfile, waitForVehicleWarmup } = require('../services/vehicle.warmup');
+const { resolveVehicleIdentity, identityWarning } = require('../services/vehicle.identity');
 const { BoundedQuickAskRetriever } = require('../core/knowledge/quick.ask.bounded');
 const { buildDtcRetrievalIntent, applyQuickAskRetrievalGuards } = require('../core/knowledge/dtc.retrieval.intent');
 const { assertValidDiagnosticResult } = require('../core/evidence/diagnostic.candidate');
@@ -158,8 +159,19 @@ router.post('/', async (req, res) => {
       return res.json({success: true, result: criticalSafetyResult({flashingMil, sinkingBrake}, {...dtcProvenance, records: publicDtcEvidence(normalizedDtcEvidence)}), traceLog: {traceId: executionTrace.traceId, logs: executionTrace.logs}});
     }
     let resolvedVehicle = vehicle;
-    try { resolvedVehicle = await resolveVehicleProfile(vin, vehicle); if (resolvedVehicle?.make) executionTrace.log('VIN_PROFILE', `${resolvedVehicle.year} ${resolvedVehicle.make} ${resolvedVehicle.model} ${resolvedVehicle.driveType || ''}`.trim()); }
-    catch (err) { executionTrace.log('VIN_PROFILE_WARN', `VIN/profile resolution failed: ${err.message}`); }
+    // VIN decode + reconciliation is bounded (~4s) and fails open; the VIN is never logged.
+    const identity = await resolveVehicleIdentity(vin, vehicle);
+    if (identity.resolvedVehicle) {
+      resolvedVehicle = identity.resolvedVehicle;
+      executionTrace.log('VIN_PROFILE', `${resolvedVehicle.year} ${resolvedVehicle.make} ${resolvedVehicle.model} ${resolvedVehicle.driveType || ''}`.trim());
+      if (identity.vehicleIdentity.mismatches.length) executionTrace.log('VIN_IDENTITY_MISMATCH', `Entered ${identity.vehicleIdentity.mismatches.map(m => m.field).join(', ')} conflict with the VIN decode; diagnosing on the VIN-decoded configuration.`);
+    } else if (identity.vinFormatValid) {
+      executionTrace.log('VIN_PROFILE_WARN', `VIN/profile resolution failed: ${identity.decodeError || 'decode unavailable'}`);
+    } else if (String(vin || '').trim().length !== 17) {
+      try { resolvedVehicle = await resolveVehicleProfile(vin, vehicle); if (resolvedVehicle?.make) executionTrace.log('VIN_PROFILE', `${resolvedVehicle.year} ${resolvedVehicle.make} ${resolvedVehicle.model} ${resolvedVehicle.driveType || ''}`.trim()); }
+      catch (err) { executionTrace.log('VIN_PROFILE_WARN', `VIN/profile resolution failed: ${err.message}`); }
+    }
+    if (identity.vehicleIdentity.checkDigitValid === false) executionTrace.log('VIN_CHECK_DIGIT', 'VIN check digit is invalid; VIN may be mistyped.');
 
     let compiledData = { profile: null, vinBuildProfile: null, localSafetyTriggered: false, safetyNotes: '', matchedPatterns: [], assemblyData: null, confidence: { percentage: 30, rating: 'LOW' }, symptomTelemetry: { hasMismatchedSignals: false, categories: {}, overlappingClassesCount: 0 } };
     try { compiledData = runDiagnosticPipeline({ vehicle: resolvedVehicle, vin, axleCode, symptoms: targetSymptoms, codes: targetCodes, notes, laborRate, mileage }, executionTrace); }
@@ -335,7 +347,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     }
     if (localSafetyTriggered) { finalResult.safetyRisk = true; finalResult.urgency = 'immediate'; finalResult.notes = `${finalResult.notes || ''} ${safetyNotes || ''}`.trim(); }
     if (symptomTelemetry?.hasMismatchedSignals) finalResult.notes = `${finalResult.notes || ''} Multiple symptom classes detected; verify whether one fault or multiple faults are present.`.trim();
-    const boundary = buildVehicleConfigurationBoundary({vin, suppliedVehicle: vehicle, resolvedVehicle, vinDecoded: false});
+    const boundary = buildVehicleConfigurationBoundary({vin, suppliedVehicle: identity.suppliedForBoundary, resolvedVehicle, vinDecoded: identity.vinDecoded});
     const applicability = applyComponentApplicabilityGuard(finalResult, boundary, {mechanicObservations: []});
     const guarded = applicability.output;
     const cylinders = targetCodes.filter(code => /^P03(?:0[1-9]|1[0-2])$/.test(code)).map(code => Number(code.slice(3)));
@@ -354,7 +366,11 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
       guarded.diagnosticConfidence = { ...INSUFFICIENT_EVIDENCE_CONFIDENCE };
     }
     executionTrace.log('COMPLETE', 'Diagnostic result assembled.');
-    return res.json({ success: true, result: applyReportedSafety(applyTagOverlay(guarded, tagResult), flashingMil), traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
+    const responseResult = applyReportedSafety(applyTagOverlay(guarded, tagResult), flashingMil);
+    responseResult.vehicleIdentity = identity.vehicleIdentity;
+    const identityNote = identityWarning(identity.vehicleIdentity);
+    if (identityNote) responseResult.notes = `${identityNote} ${responseResult.notes || ''}`.trim();
+    return res.json({ success: true, result: responseResult, traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
   } catch (err) {
     const quota = Number(err?.status || err?.statusCode) === 429 || ['rate_limit_exceeded', 'RESOURCE_EXHAUSTED'].includes(err?.code);
     console.error('[Diagnose] Error:', { category: quota ? 'PROVIDER_CAPACITY' : 'DIAGNOSIS_FAILED', code: typeof err?.code === 'string' ? err.code.slice(0, 64) : null });

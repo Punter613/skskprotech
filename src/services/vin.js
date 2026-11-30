@@ -30,6 +30,7 @@ async function fetchVinNhtsa(vin, timeoutMs) {
       trim: v.Trim || '',
       engine: v.DisplacementL ? `${v.DisplacementL}L` : (v.EngineModel || ''),
       engineCylinders: v.EngineCylinders || '',
+      engineConfiguration: v.EngineConfiguration || '',
       driveType: v.DriveType || '',
       bodyClass: v.BodyClass || '',
       transmissionStyle: v.TransmissionStyle || ''
