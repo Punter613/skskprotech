@@ -167,3 +167,29 @@ test('concurrent quick estimates cannot both claim QE-001 or silently overwrite'
   const next = await createQuickEstimate(job.jobId, quote('Fresh request'), 'race_shop');
   assert.equal(next.documentNumber, 'QE-002-R1');
 });
+
+test('new estimate rounds decimal half cents upward and sums rounded lines exactly', () => {
+  const { buildQuickEstimate } = require('../src/services/customer.estimate.center');
+  const quote = buildQuickEstimate({jobId:'rounding-test'}, {
+    taxRate:7.25, workItems:[
+      {description:'Tax boundary',partsCost:114},
+      {description:'Labor boundary',laborRate:1.15,laborHours:0.1,taxRate:0},
+      {description:'Decimal input',partsCost:'1.005',taxRate:0},
+      {description:'Second tax boundary',partsCost:114}
+    ]
+  });
+  assert.equal(quote.workItems[0].tax,8.27);
+  assert.equal(quote.workItems[0].estimatedTotal,122.27);
+  assert.equal(quote.workItems[1].laborCost,0.12);
+  assert.equal(quote.workItems[2].partsCost,1.01);
+  assert.equal(quote.totals.tax,16.54);
+  assert.equal(quote.totals.identified,245.67);
+});
+
+test('estimate monetary normalization handles exponent notation and rejects unsafe amounts', () => {
+  const { buildQuickEstimate } = require('../src/services/customer.estimate.center');
+  const build = partsCost => buildQuickEstimate({jobId:'rounding-test'}, {workItems:[{description:'Part',partsCost}]});
+  assert.equal(build(1e-7).totals.identified,0);
+  assert.equal(build(-1).totals.identified,0);
+  assert.throws(()=>build(1e20),/safe calculation range/);
+});

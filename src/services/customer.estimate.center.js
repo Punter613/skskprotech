@@ -17,16 +17,31 @@ function clean(value, max = 500) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
-function money(value) {
+// Convert the canonical decimal representation before rounding; binary
+// floating-point multiplication can otherwise lose a half-cent.
+function hundredths(value) {
   const n = Number(value);
-  if (!Number.isFinite(n)) return 0;
-  return Math.round(Math.max(0, n) * 100) / 100;
+  if (!Number.isFinite(n) || n <= 0) return 0n;
+  const [mantissa, exponent = '0'] = String(n).split('e');
+  const [whole, fraction = ''] = mantissa.split('.');
+  const digits = BigInt(whole + fraction);
+  const shift = Number(exponent) + 2 - fraction.length;
+  if (shift >= 0) return digits * 10n ** BigInt(shift);
+  const divisor = 10n ** BigInt(-shift);
+  return (digits + divisor / 2n) / divisor;
+}
+
+function fromHundredths(value) {
+  if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Estimate amount exceeds safe calculation range');
+  return Number(value) / 100;
+}
+
+function money(value) {
+  return fromHundredths(hundredths(value));
 }
 
 function count(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return 0;
-  return Math.max(0, Math.round(n * 100) / 100);
+  return money(value);
 }
 
 function normalizeBasis(value) {
@@ -72,10 +87,12 @@ function normalizeWorkItem(item = {}, index = 0, defaults = {}) {
   const partsCost = money(item.partsCost ?? 0);
   const shopSupplies = money(item.shopSupplies ?? 0);
   const taxRate = Math.min(100, count(item.taxRate ?? defaults.taxRate));
-  const laborCost = money(laborHours * laborRate);
-  const beforeTax = money(partsCost + laborCost + shopSupplies);
-  const tax = money(beforeTax * (taxRate / 100));
-  const estimatedTotal = money(beforeTax + tax);
+  const laborCents = (hundredths(laborHours) * hundredths(laborRate) + 50n) / 100n;
+  const subtotalCents = hundredths(partsCost) + laborCents + hundredths(shopSupplies);
+  const taxCents = (subtotalCents * hundredths(taxRate) + 5000n) / 10000n;
+  const laborCost = fromHundredths(laborCents);
+  const tax = fromHundredths(taxCents);
+  const estimatedTotal = fromHundredths(subtotalCents + taxCents);
 
   return {
     itemId: clean(item.itemId, 80) || `LI-${String(index + 1).padStart(3, '0')}`,
@@ -100,18 +117,18 @@ function normalizeWorkItem(item = {}, index = 0, defaults = {}) {
 
 function totalsForItems(items = []) {
   const totals = items.reduce((acc, item) => {
-    acc.parts += money(item.partsCost);
-    acc.labor += money(item.laborCost);
-    acc.shopSupplies += money(item.shopSupplies);
-    acc.tax += money(item.tax);
-    acc.identified += money(item.estimatedTotal);
-    if (item.decision === 'AUTHORIZED') acc.authorized += money(item.estimatedTotal);
-    if (item.decision === 'DEFERRED') acc.deferred += money(item.estimatedTotal);
-    if (item.decision === 'DECLINED') acc.declined += money(item.estimatedTotal);
+    acc.parts += hundredths(item.partsCost);
+    acc.labor += hundredths(item.laborCost);
+    acc.shopSupplies += hundredths(item.shopSupplies);
+    acc.tax += hundredths(item.tax);
+    acc.identified += hundredths(item.estimatedTotal);
+    if (item.decision === 'AUTHORIZED') acc.authorized += hundredths(item.estimatedTotal);
+    if (item.decision === 'DEFERRED') acc.deferred += hundredths(item.estimatedTotal);
+    if (item.decision === 'DECLINED') acc.declined += hundredths(item.estimatedTotal);
     return acc;
-  }, { parts: 0, labor: 0, shopSupplies: 0, tax: 0, identified: 0, authorized: 0, deferred: 0, declined: 0 });
+  }, { parts: 0n, labor: 0n, shopSupplies: 0n, tax: 0n, identified: 0n, authorized: 0n, deferred: 0n, declined: 0n });
 
-  return Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, money(value)]));
+  return Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, fromHundredths(value)]));
 }
 
 function statusFromDecisions(items = [], fallback = 'PRESENTED') {
