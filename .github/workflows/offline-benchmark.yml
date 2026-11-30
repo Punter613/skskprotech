@@ -1,0 +1,34 @@
+name: Isolated offline benchmark
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare pinned engines
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/legacy" 068b3ea0607594368201145eb583f651e8d06759
+          npm ci --ignore-scripts --no-audit --no-fund
+          (cd "$RUNNER_TEMP/legacy" && npm ci --ignore-scripts --no-audit --no-fund)
+          sudo apt-get update
+          sudo apt-get install -y redis-server
+      - name: Run with loopback-only network
+        run: |
+          mkdir -p "$RUNNER_TEMP/benchmark-results"
+          sudo unshare --net --fork --kill-child env -i PATH="$PATH" HOME="$RUNNER_TEMP" bash scripts/run-isolated-offline-benchmark.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/legacy" "$RUNNER_TEMP/benchmark-results" "$(readlink /proc/self/ns/net)" "$(id -u)" "$(id -g)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: offline-benchmark-results
+          path: ${{ runner.temp }}/benchmark-results/*.json
+          if-no-files-found: warn
