@@ -3,7 +3,8 @@ set -euo pipefail
 current=$1 legacy=$2 results=$3 host_ns=$4 uid=$5 gid=$6
 [[ $(readlink /proc/self/ns/net) != "$host_ns" ]]
 ip link set lo up
-[[ $(ls /sys/class/net | sort) == lo ]]
+[[ $(ip -o link show | wc -l) -eq 1 ]]
+[[ $(ip -o link show | cut -d: -f2 | tr -d " ") == lo ]]
 [[ -z $(ip route show) && -z $(ip -6 route show default) ]]
 # Drop root before running repository code. No inherited secrets.
 exec setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs bash -s -- "$current" "$legacy" "$results" <<'INNER'

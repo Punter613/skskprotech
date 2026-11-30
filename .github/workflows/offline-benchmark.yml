@@ -1,6 +1,11 @@
 name: Isolated offline benchmark
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/offline-benchmark.yml
+      - scripts/run-isolated-offline-benchmark.sh
 permissions:
   contents: read
 jobs:
