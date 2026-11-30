@@ -382,12 +382,15 @@ async function createReturnVisit(priorJobId, input = {}, shopId = '') {
       rootLifecycleNumber,
       createdFromPriorAt: nowIso()
     }
-  }, shopId);
+  }, shopId, { expectedRevision: storedRevision(job) });
 }
 
-async function patchJob(jobId, patch = {}, shopId = '') {
+async function patchJob(jobId, patch = {}, shopId = '', { expectedRevision } = {}) {
   const job = await getJob(jobId, shopId);
   if (!job) return null;
+  if (expectedRevision !== undefined && storedRevision(job) !== expectedRevision) {
+    throw revisionConflictError(jobId, expectedRevision);
+  }
   const nextStatus = patch.status || job.status;
   assertPatchStatusTransition(job.status, nextStatus, job, patch);
   const { revision: _ignoredRevision, ...safePatch } = patch || {};

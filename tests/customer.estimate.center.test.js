@@ -147,3 +147,23 @@ test('quick estimate revisions preserve the prior document and require fresh aut
     assert.equal(r2.totals.identified, 480);
   });
 });
+
+test('concurrent quick estimates cannot both claim QE-001 or silently overwrite', async () => {
+  const { createEstimateOnlyLifecycle, createQuickEstimate } = require('../src/services/customer.estimate.center');
+  const { getJob } = require('../src/services/job.lifecycle');
+  const job = await createEstimateOnlyLifecycle({}, 'race_shop');
+  const quote = title => ({ title, basis: 'CUSTOMER_REQUEST', laborRate: 100, workItems: [{ description: title, partsCost: 10, laborHours: 1 }] });
+  const outcomes = await Promise.allSettled([
+    createQuickEstimate(job.jobId, quote('First repair'), 'race_shop'),
+    createQuickEstimate(job.jobId, quote('Second repair'), 'race_shop')
+  ]);
+  const wins = outcomes.filter(x => x.status === 'fulfilled');
+  const losses = outcomes.filter(x => x.status === 'rejected');
+  assert.equal(wins.length, 1);
+  assert.equal(losses.length, 1);
+  assert.equal(losses[0].reason.code, 'JOB_REVISION_CONFLICT');
+  const stored = await getJob(job.jobId, 'race_shop');
+  assert.deepEqual(stored.customerEstimateCenter.quickEstimates, [wins[0].value]);
+  const next = await createQuickEstimate(job.jobId, quote('Fresh request'), 'race_shop');
+  assert.equal(next.documentNumber, 'QE-002-R1');
+});

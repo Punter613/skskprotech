@@ -201,7 +201,7 @@ async function diagnosisLifecycle(req, res, next) {
         dtcEvidence: publicDtcEvidence(dtcEvidence),
         obdCodes: trustedDtcCodes(dtcEvidence)
       }
-    }, req.shopId);
+    }, req.shopId, { expectedRevision: Number(job?.revision) || 0 });
 
     req.jobLifecycle = job;
     req.body = { ...(req.body || {}), jobId: job.jobId };
@@ -219,7 +219,7 @@ async function diagnosisLifecycle(req, res, next) {
             obdCodes: trustedDtcCodes(dtcEvidence)
           },
           diagnosis: { ...(persisted?.diagnosis || {}), evidencePacket }
-        }, req.shopId);
+        }, req.shopId, { expectedRevision: Number(persisted?.revision) || 0 });
         return { ...payload, jobId: job.jobId, invoiceNumber: job.jobId };
       }
       await recordDiagnosisFailure(job.jobId, payload?.details || payload?.error || 'Diagnosis failed', req.shopId);
