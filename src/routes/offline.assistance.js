@@ -1,6 +1,6 @@
 'use strict';
 const express = require('express');
-const {reportedFlashingMil, reportedSinkingBrake, criticalSafetyResult} = require('../core/orchestrator/reported.safety');
+const {detectCriticalSafety, criticalSafetyResult} = require('../core/orchestrator/reported.safety');
 const {resolveRequestDtcEvidence, trustedDtcCodes, summarizeDtcProvenance, publicDtcEvidence} = require('../core/evidence/dtc.provenance');
 const router = express.Router();
 router.post('/', (req, res) => {
@@ -20,13 +20,13 @@ router.post('/', (req, res) => {
   const records = resolveRequestDtcEvidence(body);
   const codes = trustedDtcCodes(records);
   const provenance = {...summarizeDtcProvenance(records),records:publicDtcEvidence(records)};
-  const flashingMil = reportedFlashingMil(observations), sinkingBrake = reportedSinkingBrake(observations);
-  const safety = flashingMil || sinkingBrake;
+  const detected = detectCriticalSafety(observations);
+  const safety = detected.triggered;
   const tests = ['Record symptoms, operating conditions and verified scan-tool data; arrange professional inspection before repairs.'];
   if (provenance.excludedCount) tests.push('Verify entered codes with a scan tool before using them for diagnosis.');
   if (codes.includes('P0300')) tests.push('P0300 indicates random or multiple-cylinder misfire detected; review freeze-frame and misfire counters with a scan tool. It does not identify a failed part.');
   const hypotheses = []; // Offline intake cannot attest component fitment.
-  const safetyResult = safety ? criticalSafetyResult({flashingMil,sinkingBrake},provenance) : null;
+  const safetyResult = safety ? criticalSafetyResult(detected,provenance) : null;
   res.setHeader('Cache-Control','no-store');
   return res.json({success:true,mode:'OFFLINE_LIMITED_ASSISTANCE',diagnosisGenerated:false,persisted:false,repairAuthorized:false,driveDisposition:safety?'DO_NOT_DRIVE':'NOT_ASSESSED',dtcProvenance:provenance,safety:safetyResult?{safetyWarning:safetyResult.safetyWarning,driveDisposition:'DO_NOT_DRIVE'}:null,hypotheses:hypotheses.map(h=>({status:'UNCONFIRMED',cause:h.cause,tests:h.tests})),recommendedTests:safety?[]:tests,notice:'Limited deterministic assistance; no confirmed diagnosis, fitment verification or authorization to drive or repair.'});
 });

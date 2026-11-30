@@ -1,6 +1,6 @@
 'use strict';
 const express = require('express');
-const { reportedFlashingMil, reportedSinkingBrake, criticalSafetyResult } = require('../core/orchestrator/reported.safety');
+const { detectCriticalSafety, criticalSafetyResult } = require('../core/orchestrator/reported.safety');
 const router = express.Router();
 const fields = ['symptoms', 'customerStates', 'mechanicNotices', 'notes'];
 router.post('/', (req, res) => {
@@ -15,11 +15,10 @@ router.post('/', (req, res) => {
   if (!observations.some(value => value.trim())) {
     return res.status(400).json({ success: false, error: 'Safety observations required' });
   }
-  const flashingMil = reportedFlashingMil(observations);
-  const sinkingBrake = reportedSinkingBrake(observations);
-  const triggered = flashingMil || sinkingBrake;
+  const detected = detectCriticalSafety(observations);
+  const {triggered} = detected;
   res.setHeader('Cache-Control', 'no-store');
   return res.json({ success: true, triggered, persisted: false, repairAuthorized: false,
-    result: triggered ? criticalSafetyResult({ flashingMil, sinkingBrake }) : null });
+    result: triggered ? criticalSafetyResult(detected) : null });
 });
 module.exports = router;

@@ -68,3 +68,15 @@ test('critical safety merge locks safety fields over AI output and strips drive-
   const fallback = mergeCriticalSafetyDiagnosis({primaryCause: 'Road test required to find cause'}, critical);
   assert.equal(fallback.primaryCause, critical.primaryCause);
 });
+
+test('expanded critical observations and explicit negatives', () => {
+ const {detectCriticalSafety,criticalSafetyResult}=require('../src/core/orchestrator/reported.safety');
+ for(const text of ['engine light flashing','SES flashing','no brakes','brakes went out','pedal goes to floor','car on fire','fuel leaking','steam from hood','zero oil pressure','lost steering']){
+  const detected=detectCriticalSafety([text]);assert.equal(detected.triggered,true,text);
+  const result=criticalSafetyResult(detected);assert.equal(result.driveDisposition,'DO_NOT_DRIVE');assert.equal(result.repairAuthorized,false);assert.equal(result.diagnosisGenerated,false);assert.ok(result.safetyWarning);
+ }
+ for(const text of ['engine light not flashing','brakes working','no fuel leak','no steam from hood','no oil pressure warning','never lost steering','car was on fire last year and repaired','brakes went out last year and repaired','steady CEL','oil change due']){
+  assert.equal(detectCriticalSafety([text]).triggered,false,text);
+ }
+ const both=criticalSafetyResult(detectCriticalSafety(['fuel leaking','lost steering']));assert.match(both.safetyWarning,/fuel leak/i);assert.match(both.safetyWarning,/steering loss/i);
+});
