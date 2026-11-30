@@ -1,6 +1,6 @@
 'use strict';
 const warning = 'Reported flashing check-engine light: stop driving as soon as safely possible, shut off the engine and arrange towing for professional inspection. Do not road-test until the cause is verified.';
-const lamp = /\b(?:check[ -]engine(?: light)?|cel|mil|malfunction indicator(?: lamp| light)?)\b/i;
+const lamp = /\b(?:check[ -]engine(?: light)?|engine light|service engine soon|ses|cel|mil|malfunction indicator(?: lamp| light)?)\b/i;
 const flash = /\b(?:flash(?:es|ing|ed)?|blink(?:s|ing|ed)?)\b/i;
 function reportedFlashingMil(observations = []) {
   return observations.some(value => String(value).split(/[;.!?\n]|\bbut\b/i).some(clause => {
@@ -30,15 +30,45 @@ function applyReportedSafety(result, triggered) {
 const brakeWarning = 'Reported sinking brake pedal: DO NOT DRIVE. If moving, stop as safely as possible. Arrange towing and professional brake-system inspection; do not road-test.';
 function reportedSinkingBrake(observations = []) {
   return observations.some(value => String(value).split(/[;.!?\n]|\bbut\b/i).some(clause => {
+    if (/\b(?:last year|years ago|previous vehicle)\b/i.test(clause) && /\b(?:fixed|repaired|resolved)\b/i.test(clause) && !/\b(?:again|now|today)\b/i.test(clause)) return false;
+    if (/\b(?:no brakes|brakes? (?:went out|failed|not working)|pedal (?:goes|went|drops|sinks) (?:straight )?to (?:the )?floor)\b/i.test(clause) && !/\b(?:not|never)\s+(?:true|happened|failed|going|went)\b/i.test(clause)) return true;
     if (!/\bbrake(?:s| pedal)?\b/i.test(clause) || !/\b(?:sink(?:s|ing)?|sank|go(?:es|ing)?|went|drop(?:s|ped|ping)?|slowly falls?)\b/i.test(clause)) return false;
     if (/\b(?:not|never|no|doesn.t|didn.t)\s+(?:\w+\s+){0,2}(?:sink|go|drop|fall)/i.test(clause)) return false;
     return /\bsink(?:s|ing)?\b|\bsank\b|\b(?:floor|bottom)\b|\bslowly falls?\b/i.test(clause);
   }));
 }
-function criticalSafetyResult({flashingMil, sinkingBrake}, dtcProvenance) {
-  const warnings = [flashingMil && warning, sinkingBrake && brakeWarning].filter(Boolean);
+const additionalHazards = [
+  ['fire', /\b(?:vehicle|car|truck|engine|underhood|under hood)\s+(?:is\s+)?(?:on fire|burning)|\b(?:flames|fire)\s+(?:under|from)\s+(?:the\s+)?hood\b/i, 'Reported vehicle fire: stop safely, switch off if safe, evacuate everyone, move away and call emergency services. Do not open the hood or restart. Arrange towing only after emergency responders declare the scene safe.'],
+  ['fuelLeak', /\b(?:fuel|gasoline|diesel|petrol)\s+(?:is\s+)?(?:leak(?:s|ing)?|dripping|pouring)|\b(?:leaking|dripping)\s+(?:fuel|gasoline|diesel|petrol)\b/i, 'Reported fuel leak: stop safely, shut off the engine, avoid ignition sources and arrange towing. If fire or immediate danger, evacuate and call emergency services.'],
+  ['overheat', /\b(?:steam\s+(?:coming\s+)?from\s+(?:the\s+)?(?:hood|engine|radiator)|overheat(?:ing|ed)?\s+(?:with\s+)?steam|temperature gauge\s+(?:is\s+)?(?:in the red|pegged))\b/i, 'Reported severe overheating: stop safely, shut off the engine and arrange towing. Do not open a hot cooling system.'],
+  ['oilPressure', /\b(?:no|zero|lost|loss of|low)\s+(?:engine\s+)?oil pressure\b|\boil pressure\s+(?:warning|light|is zero|dropped to zero)\b/i, 'Reported oil-pressure warning or loss: stop safely, shut off the engine and arrange towing. Do not restart to test.'],
+  ['steeringLoss', /\b(?:lost steering|loss of steering|no steering|steering\s+(?:failed|went out|locked up)|(?:cannot|can.t|unable to)\s+steer)\b/i, 'Reported steering loss: stop as safely as possible and arrange towing. Do not road-test.']
+];
+function detectCriticalSafety(observations = []) {
+  const clauses = observations.flatMap(v => String(v).split(/[,;.!?\n]|\bbut\b/i));
+  const hazards = additionalHazards.filter(([key, pattern]) => clauses.some(clause => {
+    if (!pattern.test(clause)) return false;
+    if (/\b(?:never|not|didn.t|doesn.t)\s+(?:\w+\s+){0,2}(?:lost steering|lose steering|on fire|failed|went out|locked up|leaking|dropped to zero)\b/i.test(clause)) return false;
+    // Scope noun denials to the matching hazard, not unrelated hazards in the same report.
+    const deniedNouns = {
+      fire: /\b(?:not|never|without|no)\s+(?:(?:had|have|having|a|any|signs? of)\s+)*(?:fire|flames)\b/i,
+      fuelLeak: /\b(?:not|never|without|no)\s+(?:(?:had|have|having|a|any|signs? of)\s+)*(?:fuel|gasoline|diesel|petrol)\s+leak(?:s|ing)?\b/i,
+      overheat: /\b(?:not|never|without|no)\s+(?:(?:had|have|having|a|any|signs? of)\s+)*steam\b/i,
+      oilPressure: /\b(?:not|never|without|no)\s+(?:(?:had|have|having|a|any|signs? of)\s+)*(?:(?:no|zero|lost|loss of|low)\s+(?:engine\s+)?oil pressure|oil pressure (?:warning|light))\b/i,
+      steeringLoss: /\b(?:not|never|without|no)\s+(?:(?:had|have|having|a|any|signs? of)\s+)*(?:steering loss|loss of steering|lost steering|no steering)\b/i
+    };
+    if (deniedNouns[key].test(clause)) return false;
+    if (/\b(?:is|was|are|were)\s+not\s+(?:leaking|burning|overheating)\b/i.test(clause)) return false;
+    if (/\b(?:last year|years ago|previous vehicle)\b/i.test(clause) && /\b(?:fixed|repaired|resolved)\b/i.test(clause) && !/\b(?:again|now|today)\b/i.test(clause)) return false;
+    return true;
+  })).map(([key]) => key);
+  const flashingMil = reportedFlashingMil(observations), sinkingBrake = reportedSinkingBrake(observations);
+  return {flashingMil, sinkingBrake, hazards, triggered: flashingMil || sinkingBrake || hazards.length > 0};
+}
+function criticalSafetyResult({flashingMil, sinkingBrake, hazards = []}, dtcProvenance) {
+  const warnings = [flashingMil && warning, sinkingBrake && brakeWarning, ...additionalHazards.filter(([key]) => hazards.includes(key)).map(([, , message]) => message)].filter(Boolean);
   const result = applyReportedSafety({dtcProvenance}, true);
-  return {...result, driveDisposition: 'DO_NOT_DRIVE', safetyWarning: warnings.join(' '), notes: warnings.join(' '),
+  return {...result, repairAuthorized:false, diagnosisGenerated:false, safetyTriage:'DETERMINISTIC', driveDisposition: 'DO_NOT_DRIVE', safetyWarning: warnings.join(' '), notes: warnings.join(' '),
     primaryCause: 'Critical reported symptom; underlying fault not confirmed',
     recommendedTests: [...warnings, 'Arrange stationary professional inspection before any road test.'],
     diagnosticStatus: 'SAFETY_TRIAGE_ONLY'};
@@ -88,4 +118,4 @@ function mergeCriticalSafetyDiagnosis(diagnosis = {}, critical) {
     diagnosisGenerated: true
   };
 }
-module.exports = {reportedFlashingMil, applyReportedSafety, warning, reportedSinkingBrake, criticalSafetyResult, mergeCriticalSafetyDiagnosis, withoutDriveRequired};
+module.exports = {detectCriticalSafety, reportedFlashingMil, applyReportedSafety, warning, reportedSinkingBrake, criticalSafetyResult, mergeCriticalSafetyDiagnosis, withoutDriveRequired};

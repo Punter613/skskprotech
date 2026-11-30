@@ -10,7 +10,7 @@ const { getVehicleRiskProfile } = require('../knowledge/vehicle.risk.table');
 const { findKnownPatterns } = require('../knowledge/failure.patterns');
 const { applyCompletedWorkGuard } = require('../core/orchestrator/completed.work.guard');
 const { applyDiagnosticStageGuard } = require('../core/orchestrator/diagnostic.stage.guard');
-const { reportedFlashingMil, applyReportedSafety, reportedSinkingBrake, criticalSafetyResult, mergeCriticalSafetyDiagnosis } = require('../core/orchestrator/reported.safety');
+const { detectCriticalSafety, applyReportedSafety, criticalSafetyResult, mergeCriticalSafetyDiagnosis } = require('../core/orchestrator/reported.safety');
 const { evaluateTag, applyTagOverlay } = require('../core/orchestrator/tag.overlay');
 const { recordGuardCatch } = require('../core/learning/guard.catch.recorder');
 const { buildDiagnosticEvidencePacket, compactDiagnosticEvidencePacket } = require('../core/evidence/diagnostic.evidence.packet');
@@ -166,13 +166,14 @@ router.post('/', async (req, res) => {
     const mechanicContext = [...(Array.isArray(mechanicNotices) ? mechanicNotices : []), ...(Array.isArray(notes) ? notes : [])].map(s => String(s).trim()).filter(Boolean);
     const targetSymptoms = [...customerSymptomContext, ...(Array.isArray(mechanicNotices) ? mechanicNotices : [])].map(s => String(s).toLowerCase().trim()).filter(Boolean);
 
-    flashingMil = reportedFlashingMil([...customerSymptomContext, ...mechanicContext]);
-    sinkingBrake = reportedSinkingBrake([...customerSymptomContext, ...mechanicContext]);
-    if (flashingMil || sinkingBrake) {
+    const detected = detectCriticalSafety([...customerSymptomContext, ...mechanicContext]);
+    ({flashingMil, sinkingBrake} = detected);
+    if (detected.triggered) {
       // Safety first: the deterministic result is fixed before any provider call and is
       // what the client gets if the diagnosis below fails or misses the deadline.
-      criticalSafety = criticalSafetyResult({flashingMil, sinkingBrake}, {...dtcProvenance, records: publicDtcEvidence(normalizedDtcEvidence)});
+      criticalSafety = criticalSafetyResult(detected, {...dtcProvenance, records: publicDtcEvidence(normalizedDtcEvidence)});
       executionTrace.log('REPORTED_SAFETY', 'Critical reported symptom; deterministic safety triage locked, attempting diagnosis under it.');
+      if (detected.hazards.length) return sendSafetyOnly('critical hazard');
       criticalDeadline = setTimeout(() => sendSafetyOnly('deadline exceeded'), criticalDiagnosisLimits.deadlineMs);
     }
     let resolvedVehicle = vehicle;
