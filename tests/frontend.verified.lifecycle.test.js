@@ -314,7 +314,8 @@ test('lifecycle safety triage shows a persistent DO NOT DRIVE lock and still run
   // Provider failure or diagnosisGenerated:false keeps the banner and says so; no job state remains.
   assert.match(html, /Diagnosis unavailable right now; safety guidance above stands\./);
   assert.match(html, /if\(locked&&rawResult\.diagnosisGenerated===false\)\{safetyOnlyState\(\);showSafetyLock\(null,SAFETY_UNAVAILABLE\)/);
-  assert.match(html, /catch\(e\)\{if\(!locked\)throw e;/);
+  assert.match(html, /catch\(e\)\{if\(requestEpoch!==vehicleEpoch\|\|requestVehicleKey!==vehicleIdentityKey\(\)\)return;if\(!locked\)\{if\(e.status!==503\|\|e.code!=='PROVIDER_CAPACITY'\)throw e;/);
+  assert.match(html, /return\}safetyOnlyState\(\);showSafetyLock\(null,SAFETY_UNAVAILABLE\)/);
   // Drive-required steps are filtered client-side under the lock.
   assert.match(html, /lastDiagnosis=locked\?\{\.\.\.rawResult,recommendedTests:noDriveItems\(/);
 });
