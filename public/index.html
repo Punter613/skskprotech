@@ -1116,8 +1116,12 @@
     <div class="footer">SKSK ProTech &nbsp;·&nbsp; Professional. Sharp. Built to move fast.</div>
 
     <script src="/js/sksk-auth.js"></script>
+    <script src="/js/sksk-escape.js"></script>
 
     <script>
+        // Shared output encoding (public/js/sksk-escape.js). Fails closed: if the
+        // helper did not load, the page throws instead of rendering unescaped text.
+        const { escapeHtml } = window.SKSKEscape;
         const API_BASE = window.location.hostname === 'localhost' ? 'http://localhost:3000' : 'https://p613-backend.onrender.com';
 
         // ── UTILITIES ──
@@ -1387,107 +1391,136 @@
         });
 
         // ── RENDER ESTIMATE RESULT ──
+        // Every server/AI value below is passed through escapeHtml (shared helper
+        // in /js/sksk-escape.js). Numbers placed in style attributes are clamped.
         let lastEstimate = null;
+
+        function cssToken(value, fallback) {
+            const token = String(value || '').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+            return token || fallback;
+        }
+
+        function pctWidth(value) {
+            const n = Number(value);
+            return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
+        }
+
+        function listOf(value) {
+            return Array.isArray(value) ? value : [];
+        }
 
         function renderEstimate(est) {
             lastEstimate = est;
             const card = document.getElementById('estimateResult');
-            const priority = (est.priority || 'medium').toLowerCase();
-            const badgeClass = `badge-${priority}`;
+            const priority = cssToken(est.priority, 'medium');
+            const repairs = listOf(est.repairs);
+            const probability = listOf(est.probability);
+            const knownIssues = listOf(est.knownIssues);
+            const repairSteps = listOf(est.repairSteps);
+            const proTips = listOf(est.proTips);
+            const additionalChecks = listOf(est.additionalChecks);
 
             card.className = 'result-card visible success';
             card.innerHTML = `
         <div class="result-header">
           <div class="result-header-left">✅ Estimate Ready</div>
-          <span class="result-badge ${badgeClass}">${priority.toUpperCase()} PRIORITY</span>
+          <span class="result-badge badge-${escapeHtml(priority)}">${escapeHtml(priority.toUpperCase())} PRIORITY</span>
         </div>
         <div class="result-body">
 
           <div class="result-section">
             <div class="result-section-title"><span class="icon">🩺</span> Diagnosis</div>
-            <div class="result-text">${est.diagnosis||'N/A'}</div>
+            <div class="result-text">${escapeHtml(est.diagnosis||'N/A')}</div>
           </div>
 
           <div class="money-row">
             <div class="money-box">
               <div class="money-label">LABOR</div>
-              <div class="money-val">$${est.laborCost||0}</div>
+              <div class="money-val">$${escapeHtml(est.laborCost||0)}</div>
             </div>
             <div class="money-box">
               <div class="money-label">PARTS</div>
-              <div class="money-val">$${est.partsCost||0}</div>
+              <div class="money-val">$${escapeHtml(est.partsCost||0)}</div>
             </div>
             <div class="money-box total">
               <div class="money-label">TOTAL</div>
-              <div class="money-val">$${est.total||0}</div>
+              <div class="money-val">$${escapeHtml(est.total||0)}</div>
             </div>
           </div>
 
-          ${est.repairs?.length ? `
+          ${repairs.length ? `
           <div class="result-section">
             <div class="result-section-title"><span class="icon">🔩</span> Repairs Needed</div>
             <div class="list-items">
-              ${est.repairs.map((r,i)=>`<div class="list-item"><span class="li-num">${i+1}</span>${r}</div>`).join('')}
+              ${repairs.map((r,i)=>`<div class="list-item"><span class="li-num">${escapeHtml(i+1)}</span>${escapeHtml(r)}</div>`).join('')}
             </div>
           </div>` : ''}
 
-          ${est.probability?.length ? `
+          ${probability.length ? `
           <div class="result-section">
             <div class="result-section-title"><span class="icon">📊</span> Probability Breakdown</div>
             <div class="prob-bar">
-              ${est.probability.map(p=>`
+              ${probability.map(p=>`
                 <div class="prob-row">
-                  <div class="prob-label"><span>${p.cause}</span><span>${p.likelihood}%</span></div>
-                  <div class="prob-track"><div class="prob-fill" style="width:${p.likelihood}%"></div></div>
+                  <div class="prob-label"><span>${escapeHtml(p?.cause)}</span><span>${escapeHtml(p?.likelihood)}%</span></div>
+                  <div class="prob-track"><div class="prob-fill" style="width:${escapeHtml(pctWidth(p?.likelihood))}%"></div></div>
                 </div>`).join('')}
             </div>
           </div>` : ''}
 
-          ${est.knownIssues?.length ? `
+          ${knownIssues.length ? `
           <div class="result-section">
             <div class="result-section-title"><span class="icon">⚠️</span> Known Issues — Watch For These</div>
             <div class="list-items">
-              ${est.knownIssues.map((x,i)=>`<div class="list-item"><span class="li-num">${i+1}</span>${x}</div>`).join('')}
+              ${knownIssues.map((x,i)=>`<div class="list-item"><span class="li-num">${escapeHtml(i+1)}</span>${escapeHtml(x)}</div>`).join('')}
             </div>
           </div>` : ''}
 
-          ${est.repairSteps?.length ? `
+          ${repairSteps.length ? `
           <div class="result-section">
             <div class="result-section-title"><span class="icon">🛠️</span> Repair Procedure</div>
             <div class="list-items">
-              ${est.repairSteps.map((s,i)=>`<div class="list-item"><span class="li-num">${i+1}</span>${s}</div>`).join('')}
+              ${repairSteps.map((s,i)=>`<div class="list-item"><span class="li-num">${escapeHtml(i+1)}</span>${escapeHtml(s)}</div>`).join('')}
             </div>
           </div>` : ''}
 
-          ${est.proTips?.length ? `
+          ${proTips.length ? `
           <div class="result-section">
             <div class="result-section-title"><span class="icon">⚡</span> Pro Tips</div>
             <div class="list-items">
-              ${est.proTips.map(t=>`<div class="list-item"><span class="li-icon">⚡</span>${t}</div>`).join('')}
+              ${proTips.map(t=>`<div class="list-item"><span class="li-icon">⚡</span>${escapeHtml(t)}</div>`).join('')}
             </div>
           </div>` : ''}
 
-          ${est.additionalChecks?.length ? `
+          ${additionalChecks.length ? `
           <div class="result-section">
             <div class="result-section-title"><span class="icon">🔎</span> While You're In There</div>
             <div class="list-items">
-              ${est.additionalChecks.map(c=>`<div class="list-item"><span class="li-icon">→</span>${c}</div>`).join('')}
+              ${additionalChecks.map(c=>`<div class="list-item"><span class="li-icon">→</span>${escapeHtml(c)}</div>`).join('')}
             </div>
           </div>` : ''}
 
-          ${est.notes ? `<div class="result-muted">📝 ${est.notes}</div>` : ''}
+          ${est.notes ? `<div class="result-muted">📝 ${escapeHtml(est.notes)}</div>` : ''}
         </div>`;
         }
 
         // ── RENDER DIAGNOSE RESULT ──
         function renderDiagnose(r) {
             const card = document.getElementById('diagnoseResult');
-            const urgency = (r.urgency || 'soon').toLowerCase();
+            const urgency = cssToken(r.urgency, 'soon');
+            const secondaryCauses = listOf(r.secondaryCauses);
+            const codeExplanations = r.codeExplanations && typeof r.codeExplanations === 'object' ? Object.entries(r.codeExplanations) : [];
+            const probability = listOf(r.probability);
+            const knownIssues = listOf(r.knownIssues);
+            const repairSteps = listOf(r.repairSteps);
+            const proTips = listOf(r.proTips);
+            const recommendedTests = listOf(r.recommendedTests);
+            const additionalChecks = listOf(r.additionalChecks);
             card.className = 'result-card visible success';
             card.innerHTML = `
         <div class="result-header">
           <div class="result-header-left">🔍 Diagnosis Complete</div>
-          <span class="result-badge badge-${urgency}">${urgency.toUpperCase()}</span>
+          <span class="result-badge badge-${escapeHtml(urgency)}">${escapeHtml(urgency.toUpperCase())}</span>
         </div>
         <div class="result-body">
 
@@ -1495,82 +1528,82 @@
 
           <div class="result-section">
             <div class="result-section-title"><span class="icon">🎯</span> Primary Cause</div>
-            <div class="result-text">${r.primaryCause||'N/A'}</div>
+            <div class="result-text">${escapeHtml(r.primaryCause||'N/A')}</div>
           </div>
 
-          ${r.secondaryCauses?.length ? `
+          ${secondaryCauses.length ? `
           <div class="result-section">
             <div class="result-section-title"><span class="icon">🔀</span> Other Possibilities</div>
             <div class="list-items">
-              ${r.secondaryCauses.map(c=>`<div class="list-item"><span class="li-icon">•</span>${c}</div>`).join('')}
+              ${secondaryCauses.map(c=>`<div class="list-item"><span class="li-icon">•</span>${escapeHtml(c)}</div>`).join('')}
             </div>
           </div>` : ''}
 
-          ${Object.keys(r.codeExplanations||{}).length ? `
+          ${codeExplanations.length ? `
           <div class="result-section">
             <div class="result-section-title"><span class="icon">🔢</span> Code Breakdown</div>
             <div class="code-grid">
-              ${Object.entries(r.codeExplanations).map(([k,v])=>`
+              ${codeExplanations.map(([k,v])=>`
                 <div class="code-row">
-                  <span class="code-tag">${k}</span>
-                  <span class="code-desc">${v}</span>
+                  <span class="code-tag">${escapeHtml(k)}</span>
+                  <span class="code-desc">${escapeHtml(v)}</span>
                 </div>`).join('')}
             </div>
           </div>` : ''}
 
-          ${r.probability?.length ? `
+          ${probability.length ? `
           <div class="result-section">
             <div class="result-section-title"><span class="icon">📊</span> Probability Breakdown</div>
             <div class="prob-bar">
-              ${r.probability.map(p=>`
+              ${probability.map(p=>`
                 <div class="prob-row">
-                  <div class="prob-label"><span>${p.cause}</span><span>${p.likelihood}%</span></div>
-                  <div class="prob-track"><div class="prob-fill" style="width:${p.likelihood}%"></div></div>
+                  <div class="prob-label"><span>${escapeHtml(p?.cause)}</span><span>${escapeHtml(p?.likelihood)}%</span></div>
+                  <div class="prob-track"><div class="prob-fill" style="width:${escapeHtml(pctWidth(p?.likelihood))}%"></div></div>
                 </div>`).join('')}
             </div>
           </div>` : ''}
 
-          ${r.knownIssues?.length ? `
+          ${knownIssues.length ? `
           <div class="result-section">
             <div class="result-section-title"><span class="icon">⚠️</span> Known Issues — Watch For</div>
             <div class="list-items">
-              ${r.knownIssues.map((x,i)=>`<div class="list-item"><span class="li-num">${i+1}</span>${x}</div>`).join('')}
+              ${knownIssues.map((x,i)=>`<div class="list-item"><span class="li-num">${escapeHtml(i+1)}</span>${escapeHtml(x)}</div>`).join('')}
             </div>
           </div>` : ''}
 
-          ${r.repairSteps?.length ? `
+          ${repairSteps.length ? `
           <div class="result-section">
             <div class="result-section-title"><span class="icon">🛠️</span> Repair Procedure</div>
             <div class="list-items">
-              ${r.repairSteps.map((s,i)=>`<div class="list-item"><span class="li-num">${i+1}</span>${s}</div>`).join('')}
+              ${repairSteps.map((s,i)=>`<div class="list-item"><span class="li-num">${escapeHtml(i+1)}</span>${escapeHtml(s)}</div>`).join('')}
             </div>
           </div>` : ''}
 
-          ${r.proTips?.length ? `
+          ${proTips.length ? `
           <div class="result-section">
             <div class="result-section-title"><span class="icon">⚡</span> Pro Tips</div>
             <div class="list-items">
-              ${r.proTips.map(t=>`<div class="list-item"><span class="li-icon">⚡</span>${t}</div>`).join('')}
+              ${proTips.map(t=>`<div class="list-item"><span class="li-icon">⚡</span>${escapeHtml(t)}</div>`).join('')}
             </div>
           </div>` : ''}
 
-          ${r.recommendedTests?.length ? `
+          ${recommendedTests.length ? `
           <div class="result-section">
             <div class="result-section-title"><span class="icon">🧪</span> Confirm With These Tests</div>
             <div class="list-items">
-              ${r.recommendedTests.map(t=>`<div class="list-item"><span class="li-icon">→</span>${t}</div>`).join('')}
+              ${recommendedTests.map(t=>`<div class="list-item"><span class="li-icon">→</span>${escapeHtml(t)}</div>`).join('')}
             </div>
           </div>` : ''}
 
-          ${r.additionalChecks?.length ? `
+          ${additionalChecks.length ? `
           <div class="result-section">
             <div class="result-section-title"><span class="icon">🔎</span> While You're In There</div>
             <div class="list-items">
-              ${r.additionalChecks.map(c=>`<div class="list-item"><span class="li-icon">→</span>${c}</div>`).join('')}
+              ${additionalChecks.map(c=>`<div class="list-item"><span class="li-icon">→</span>${escapeHtml(c)}</div>`).join('')}
             </div>
           </div>` : ''}
 
-          <div class="result-muted">⏱ Est. repair time: ${r.estimatedRepairTime||'N/A'}${r.notes ? `&nbsp;&nbsp;|&nbsp;&nbsp;📝 ${r.notes}` : ''}</div>
+          <div class="result-muted">⏱ Est. repair time: ${escapeHtml(r.estimatedRepairTime||'N/A')}${r.notes ? `&nbsp;&nbsp;|&nbsp;&nbsp;📝 ${escapeHtml(r.notes)}` : ''}</div>
         </div>`;
         }
 
@@ -1636,7 +1669,7 @@
                 });
             } catch (err) {
                 card.className = 'result-card visible error';
-                card.innerHTML = `<div class="result-header"><div class="result-header-left">❌ Error</div></div><div class="result-body"><div class="result-text">${err.message||'Estimate failed'}</div></div>`;
+                card.innerHTML = `<div class="result-header"><div class="result-header-left">❌ Error</div></div><div class="result-body"><div class="result-text">${escapeHtml(err.message||'Estimate failed')}</div></div>`;
             } finally {
                 setLoading(btn, false);
             }
@@ -1692,7 +1725,7 @@
                 });
             } catch (err) {
                 card.className = 'result-card visible error';
-                card.innerHTML = `<div class="result-header"><div class="result-header-left">❌ Error</div></div><div class="result-body"><div class="result-text">${err.message||'Diagnosis failed'}</div></div>`;
+                card.innerHTML = `<div class="result-header"><div class="result-header-left">❌ Error</div></div><div class="result-body"><div class="result-text">${escapeHtml(err.message||'Diagnosis failed')}</div></div>`;
             } finally {
                 setLoading(btn, false);
             }
@@ -1702,14 +1735,15 @@
         // Note: there is no PDF generation on the backend (no pdf library installed),
         // so this builds the invoice JSON server-side, then renders a clean printable
         // page client-side and hands off to the browser's native print-to-PDF.
+        // Currently unreferenced (invoices moved to Lifecycle), kept escaped in case it is revived.
         function renderInvoiceHtml(inv) {
             const rows = inv.lineItems.map(li => `
                 <tr>
-                    <td>${li.type}</td>
-                    <td>${li.description}</td>
-                    <td style="text-align:right">$${li.amount.toFixed(2)}</td>
+                    <td>${escapeHtml(li.type)}</td>
+                    <td>${escapeHtml(li.description)}</td>
+                    <td style="text-align:right">$${escapeHtml(Number(li.amount).toFixed(2))}</td>
                 </tr>`).join('');
-            return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${inv.invoiceNumber}</title>
+            return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(inv.invoiceNumber)}</title>
             <style>
                 body{font-family:system-ui,sans-serif;max-width:700px;margin:2rem auto;color:#222}
                 h1{font-size:1.4rem;margin-bottom:0}
@@ -1722,21 +1756,21 @@
                 .footer{margin-top:2rem;font-size:.8rem;color:#888}
                 @media print{ button{display:none} }
             </style></head><body>
-            <h1>SKSK ProTech — Estimate ${inv.invoiceNumber}</h1>
-            <p class="muted">${inv.createdAt.slice(0,10)} &middot; Priority: ${inv.diagnosis.priority}</p>
-            <p><strong>${inv.customer.name}</strong> ${inv.customer.phone ? '· '+inv.customer.phone : ''} ${inv.customer.email ? '· '+inv.customer.email : ''}</p>
-            <p>${[inv.vehicle.year, inv.vehicle.make, inv.vehicle.model, inv.vehicle.trim].filter(Boolean).join(' ')} ${inv.vehicle.vin ? '· VIN '+inv.vehicle.vin : ''}</p>
-            <p><strong>Diagnosis:</strong> ${inv.diagnosis.primary || 'N/A'}</p>
+            <h1>SKSK ProTech — Estimate ${escapeHtml(inv.invoiceNumber)}</h1>
+            <p class="muted">${escapeHtml(String(inv.createdAt).slice(0,10))} &middot; Priority: ${escapeHtml(inv.diagnosis.priority)}</p>
+            <p><strong>${escapeHtml(inv.customer.name)}</strong> ${inv.customer.phone ? '· '+escapeHtml(inv.customer.phone) : ''} ${inv.customer.email ? '· '+escapeHtml(inv.customer.email) : ''}</p>
+            <p>${escapeHtml([inv.vehicle.year, inv.vehicle.make, inv.vehicle.model, inv.vehicle.trim].filter(Boolean).join(' '))} ${inv.vehicle.vin ? '· VIN '+escapeHtml(inv.vehicle.vin) : ''}</p>
+            <p><strong>Diagnosis:</strong> ${escapeHtml(inv.diagnosis.primary || 'N/A')}</p>
             <table><thead><tr><th>Type</th><th>Description</th><th style="text-align:right">Amount</th></tr></thead>
             <tbody>${rows}</tbody></table>
             <div class="totals">
-                <div>Labor: $${inv.totals.laborTotal.toFixed(2)}</div>
-                <div>Parts: $${inv.totals.partsTotal.toFixed(2)}</div>
-                <div>Tax: $${inv.totals.taxAmount.toFixed(2)}</div>
-                <div class="grand">Total: $${inv.totals.total.toFixed(2)}</div>
+                <div>Labor: $${escapeHtml(Number(inv.totals.laborTotal).toFixed(2))}</div>
+                <div>Parts: $${escapeHtml(Number(inv.totals.partsTotal).toFixed(2))}</div>
+                <div>Tax: $${escapeHtml(Number(inv.totals.taxAmount).toFixed(2))}</div>
+                <div class="grand">Total: $${escapeHtml(Number(inv.totals.total).toFixed(2))}</div>
             </div>
-            ${inv.notes.extra ? `<p><strong>Notes:</strong> ${inv.notes.extra}</p>` : ''}
-            <p class="footer">${inv.footer}</p>
+            ${inv.notes.extra ? `<p><strong>Notes:</strong> ${escapeHtml(inv.notes.extra)}</p>` : ''}
+            <p class="footer">${escapeHtml(inv.footer)}</p>
             <button onclick="window.print()">🖨️ Print / Save as PDF</button>
             </body></html>`;
         }
