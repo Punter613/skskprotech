@@ -213,3 +213,18 @@ test('memory-only development mode enforces the same revision rule', async () =>
     assert.equal(current.revision, 2);
   } finally { ctx.restore(); }
 });
+
+test('derived patch cannot adopt a newer cached revision and overwrite the winner', async () => {
+  for (const db of [null, statefulSupabase()]) {
+    const ctx = loadLifecycle(db);
+    try {
+      const job = await ctx.lifecycle.createJob(intake, 'shop_a');
+      const snapshot = await ctx.lifecycle.getJob(job.jobId, 'shop_a');
+      const winner = await ctx.lifecycle.patchJob(job.jobId, { tests: [{ id: 'winner' }] }, 'shop_a', { expectedRevision: snapshot.revision });
+      await assert.rejects(ctx.lifecycle.patchJob(job.jobId, { tests: [{ id: 'loser' }] }, 'shop_a', { expectedRevision: snapshot.revision }), err => err.code === 'JOB_REVISION_CONFLICT' && err.statusCode === 409);
+      assert.deepEqual(await ctx.lifecycle.getJob(job.jobId, 'shop_a'), winner);
+      if (db) assert.deepEqual(db.rows.get(job.jobId).payload, winner);
+      assert.equal(await ctx.lifecycle.patchJob(job.jobId, { tests: [] }, 'shop_b', { expectedRevision: snapshot.revision }), null);
+    } finally { ctx.restore(); }
+  }
+});

@@ -169,7 +169,7 @@ async function persistEvidenceBatchUnlocked(jobId, evidence = [], shopId = '') {
     tests: [...(job.tests || []), ...entries],
     diagnosis: staleDiagnosisPatch(job, staleAt),
     unverifiedDiagnosis: staleUnverifiedPatch(job, staleAt)
-  }, shopId);
+  }, shopId, { expectedRevision: Number(job?.revision) || 0 });
   if (!job) throw new Error('Evidence persistence failed');
 
   saved.push(...entries);
@@ -225,7 +225,7 @@ async function applyReassessment(jobId, current, reason, reassessDiagnosisFn, sh
       staleReason: null,
       staleAt: null
     }
-  }, shopId);
+  }, shopId, { expectedRevision: Number(current?.revision) || 0 });
 }
 
 function failClosedAfterEvidence(error, saveResult, reason) {

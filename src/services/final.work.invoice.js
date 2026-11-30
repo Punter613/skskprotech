@@ -302,7 +302,7 @@ async function createFinalInvoice(jobId, input = {}, shopId = '') {
         ...(job.workOrderCenter || {}),
         workOrders: updatedOrders
       }
-    }, shopId);
+    }, shopId, { expectedRevision: Number(job?.revision) || 0 });
     if (!persisted) throw fail('Final invoice could not be persisted.', 'FINAL_INVOICE_PERSIST_FAILED');
     return { created: true, invoice: clone(invoice) };
   });

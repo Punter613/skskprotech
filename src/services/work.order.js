@@ -392,7 +392,7 @@ async function createWorkOrderUnlocked(jobId, input = {}, shopId = '') {
       ...(job.workOrderCenter || {}),
       workOrders: [...workOrders(job), workOrder]
     }
-  }, shopId);
+  }, shopId, { expectedRevision: Number(job?.revision) || 0 });
   if (!persisted) throw fail('Work Order could not be persisted.', 'WORK_ORDER_PERSIST_FAILED');
   return { created: true, workOrder: clone(workOrder) };
 }
@@ -479,7 +479,7 @@ async function updateWorkItemState(jobId, workOrderId, workItemId, input = {}, s
         ...(job.workOrderCenter || {}),
         workOrders: nextOrders
       }
-    }, shopId);
+    }, shopId, { expectedRevision: Number(job?.revision) || 0 });
     if (!persisted) throw fail('Work Order state could not be persisted.', 'WORK_ORDER_PERSIST_FAILED');
     return clone(order);
   });

@@ -196,7 +196,7 @@ async function createEstimateOnlyLifecycle(input = {}, shopId = '') {
       estimateOnly: true,
       requestedService: clean(input.requestedService || input.title, 600)
     }
-  }, shopId);
+  }, shopId, { expectedRevision: Number(job?.revision) || 0 });
   return job;
 }
 
@@ -209,7 +209,7 @@ async function createQuickEstimate(jobId, input = {}, shopId = '') {
       ...(job.customerEstimateCenter || {}),
       quickEstimates: [...quickEstimates(job), estimate]
     }
-  }, shopId);
+  }, shopId, { expectedRevision: Number(job?.revision) || 0 });
   return estimate;
 }
 
@@ -253,7 +253,7 @@ async function handoffVerifiedEstimate(jobId, shopId = '') {
       ...(job.customerEstimateCenter || {}),
       quickEstimates: [...quickEstimates(job), estimate]
     }
-  }, shopId);
+  }, shopId, { expectedRevision: Number(job?.revision) || 0 });
   return { created: true, estimate };
 }
 
@@ -287,7 +287,7 @@ async function reviseQuickEstimate(jobId, estimateId, input = {}, shopId = '') {
       ...(job.customerEstimateCenter || {}),
       quickEstimates: [...versions, estimate]
     }
-  }, shopId);
+  }, shopId, { expectedRevision: Number(job?.revision) || 0 });
   return estimate;
 }
 
@@ -313,7 +313,7 @@ async function presentQuickEstimate(jobId, estimateId, revision, shopId = '') {
     return version;
   });
 
-  await patchJob(jobId, { customerEstimateCenter: { ...(job.customerEstimateCenter || {}), quickEstimates: versions } }, shopId);
+  await patchJob(jobId, { customerEstimateCenter: { ...(job.customerEstimateCenter || {}), quickEstimates: versions } }, shopId, { expectedRevision: Number(job?.revision) || 0 });
   return updatedEstimate;
 }
 
@@ -366,7 +366,7 @@ async function recordCustomerDecisions(jobId, estimateId, revision, decisions = 
     return version;
   });
 
-  await patchJob(jobId, { customerEstimateCenter: { ...(job.customerEstimateCenter || {}), quickEstimates: versions } }, shopId);
+  await patchJob(jobId, { customerEstimateCenter: { ...(job.customerEstimateCenter || {}), quickEstimates: versions } }, shopId, { expectedRevision: Number(job?.revision) || 0 });
   return updatedEstimate;
 }
 

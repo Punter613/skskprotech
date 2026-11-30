@@ -79,9 +79,10 @@ router.post('/:id/unverified-diagnosis', async (req, res) => {
               reassessmentReason: reason || reassessed.reassessment?.reason || 'REASSESSMENT',
               recordedAt: new Date().toISOString()
             }
-          }, req.shopId);
+          }, req.shopId, { expectedRevision: Number(current?.revision) || 0 });
         }
       } catch (reassessmentError) {
+        if (reassessmentError.code === 'JOB_REVISION_CONFLICT') throw reassessmentError;
         if (provenanceRefreshRequired) {
           console.warn(`[jobs] required DTC provenance reassessment failed for ${req.params.id}:`, reassessmentError.message);
           throw new Error('This diagnosis predates DTC provenance enforcement and could not be safely refreshed. Re-run Diagnose before relying on an unverified diagnosis.');
@@ -141,7 +142,7 @@ router.post('/:id/verify', async (req, res) => {
 
     if (job.status === 'VERIFIED') {
       const verifiedCase = buildVerifiedCase(job);
-      job = await patchJob(job.jobId, { verifiedCase }, req.shopId);
+      job = await patchJob(job.jobId, { verifiedCase }, req.shopId, { expectedRevision: Number(job?.revision) || 0 });
     }
 
     return res.json({
