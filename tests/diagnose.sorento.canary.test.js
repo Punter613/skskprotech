@@ -60,26 +60,71 @@ const VALID = {
   notes: 'Confirm before repair.'
 };
 
-async function withRoute(capture, run) {
-  const restores = [
-    stubModule('../src/services/ai/aiClient', {
-      aiChat: async () => {
-        if (capture.error) throw capture.error();
-        return { choices: [{ message: { content: capture.content } }], model: 'test-model' };
-      }
-    }),
+// capture: { content } | { error } for every call, or { sequence: [{content}|{error}, ...] }
+// served in order (the last entry repeats). capture.calls counts AI invocations and
+// capture.prompts records each system prompt.
+function aiStub(capture) {
+  capture.calls = 0;
+  capture.prompts = [];
+  return {
+    aiChat: async payload => {
+      const step = Array.isArray(capture.sequence)
+        ? capture.sequence[Math.min(capture.calls, capture.sequence.length - 1)]
+        : capture;
+      capture.calls += 1;
+      capture.prompts.push(String(payload?.messages?.[0]?.content || ''));
+      if (step.error) throw step.error();
+      return { choices: [{ message: { content: step.content } }], model: 'test-model' };
+    }
+  };
+}
+
+const {
+  sourceHealthEntry,
+  summarizeSourceHealth,
+  sourceStatusMessage
+} = require('../src/core/evidence/source.resilience');
+
+// Mirrors the real collector's source-health contract: when the LEMON outage
+// canary disables manuals/TSB corpus, both are reported SKIPPED.
+async function collectVehicleEvidenceStub(vehicle, context, options = {}) {
+  const lemonEnabled = options.includeManual !== false && options.includeLemonTsb !== false;
+  const entries = [
+    sourceHealthEntry('NHTSA_BULK', 'AVAILABLE', { evidenceCount: 0 }),
+    sourceHealthEntry('LEMON_MANUALS', lemonEnabled ? 'AVAILABLE' : 'SKIPPED', { reason: lemonEnabled ? '' : 'preview outage canary' }),
+    sourceHealthEntry('LEMON_TSB_CORPUS', lemonEnabled ? 'AVAILABLE' : 'SKIPPED', { reason: lemonEnabled ? '' : 'preview outage canary' })
+  ];
+  const sourceHealth = summarizeSourceHealth(entries);
+  return {
+    available: false,
+    oem: { references: [] },
+    tsbs: { references: [] },
+    sources: lemonEnabled ? ['LEMON_MANUALS'] : [],
+    errors: [],
+    sourceHealth,
+    sourceStatusMessage: sourceStatusMessage(sourceHealth)
+  };
+}
+
+function commonStubs(capture) {
+  return [
+    stubModule('../src/services/ai/aiClient', aiStub(capture)),
     stubModule('../src/services/vehicle.warmup', {
       resolveVehicleProfile: async (vin, vehicle = {}) => vehicle,
       waitForVehicleWarmup: async () => ({ status: 'READY' })
     }),
     stubModule('../src/services/vehicle.evidence', {
-      collectVehicleEvidence: async () => ({ available: false, oem: { references: [] }, tsbs: { references: [] }, sources: [], errors: [] }),
+      collectVehicleEvidence: collectVehicleEvidenceStub,
       selectRelevantTsbs: () => []
     }),
     stubModule('../src/core/knowledge/quick.ask.bounded', {
       BoundedQuickAskRetriever: class { async priorCases() { return []; } }
     })
   ];
+}
+
+async function withRoute(capture, run) {
+  const restores = commonStubs(capture);
   const routePath = require.resolve('../src/routes/diagnose');
   delete require.cache[routePath];
   const app = express();
@@ -130,9 +175,9 @@ test('Sorento canaries tolerate object-shaped steps and object-shaped probabilit
 });
 
 test('Sorento canary fail-closed outcomes are classified, never a generic 500', { concurrency: false }, async () => {
+  // No-candidate output is retried once and then becomes an honest 200
+  // insufficient-evidence result (covered below); these classes stay named 500s.
   const cases = [
-    ['no candidate', { content: JSON.stringify({ ...VALID, primaryCause: '', probability: [] }) }, 'DIAG_NO_VALID_CANDIDATE', /valid diagnostic candidate/],
-    ['manual inspection placeholder', { content: JSON.stringify({ ...VALID, primaryCause: 'Manual inspection required', probability: [] }) }, 'DIAG_NO_VALID_CANDIDATE', /valid diagnostic candidate/],
     ['unparseable', { content: 'not json at all' }, 'DIAG_GENERATION_PARSE_FAILED', /unparseable diagnostic response/],
     ['groq json_validate_failed', { error: () => Object.assign(new Error('Groq JSON validation failed'), { status: 400, code: 'json_validate_failed' }) }, 'json_validate_failed', /unparseable diagnostic response/]
   ];
@@ -149,6 +194,8 @@ test('Sorento canary fail-closed outcomes are classified, never a generic 500', 
         assert.equal(json.result, undefined);
         assert.doesNotMatch(JSON.stringify(json), /Groq|not json at all/);
       }
+      // Parse/validation failures are never retried.
+      assert.equal(capture.calls, CANARIES.length, `${label}: one AI call per request`);
     });
   }
 });
@@ -160,5 +207,270 @@ test('Unclassified provider errors stay redacted', { concurrency: false }, async
     assert.equal(body.details, 'Diagnosis could not be completed. No diagnosis has been generated.');
     assert.equal(body.code, undefined);
     assert.doesNotMatch(JSON.stringify(body), /org_PRIVATE/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Retry-once, then honest insufficient-evidence policy for no-candidate output.
+// ---------------------------------------------------------------------------
+
+const NO_CANDIDATE = { content: JSON.stringify({ ...VALID, primaryCause: '', probability: [] }) };
+const MANUAL_PLACEHOLDER = { content: JSON.stringify({ ...VALID, primaryCause: 'Manual inspection required', probability: [] }) };
+const VALID_STEP = { content: JSON.stringify(VALID) };
+const RETRY_MARKER = /RETRY INSTRUCTION: .*at least one testable hypothesis in primaryCause with a probability list, or set primaryCause to an empty string/;
+
+// Verbatim copy of the source-resilience gate's response checks
+// (.github/workflows/source-resilience-runtime.yaml, "Prove Diagnose survives
+// optional manual provider outage").
+function sourceGateResponseFailures(body) {
+  const result = body.result || {};
+  const health = result.evidence?.sourceHealth || {};
+  const entries = Object.fromEntries((health.entries || []).map(item => [item.source, item]));
+  const failures = [];
+  const confidence = Number(result.diagnosticConfidence?.percentage);
+  const notes = String(result.notes || '');
+  const explicitInsufficientEvidence = Number.isFinite(confidence)
+    && confidence <= 40
+    && /(cannot be pinpointed|insufficient|supporting data|further analysis|additional data|more data)/i.test(notes);
+  if (body.success !== true) failures.push('success !== true');
+  if (!body.jobId) failures.push('jobId missing');
+  if (!result.primaryCause && !explicitInsufficientEvidence) {
+    failures.push('neither a diagnostic direction nor an explicit low-confidence insufficient-evidence result was returned');
+  }
+  if (health.policy !== 'NO_SINGLE_EXTERNAL_SOURCE_REQUIRED') failures.push(`policy ${health.policy}`);
+  if (health.diagnosticOperation !== 'CONTINUE') failures.push(`diagnosticOperation ${health.diagnosticOperation}`);
+  if (entries.LEMON_MANUALS?.status !== 'SKIPPED') failures.push(`LEMON_MANUALS status ${entries.LEMON_MANUALS?.status}`);
+  if (entries.LEMON_TSB_CORPUS?.status !== 'SKIPPED') failures.push(`LEMON_TSB_CORPUS status ${entries.LEMON_TSB_CORPUS?.status}`);
+  if ((result.evidence?.sources || []).includes('LEMON_MANUALS')) failures.push('LEMON source leaked while outage canary disabled it');
+  if (!/continuing with other available evidence sources/i.test(String(result.evidence?.sourceStatusMessage || ''))) failures.push('continuation source status message missing');
+  return failures;
+}
+
+// Verbatim copy of the source-resilience gate's persisted-job checks.
+function sourceGatePersistedFailures(body) {
+  const health = body.job?.diagnosis?.evidencePacket?.evidence?.sourceHealth || {};
+  const entries = Object.fromEntries((health.entries || []).map(item => [item.source, item]));
+  const failures = [];
+  if (health.policy !== 'NO_SINGLE_EXTERNAL_SOURCE_REQUIRED') failures.push('persisted source policy missing');
+  if (health.diagnosticOperation !== 'CONTINUE') failures.push('persisted diagnostic operation not CONTINUE');
+  if (entries.LEMON_MANUALS?.status !== 'SKIPPED') failures.push('persisted LEMON manual source status missing');
+  if (entries.LEMON_TSB_CORPUS?.status !== 'SKIPPED') failures.push('persisted LEMON TSB source status missing');
+  return failures;
+}
+
+// Copy of the component-applicability gate's HTTP 200 branch
+// (.github/workflows/component-applicability-runtime.yaml). The sensitive regex is
+// copied with the gate's own escaping.
+function componentGate200Failures(body) {
+  const result = body.result || {};
+  const config = result.vehicleConfiguration || {};
+  const failures = [];
+  if (!body.jobId) failures.push('jobId missing');
+  if (body.success !== true) failures.push('success !== true');
+  if (config.policy !== 'PROVE_COMPONENT_EXISTS_OR_QUALIFY_IF_EQUIPPED') failures.push(`policy ${config.policy}`);
+  if (config.vinStatus !== 'MANUAL_UNVERIFIED') failures.push(`vinStatus ${config.vinStatus}`);
+  if (config.engineStatus !== 'MANUAL_UNVERIFIED') failures.push(`engineStatus ${config.engineStatus}`);
+  if (config.drivetrainStatus !== 'UNKNOWN') failures.push(`drivetrainStatus ${config.drivetrainStatus}`);
+  if (!Array.isArray(config.warnings) || !config.warnings.some(x => /manual intake/i.test(String(x)))) failures.push('manual intake warning missing');
+  const sensitive = /center support bearing|carrier bearing|transfer case|power transfer unit|\\bPTU\\b|center differential|front differential|rear differential|drive\\s*shaft|driveshaft|propeller shaft|universal joint|u[-\\s]?joint|turbocharger|supercharger|high[-\\s]?voltage battery|traction battery|hybrid battery|diesel particulate filter|\\bDPF\\b/i;
+  const qualified = /if equipped|specific component fitment not yet verified|configuration not verified/i;
+  const primary = String(result.primaryCause || '');
+  if (sensitive.test(primary) && !qualified.test(primary)) failures.push(`unqualified primary: ${primary}`);
+  for (const cause of result.secondaryCauses || []) {
+    if (sensitive.test(String(cause)) && !qualified.test(String(cause))) failures.push(`unqualified secondary: ${cause}`);
+  }
+  for (const item of result.probability || []) {
+    const cause = String(item?.cause || '');
+    if (sensitive.test(cause) && !qualified.test(cause)) failures.push(`unqualified probability cause: ${cause}`);
+  }
+  for (const t of [...(result.recommendedTests || []), ...(result.additionalChecks || [])]) {
+    const text = String(t || '');
+    if (sensitive.test(text) && !/^If equipped on this exact vehicle configuration:/i.test(text)) failures.push(`unqualified test: ${text}`);
+  }
+  return failures;
+}
+
+function componentGatePersisted200Failures(body) {
+  const job = body.job || {};
+  const config = job.diagnosis?.evidencePacket?.vehicleConfiguration || {};
+  const failures = [];
+  if (JSON.stringify(job.intake?.obdCodes || []) !== '[]') failures.push(`manual DTCs leaked into trusted intake: ${JSON.stringify(job.intake?.obdCodes)}`);
+  if (config.policy !== 'PROVE_COMPONENT_EXISTS_OR_QUALIFY_IF_EQUIPPED') failures.push('persisted configuration policy missing');
+  if (config.drivetrainStatus !== 'UNKNOWN') failures.push(`persisted drivetrainStatus ${config.drivetrainStatus}`);
+  return failures;
+}
+
+// Full lifecycle app (job persistence middleware + jobs router), as mounted in api/server.js.
+async function withLifecycle(capture, run) {
+  const restores = commonStubs(capture);
+  const fresh = [
+    '../src/routes/diagnose',
+    '../src/middleware/job.lifecycle.middleware',
+    '../src/routes/jobs.protected',
+    '../src/routes/estimate.authorized',
+    './helpers/lifecycle.http.app'
+  ].map(p => require.resolve(p));
+  fresh.forEach(p => delete require.cache[p]);
+  const previousPr = process.env.IS_PULL_REQUEST;
+  process.env.IS_PULL_REQUEST = 'true';
+  global.__jobs = {};
+  const { createLifecycleTestApp } = require('./helpers/lifecycle.http.app');
+  const app = createLifecycleTestApp();
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    await run({
+      post: async (body, headers = {}) => {
+        const response = await fetch(`${base}/api/diagnose`, {
+          method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body)
+        });
+        return { status: response.status, body: await response.json() };
+      },
+      getJob: async jobId => {
+        const response = await fetch(`${base}/api/jobs/${encodeURIComponent(jobId)}`);
+        return { status: response.status, body: await response.json() };
+      }
+    });
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    if (previousPr === undefined) delete process.env.IS_PULL_REQUEST;
+    else process.env.IS_PULL_REQUEST = previousPr;
+    fresh.forEach(p => delete require.cache[p]);
+    restores.reverse().forEach(restore => restore());
+  }
+}
+
+test('No candidate, then a valid retry: 200 with the retried cause and exactly one stricter retry', { concurrency: false }, async () => {
+  for (const [name, body, headers] of CANARIES) {
+    const capture = { sequence: [NO_CANDIDATE, VALID_STEP] };
+    await withRoute(capture, async post => {
+      const { status, body: json } = await post(body, headers);
+      assert.equal(status, 200, `${name}: ${JSON.stringify(json)}`);
+      assert.equal(json.success, true, name);
+      assert.match(json.result.primaryCause, /mount/i, name);
+      assert.notEqual(json.result.diagnosticStatus, 'INSUFFICIENT_EVIDENCE', name);
+      assert.equal(capture.calls, 2, name);
+      assert.doesNotMatch(capture.prompts[0], RETRY_MARKER, name);
+      assert.match(capture.prompts[1], RETRY_MARKER, name);
+    });
+  }
+});
+
+test('No candidate twice: honest 200 insufficient-evidence result accepted by the source-resilience gate (response and persisted job)', { concurrency: false }, async () => {
+  for (const firstTwo of [[NO_CANDIDATE, NO_CANDIDATE], [MANUAL_PLACEHOLDER, MANUAL_PLACEHOLDER]]) {
+    const capture = { sequence: firstTwo };
+    await withLifecycle(capture, async ({ post, getJob }) => {
+      const { status, body } = await post(SOURCE_RESILIENCE_CANARY, { 'x-sksk-preview-source-outage': 'LEMON' });
+      assert.equal(status, 200, JSON.stringify(body));
+      assert.equal(capture.calls, 2, 'AI called exactly twice (original + one retry)');
+      assert.deepEqual(sourceGateResponseFailures(body), []);
+
+      const result = body.result;
+      assert.equal(result.primaryCause, '');
+      assert.deepEqual(result.probability, []);
+      assert.equal(result.diagnosticStatus, 'INSUFFICIENT_EVIDENCE');
+      assert.equal(result.repairAuthorized, false);
+      assert.equal(result.diagnosticConfidence.basis, 'INSUFFICIENT_EVIDENCE');
+      assert.ok(result.diagnosticConfidence.percentage <= 25);
+      assert.match(result.notes, /^The fault cannot be pinpointed from the information provided; more data is needed\./);
+      assert.deepEqual(result.repairSteps, []);
+      assert.ok(result.recommendedTests.some(t => /engine and transmission mounts/i.test(t)), 'clunk gets mount inspection');
+      assert.ok(result.recommendedTests.some(t => /scan tool/i.test(t)));
+      for (const t of result.recommendedTests) {
+        assert.doesNotMatch(t, /\b(?:replace|remove|install|adjust)\b/i, `non-invasive test: ${t}`);
+      }
+      assert.doesNotMatch(JSON.stringify(result), /Worn engine or transmission mount|Manual inspection required/);
+
+      const job = await getJob(body.jobId);
+      assert.equal(job.status, 200);
+      assert.deepEqual(sourceGatePersistedFailures(job.body), []);
+      assert.equal(job.body.status, 'TESTING');
+      assert.equal(job.body.job.diagnosis.result.diagnosticStatus, 'INSUFFICIENT_EVIDENCE');
+      assert.equal(job.body.job.diagnosis.result.primaryCause, '');
+      // A no-cause diagnosis can be tested against but never verified or estimated.
+      const { assertValidDiagnosticResult } = require('../src/core/evidence/diagnostic.candidate');
+      assert.throws(() => assertValidDiagnosticResult(job.body.job.diagnosis.result));
+    });
+  }
+});
+
+test('Component-applicability canary: insufficient-evidence 200 passes the component gate 200 branch', { concurrency: false }, async () => {
+  for (const headers of [{}, { 'x-sksk-preview-source-outage': 'LEMON' }]) {
+    const capture = { sequence: [NO_CANDIDATE, NO_CANDIDATE] };
+    await withLifecycle(capture, async ({ post, getJob }) => {
+      const { status, body } = await post(COMPONENT_APPLICABILITY_CANARY, headers);
+      assert.equal(status, 200, JSON.stringify(body));
+      assert.equal(capture.calls, 2);
+      assert.equal(body.result.diagnosticStatus, 'INSUFFICIENT_EVIDENCE');
+      assert.deepEqual(componentGate200Failures(body), []);
+      const job = await getJob(body.jobId);
+      assert.equal(job.status, 200);
+      assert.deepEqual(componentGatePersisted200Failures(job.body), []);
+    });
+  }
+});
+
+test('No candidate, then an unparseable retry: still the honest insufficient-evidence 200', { concurrency: false }, async () => {
+  const capture = { sequence: [NO_CANDIDATE, { content: 'not json at all' }] };
+  await withRoute(capture, async post => {
+    const { status, body } = await post(SOURCE_RESILIENCE_CANARY, {});
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.equal(body.result.diagnosticStatus, 'INSUFFICIENT_EVIDENCE');
+    assert.equal(body.result.primaryCause, '');
+    assert.equal(capture.calls, 2);
+    assert.doesNotMatch(JSON.stringify(body), /not json at all/);
+  });
+});
+
+test('Provider capacity and timeout errors are never retried', { concurrency: false }, async () => {
+  const capacity = () => Object.assign(new Error('Rate limit reached for org_PRIVATE'), { status: 429, code: 'rate_limit_exceeded' });
+  const timeout = () => Object.assign(new Error('provider request timed out'), { code: 'ETIMEDOUT' });
+
+  let capture = { error: capacity };
+  await withRoute(capture, async post => {
+    const { status, body } = await post(SOURCE_RESILIENCE_CANARY, { 'x-sksk-preview-source-outage': 'LEMON' });
+    assert.equal(status, 503);
+    assert.equal(body.code, 'PROVIDER_CAPACITY');
+    assert.equal(capture.calls, 1);
+  });
+
+  capture = { error: timeout };
+  await withRoute(capture, async post => {
+    const { status, body } = await post(SOURCE_RESILIENCE_CANARY, {});
+    assert.equal(status, 500);
+    assert.equal(body.code, undefined);
+    assert.equal(capture.calls, 1);
+  });
+
+  // A capacity failure on the single retry surfaces as capacity, not as a diagnosis.
+  capture = { sequence: [NO_CANDIDATE, { error: capacity }] };
+  await withRoute(capture, async post => {
+    const { status, body } = await post(SOURCE_RESILIENCE_CANARY, {});
+    assert.equal(status, 503);
+    assert.equal(body.code, 'PROVIDER_CAPACITY');
+    assert.equal(body.result, undefined);
+    assert.equal(capture.calls, 2);
+  });
+});
+
+test('Parse failure keeps the named 500 and is not retried', { concurrency: false }, async () => {
+  const capture = { content: 'not json at all' };
+  await withRoute(capture, async post => {
+    const { status, body } = await post(SOURCE_RESILIENCE_CANARY, { 'x-sksk-preview-source-outage': 'LEMON' });
+    assert.equal(status, 500);
+    assert.equal(body.code, 'DIAG_GENERATION_PARSE_FAILED');
+    assert.match(body.details, /unparseable diagnostic response/);
+    assert.equal(capture.calls, 1);
+  });
+});
+
+test('Reported critical safety triage never reaches the AI, so it is never retried', { concurrency: false }, async () => {
+  const capture = { sequence: [NO_CANDIDATE, NO_CANDIDATE] };
+  await withRoute(capture, async post => {
+    const { status, body } = await post({ ...SOURCE_RESILIENCE_CANARY, customerStates: ['Check engine light is flashing'] }, {});
+    assert.equal(status, 200);
+    assert.equal(body.result.diagnosticStatus, 'SAFETY_TRIAGE_ONLY');
+    assert.equal(capture.calls, 0);
   });
 });

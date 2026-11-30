@@ -37,7 +37,23 @@ function assertValidDiagnosticResult(result = {}, message = 'A valid persisted d
   return candidate;
 }
 
+// An honest "cannot be pinpointed" diagnosis carries no candidate at all. It may
+// be persisted so the mechanic can record tests, but it can never be verified,
+// estimated or repair-authorized: those paths still require a valid candidate.
+const INSUFFICIENT_EVIDENCE_STATUS = 'INSUFFICIENT_EVIDENCE';
+
+function isInsufficientEvidenceResult(result = {}) {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
+  if (result.diagnosticStatus !== INSUFFICIENT_EVIDENCE_STATUS) return false;
+  if (result.generationFailed === true || result.parseFailed === true) return false;
+  if (result.repairAuthorized === true) return false;
+  if (candidateFromResult(result)) return false;
+  return true;
+}
+
 module.exports = {
+  INSUFFICIENT_EVIDENCE_STATUS,
+  isInsufficientEvidenceResult,
   INVALID_CANDIDATE_PATTERNS,
   candidateFromResult,
   isValidDiagnosticCandidate,

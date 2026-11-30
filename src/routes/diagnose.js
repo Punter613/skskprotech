@@ -25,6 +25,7 @@ const { resolveVehicleProfile, waitForVehicleWarmup } = require('../services/veh
 const { BoundedQuickAskRetriever } = require('../core/knowledge/quick.ask.bounded');
 const { buildDtcRetrievalIntent, applyQuickAskRetrievalGuards } = require('../core/knowledge/dtc.retrieval.intent');
 const { assertValidDiagnosticResult } = require('../core/evidence/diagnostic.candidate');
+const { buildInsufficientEvidenceDiagnosis, INSUFFICIENT_EVIDENCE_CONFIDENCE } = require('../core/evidence/insufficient.evidence');
 
 function extractJSON(text) {
   if (!text) return null;
@@ -83,6 +84,33 @@ const FAIL_CLOSED_DETAILS = Object.freeze({
   DIAG_GENERATION_EMPTY: 'AI provider returned an empty response. No diagnosis has been generated.',
   json_validate_failed: 'AI returned an unparseable diagnostic response (provider JSON validation failed). No diagnosis has been generated.'
 });
+
+const STRICT_CANDIDATE_INSTRUCTION = 'RETRY INSTRUCTION: The previous answer contained no usable diagnostic candidate. Return at least one testable hypothesis in primaryCause with a probability list, or set primaryCause to an empty string and explain in notes what data is missing. Never answer "Manual inspection required" as the cause. Output raw JSON only.';
+// Retry outcomes that still mean "no usable candidate": the first attempt already
+// returned a parsed response without one, so the honest answer is insufficient evidence.
+const RETRY_INSUFFICIENT_CODES = new Set(['DIAG_NO_VALID_CANDIDATE', 'DIAG_GENERATION_PARSE_FAILED', 'DIAG_GENERATION_EMPTY', 'json_validate_failed']);
+
+async function requestDiagnosticCandidate(messages) {
+  const aiRes = await aiChat({
+    messages,
+    max_tokens: 2500,
+    temperature: 0.15,
+    reasoning_effort: 'low',
+    response_format: { type: 'json_object' }
+  });
+  const aiText = typeof aiRes === 'string' ? aiRes : (aiRes?.choices?.[0]?.message?.content || '');
+  if (!aiText) throw Object.assign(new Error('AI provider returned empty response'), { code: 'DIAG_GENERATION_EMPTY' });
+  const parsed = extractJSON(aiText);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    console.warn('[Diagnose] JSON parse failed. Raw snippet:', aiText.substring(0, 300));
+    const parseError = new Error('AI returned an unparseable diagnostic response');
+    parseError.code = 'DIAG_GENERATION_PARSE_FAILED';
+    throw parseError;
+  }
+  try { assertValidDiagnosticResult(parsed, 'AI response did not contain a valid diagnostic candidate'); }
+  catch (candidateErr) { candidateErr.code = 'DIAG_NO_VALID_CANDIDATE'; throw candidateErr; }
+  return { aiRes, parsed };
+}
 
 function withDynamicRisk(profile, dynamicRisk) {
   if (!profile) return null;
@@ -234,23 +262,30 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     const userPrompt = `DIAGNOSTIC_EVIDENCE_PACKET_V2:\n${compactDiagnosticEvidencePacket(evidencePacket)}`;
 
     executionTrace.log('AI_DISPATCH', 'Sending canonical diagnostic evidence packet to shared AI provider router...');
-    const aiRes = await aiChat({
-      messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }],
-      max_tokens: 2500,
-      temperature: 0.15,
-      reasoning_effort: 'low',
-      response_format: { type: 'json_object' }
-    });
-    const aiText = typeof aiRes === 'string' ? aiRes : (aiRes?.choices?.[0]?.message?.content || ''); if (!aiText) throw Object.assign(new Error('AI provider returned empty response'), { code: 'DIAG_GENERATION_EMPTY' });
-    let parsed = extractJSON(aiText);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      console.warn('[Diagnose] JSON parse failed. Raw snippet:', aiText.substring(0, 300));
-      const parseError = new Error('AI returned an unparseable diagnostic response');
-      parseError.code = 'DIAG_GENERATION_PARSE_FAILED';
-      throw parseError;
+    const baseMessages = [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }];
+    let aiRes = null;
+    let parsed = null;
+    let insufficientEvidence = false;
+    try {
+      ({ aiRes, parsed } = await requestDiagnosticCandidate(baseMessages));
+    } catch (firstErr) {
+      // Only a parsed response without a usable candidate earns one stricter retry.
+      // Capacity, timeout, parse and empty failures keep their existing outcome, and
+      // reported/pipeline safety paths are never retried or softened.
+      if (firstErr?.code !== 'DIAG_NO_VALID_CANDIDATE' || localSafetyTriggered || flashingMil) throw firstErr;
+      executionTrace.log('AI_RETRY', 'No valid diagnostic candidate; retrying once with a stricter candidate instruction.');
+      try {
+        ({ aiRes, parsed } = await requestDiagnosticCandidate([
+          { role: 'system', content: `${systemPrompt}\n${STRICT_CANDIDATE_INSTRUCTION}` },
+          { role: 'user', content: userPrompt }
+        ]));
+      } catch (retryErr) {
+        if (!RETRY_INSUFFICIENT_CODES.has(retryErr?.code)) throw retryErr;
+        insufficientEvidence = true;
+        executionTrace.log('INSUFFICIENT_EVIDENCE', 'Retry produced no valid diagnostic candidate; returning an explicit insufficient-evidence result with no assigned cause.');
+        parsed = buildInsufficientEvidenceDiagnosis([...customerSymptomContext, ...mechanicContext]);
+      }
     }
-    try { assertValidDiagnosticResult(parsed, 'AI response did not contain a valid diagnostic candidate'); }
-    catch (candidateErr) { candidateErr.code = 'DIAG_NO_VALID_CANDIDATE'; throw candidateErr; }
 
     const stageGuard = applyDiagnosticStageGuard(parsed);
     if (stageGuard.changed) {
@@ -265,7 +300,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
       executionTrace.log('COMPLETED_WORK_GUARD', `Removed ${guardResult.removed.length} recommendation(s) already completed: ${guardResult.removed.join(' | ')}`);
       console.log(`[Diagnose] Completed-work guard filtered ${guardResult.removed.length} item(s):`, guardResult.removed);
       if (!req.skskTesterMode) {
-        recordGuardCatch({ requestId: executionTrace.traceId, route: '/api/diagnose', vehicle: resolvedVehicle, completedWork: guardResult.completedWork, removedItems: guardResult.removed, primaryCauseFlagged: !!parsed.primaryCauseFlaggedForReview, model: aiRes?.model || 'unknown-provider-model' }).catch(err => console.warn('[Diagnose] recordGuardCatch failed (non-fatal):', err.message));
+        recordGuardCatch({ requestId: executionTrace.traceId, route: '/api/diagnose', vehicle: resolvedVehicle, completedWork: guardResult.completedWork, removedItems: guardResult.removed, primaryCauseFlagged: !!parsed.primaryCauseFlaggedForReview, model: aiRes?.model || (insufficientEvidence ? 'deterministic-insufficient-evidence' : 'unknown-provider-model') }).catch(err => console.warn('[Diagnose] recordGuardCatch failed (non-fatal):', err.message));
       }
     }
     parsed = guardResult.output;
@@ -285,7 +320,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
       sourceStatusMessage: vehicleEvidence.sourceStatusMessage || ''
     };
     finalResult.probability = calibrateProbabilityArray(Array.isArray(finalResult.probability) ? finalResult.probability : [], confidence);
-    finalResult.diagnosticConfidence = confidence || { percentage: 30, rating: 'LOW' };
+    finalResult.diagnosticConfidence = insufficientEvidence ? { ...INSUFFICIENT_EVIDENCE_CONFIDENCE } : (confidence || { percentage: 30, rating: 'LOW' });
     finalResult.localVehicleTelemetry = withDynamicRisk(localProfile, dynamicRisk);
     finalResult.vinManufacturingTelemetry = vinBuildProfile || null;
     finalResult.injectedFieldProtocols = knownPatternHypotheses;
@@ -307,6 +342,14 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     const vehicleHypotheses = vehicleTestHypotheses(resolvedVehicle, targetSymptoms);
     guarded.secondaryCauses = [...guarded.secondaryCauses, ...vehicleHypotheses.map(item => item.cause)];
     guarded.recommendedTests = [...verification, ...guarded.recommendedTests, ...vehicleHypotheses.flatMap(item => item.tests)];
+    if (insufficientEvidence) {
+      // Keep the explicit no-cause contract after every guard and overlay.
+      guarded.primaryCause = '';
+      guarded.probability = [];
+      guarded.diagnosticStatus = 'INSUFFICIENT_EVIDENCE';
+      guarded.repairAuthorized = false;
+      guarded.diagnosticConfidence = { ...INSUFFICIENT_EVIDENCE_CONFIDENCE };
+    }
     executionTrace.log('COMPLETE', 'Diagnostic result assembled.');
     return res.json({ success: true, result: applyReportedSafety(applyTagOverlay(guarded, tagResult), flashingMil), traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
   } catch (err) {
