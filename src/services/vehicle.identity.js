@@ -267,19 +267,6 @@ function vinConfiguredVehicle(decoded = {}, supplied = {}, vin = '', mismatches 
   };
 }
 
-function withTimeout(promise, timeoutMs) {
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`VIN decode timed out after ${timeoutMs}ms`)), timeoutMs);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-}
-
-function defaultDecoder() {
-  // Resolved at call time so tests can stub src/services/vin.
-  return require('./vin').decodeVinNhtsa;
-}
-
 // Never throws. When the VIN decodes, returns the VIN-configured vehicle in
 // resolvedVehicle; otherwise resolvedVehicle is null and the caller keeps its
 // existing manual-intake path.
