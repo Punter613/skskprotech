@@ -465,12 +465,14 @@ test('Parse failure keeps the named 500 and is not retried', { concurrency: fals
   });
 });
 
-test('Reported critical safety triage never reaches the AI, so it is never retried', { concurrency: false }, async () => {
+test('Reported critical safety triage is never retried: one AI attempt under locked safety, then the deterministic result', { concurrency: false }, async () => {
   const capture = { sequence: [NO_CANDIDATE, NO_CANDIDATE] };
   await withRoute(capture, async post => {
     const { status, body } = await post({ ...SOURCE_RESILIENCE_CANARY, customerStates: ['Check engine light is flashing'] }, {});
     assert.equal(status, 200);
     assert.equal(body.result.diagnosticStatus, 'SAFETY_TRIAGE_ONLY');
-    assert.equal(capture.calls, 0);
+    // Safety first, then diagnose (#262): the AI is tried once under the locked
+    // deterministic triage; a no-candidate answer is not retried.
+    assert.equal(capture.calls, 1);
   });
 });
