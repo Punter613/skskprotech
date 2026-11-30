@@ -393,8 +393,9 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     if (identityNote) responseResult.notes = `${identityNote} ${responseResult.notes || ''}`.trim();
     return res.json({ success: true, result: responseResult, traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
   } catch (err) {
-    const quota = Number(err?.status || err?.statusCode) === 429 || ['rate_limit_exceeded', 'RESOURCE_EXHAUSTED'].includes(err?.code);
-    console.error('[Diagnose] Error:', { category: quota ? 'PROVIDER_CAPACITY' : 'DIAGNOSIS_FAILED', code: typeof err?.code === 'string' ? err.code.slice(0, 64) : null });
+    const providerReason = classifyProviderFailure(err);
+    const quota = providerReason !== null;
+    console.error('[Diagnose] Error:', { category: quota ? 'PROVIDER_CAPACITY' : 'DIAGNOSIS_FAILED', reason: providerReason, code: typeof err?.code === 'string' ? err.code.slice(0, 64) : null });
     if (responded) return;
     // A critical safety case never becomes a 500/503: fall back to the deterministic result.
     if (criticalSafety || flashingMil || sinkingBrake) {
@@ -405,14 +406,30 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     executionTrace.log('FATAL', quota ? 'AI provider capacity unavailable' : 'Diagnosis could not be completed');
     const failClosed = typeof err?.code === 'string' && Object.hasOwn(FAIL_CLOSED_DETAILS, err.code) ? FAIL_CLOSED_DETAILS[err.code] : null;
     if (!quota && failClosed) return res.status(500).json({ success: false, code: err.code, error: 'Diagnosis failed', details: failClosed, trace: executionTrace.traceId });
-    if (quota) return res.status(503).json({ success: false, code: 'PROVIDER_CAPACITY', error: 'Diagnosis temporarily unavailable', details: 'AI diagnostic capacity is temporarily exhausted. Try again later or arrange professional inspection. No diagnosis has been generated.', trace: executionTrace.traceId });
+    if (quota) return res.status(503).json({ success: false, code: 'PROVIDER_CAPACITY', reason: providerReason, error: 'Diagnosis temporarily unavailable', details: 'AI diagnostic capacity is temporarily exhausted. Try again later or arrange professional inspection. No diagnosis has been generated.', trace: executionTrace.traceId });
     return res.status(500).json({ success: false, error: 'Diagnosis failed', details: 'Diagnosis could not be completed. No diagnosis has been generated.', trace: executionTrace.traceId });
   } finally {
     if (criticalDeadline) clearTimeout(criticalDeadline);
   }
 });
 
+
+// Classifies AI-provider failures that mean "temporarily unavailable" rather than a defect.
+// Returns 'quota' | 'timeout' | 'upstream', or null for anything else (real failures stay 500).
+function classifyProviderFailure(err) {
+  if (!err || typeof err !== 'object') return null;
+  const status = Number(err.status || err.statusCode || 0);
+  const code = String(err.code || '').toLowerCase();
+  const name = String(err.name || '');
+  if (status === 429 || ['rate_limit_exceeded', 'resource_exhausted'].includes(code)) return 'quota';
+  if (status === 408 || code === 'request_timeout' || name === 'APIConnectionTimeoutError') return 'timeout';
+  if ([502, 503, 504].includes(status) || ['unavailable', 'server_error'].includes(code)) return 'upstream';
+  if (err.provider && status >= 500) return 'upstream';
+  return null;
+}
+
 module.exports = router;
 module.exports.filterCodeExplanations = filterCodeExplanations;
 module.exports.extractJSON = extractJSON;
 module.exports.criticalDiagnosisLimits = criticalDiagnosisLimits;
+module.exports.classifyProviderFailure = classifyProviderFailure;
