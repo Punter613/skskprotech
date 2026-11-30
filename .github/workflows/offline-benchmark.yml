@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/offline-benchmark.yml
       - scripts/run-isolated-offline-benchmark.sh
+      - scripts/benchmark-offline-safety.js
 permissions:
   contents: read
 jobs:

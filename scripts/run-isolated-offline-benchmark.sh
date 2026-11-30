@@ -30,4 +30,5 @@ done
 cd "$current"
 node scripts/stress-sksk-50.js --engine legacy --mode fixed --runs 50 --url http://127.0.0.1:13001 --timeout-ms 15000 --output "$results/legacy.json" || test -s "$results/legacy.json"
 SKSK_BENCHMARK_API_KEY="$key" node scripts/stress-sksk-50.js --engine current --mode fixed --runs 50 --url http://127.0.0.1:13002 --timeout-ms 15000 --output "$results/current.json" || test -s "$results/current.json"
+SKSK_BENCHMARK_API_KEY="$key" node scripts/benchmark-offline-safety.js "$results/offline-safety.json"
 INNER
