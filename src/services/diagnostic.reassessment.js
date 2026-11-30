@@ -1,6 +1,6 @@
 'use strict';
 
-const { reportedFlashingMil, reportedSinkingBrake, criticalSafetyResult, mergeCriticalSafetyDiagnosis } = require('../core/orchestrator/reported.safety');
+const { detectCriticalSafety, criticalSafetyResult, mergeCriticalSafetyDiagnosis } = require('../core/orchestrator/reported.safety');
 const { aiChat } = require('./ai/aiClient');
 const {
   normalizeDtcEvidence,
@@ -198,10 +198,9 @@ function lockReassessmentSafety(job, candidate, previous = job.diagnosis?.result
   const intake = job.intake || {};
   const observations = ['symptoms','customerStates','mechanicNotices','notes'].flatMap(k => Array.isArray(intake[k]) ? intake[k] : [])
     .concat((job.tests || []).flatMap(t => [t?.result, t?.notes].filter(Boolean)));
-  const flashingMil = reportedFlashingMil(observations);
-  const sinkingBrake = reportedSinkingBrake(observations);
-  if (!flashingMil && !sinkingBrake && previous.driveDisposition !== 'DO_NOT_DRIVE') return candidate;
-  const critical = criticalSafetyResult({flashingMil,sinkingBrake}, summarizeDtcProvenance(jobDtcEvidence(job)));
+  const detected = detectCriticalSafety(observations);
+  if (!detected.triggered && previous.driveDisposition !== 'DO_NOT_DRIVE') return candidate;
+  const critical = criticalSafetyResult(detected, summarizeDtcProvenance(jobDtcEvidence(job)));
   const warnings = [...new Set([previous.driveDisposition === 'DO_NOT_DRIVE' && previous.safetyWarning, critical.safetyWarning].filter(v => typeof v === 'string' && v.trim()))];
   if (!warnings.length) warnings.push('DO NOT DRIVE. Arrange towing and professional inspection.');
   critical.safetyWarning = warnings.join(' ');
