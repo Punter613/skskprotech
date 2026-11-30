@@ -11,6 +11,7 @@ function stubModule(modulePath, exports) {
 }
 
 let lastPrompt = '';
+let torqueAdvice = [];
 stubModule('../src/services/ai/aiClient', {
   aiChat: async payload => {
     lastPrompt = payload.messages.map(message => message.content).join('\n');
@@ -26,7 +27,7 @@ stubModule('../src/services/ai/aiClient', {
           component: 'alternator',
           modelConfidence: 99,
           evidenceRefs: [],
-          contradictions: [],
+          contradictions: torqueAdvice.slice(0, 1),
           confirmationTests: ['Replace alternator'],
           evidenceClass: 'MODEL_INFERENCE',
           factorySupported: false,
@@ -44,9 +45,9 @@ stubModule('../src/services/ai/aiClient', {
           repairAuthorized: true
         }],
         repairSteps: ['Remove alternator'],
-        proTips: [],
-        additionalChecks: [],
-        notes: 'Contradictory model output'
+        proTips: torqueAdvice.map(tip => ({ tip, evidenceRefs: [] })),
+        additionalChecks: torqueAdvice,
+        notes: torqueAdvice.join('; ') || 'Contradictory model output'
       }) } }]
     };
   }
@@ -54,7 +55,7 @@ stubModule('../src/services/ai/aiClient', {
 
 const estimateRouter = require('../src/routes/estimate');
 
-function makeVerifiedCase({ rustMultiplier } = {}) {
+function makeVerifiedCase({ rustMultiplier, torqueFacts = {}, customerTorque = [] } = {}) {
   const vehicleProfile = { vehicleId: 'KIA_SORENTO_TEST' };
   if (rustMultiplier !== undefined) vehicleProfile.rustMultiplier = rustMultiplier;
 
@@ -63,7 +64,7 @@ function makeVerifiedCase({ rustMultiplier } = {}) {
     stage: 'DIAGNOSE',
     vehicle: { vin: 'KNDTEST123', year: 2008, make: 'Kia', model: 'Sorento', mileage: 150000, drivetrain: '4WD' },
     observations: {
-      customer: ['clunk on deceleration'],
+      customer: ['clunk on deceleration', ...customerTorque],
       mechanic: ['CV axles replaced'],
       completedWork: ['cv axle']
     },
@@ -71,7 +72,7 @@ function makeVerifiedCase({ rustMultiplier } = {}) {
     measurements: { trust: 'TRUSTED_PRE_TAG_INPUT', values: {} },
     deterministic: { vehicleProfile },
     evidence: {
-      oem: [{ source: 'LEMON_MANUALS', title: 'Verified OEM page', url: 'https://verified.example/oem', excerpt: 'mount inspection' }],
+      oem: [{ source: 'LEMON_MANUALS', title: 'Verified OEM page', url: 'https://verified.example/oem', excerpt: 'mount inspection', extractedFacts: torqueFacts }],
       tsbs: [{ source: 'NHTSA_BULK', title: 'Verified TSB', url: 'https://verified.example/tsb', excerpt: 'mount concern' }],
       sources: ['LEMON_MANUALS', 'NHTSA_BULK'],
       available: true
@@ -221,4 +222,31 @@ test('Estimate rejects a mutated VERIFIED_CASE fingerprint without leaking inter
     assertSafeVerifiedCaseFailure(result);
     assert.doesNotMatch(JSON.stringify(result.body), /integrity check failed|steering rack/i);
   });
+});
+
+test('Estimate strips unsupported torque variants from technician advice', async () => {
+  torqueAdvice = ['44 ft-lbs', '89 in-lbs', '22 foot-pounds', '70 ft-lb', '12 lb-ft', '13 lb-in', '14 N·m', '15 newton-metres', '16–18 inch-pounds', '19.5 ft lbs'];
+  try {
+    await withServer(async base => {
+      const { status, body } = await post(base, { verifiedCase: makeVerifiedCase({ customerTorque: ['44 ft-lbs'] }) });
+      assert.equal(status, 200);
+      const estimate = body.estimate;
+      for (const value of torqueAdvice) assert.ok(!JSON.stringify(estimate).includes(value), value);
+      assert.equal(estimate.proTips.length, 6);
+      assert.ok(estimate.proTips.every(value => value === 'factory specification'));
+      assert.equal(estimate.evidence.unsupportedTorqueSpecsRemoved, 25);
+    });
+  } finally { torqueAdvice = []; }
+});
+
+test('Estimate preserves evidence-matched torque units without confusing inch and foot pounds', async () => {
+  torqueAdvice = ['44 ft-lbs', '44 in-lbs', '89 inch-pounds', '89 ft-lbs', '22 foot-pounds', '30–35 N·m', '30 N·m', 'Inspect 12 bolts and 5 mm clearance'];
+  try {
+    await withServer(async base => {
+      const { status, body } = await post(base, { verifiedCase: makeVerifiedCase({ torqueFacts: { specs: '44 lb-ft; 89 lb-in; 22 ft-lb; 30-35 Nm' } }) });
+      assert.equal(status, 200);
+      assert.deepEqual(body.estimate.additionalChecks, ['44 ft-lbs', 'factory specification', '89 inch-pounds', 'factory specification', '22 foot-pounds', '30–35 N·m', 'factory specification', 'Inspect 12 bolts and 5 mm clearance']);
+      assert.equal(body.estimate.evidence.unsupportedTorqueSpecsRemoved, 8);
+    });
+  } finally { torqueAdvice = []; }
 });
