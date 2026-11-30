@@ -124,6 +124,8 @@ class MechanicFeedbackLoop {
         source: metadata.source || source,
         processed: metadata.processed || false,
         usedInRetrain: metadata.usedInRetrain || false,
+        // Tenant scope (SEC-02): the owning shop, set server-side by the caller.
+        shopId: shopId || null,
         // Free-form, self-reported feedback is useful signal for UX/prompt
         // quality but must never silently promote itself into the trusted
         // training corpus - only recordConfirmedOutcome() (fed by a real
@@ -176,6 +178,7 @@ class MechanicFeedbackLoop {
         source: 'confirmed_repair_case',
         processed: false,
         usedInRetrain: false,
+        shopId: shopId || null,
         trustedForTraining: true
       }
     };
@@ -231,16 +234,20 @@ class MechanicFeedbackLoop {
     return valid.slice(0, limit);
   }
 
-  async getAIBlindspots() {
-    return this.adapter.getBlindspots();
+  // Aggregates are tenant-scoped: shopId is required and only that shop's
+  // examples are counted. No shopId -> nothing (fail closed).
+  async getAIBlindspots(shopId) {
+    if (!shopId) return [];
+    return this.adapter.getBlindspots(shopId);
   }
 
   async markRetrained(ids = []) {
     return this.adapter.markRetrained(ids);
   }
 
-  async getMechanicInsights(mechanicId) {
-    return this.adapter.getMechanicStats(mechanicId);
+  async getMechanicInsights(mechanicId, shopId) {
+    if (!shopId) throw new Error('getMechanicInsights requires a shopId');
+    return this.adapter.getMechanicStats(mechanicId, shopId);
   }
 }
 

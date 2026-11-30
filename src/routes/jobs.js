@@ -219,7 +219,8 @@ router.post('/:id/outcome', async (req, res) => {
           confirmedRepairCase,
           aiRecommendation: job.diagnosis?.result || null,
           vehicle: job.vehicle,
-          mechanicId: recordedBy || null
+          mechanicId: recordedBy || null,
+          shopId: req.shopId
         });
         learningIngested = true;
       }

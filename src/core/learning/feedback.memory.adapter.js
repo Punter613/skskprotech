@@ -41,10 +41,12 @@ class FeedbackMemoryAdapter {
       .slice(0, limit);
   }
 
-  async getMechanicStats(mechanicId) {
-    // Aggregate simple stats from stored examples and quick feedback
-    const byMechanic = this.examples.filter(e => e.mechanicId === mechanicId);
-    const quickByMechanic = this.quickFeedback.filter(q => q.metadata?.mechanicId === mechanicId);
+  async getMechanicStats(mechanicId, shopId) {
+    // Aggregate simple stats from stored examples and quick feedback,
+    // over the given shop only (rows without metadata.shopId never match).
+    const inShop = row => !!shopId && row.metadata?.shopId === shopId;
+    const byMechanic = this.examples.filter(e => inShop(e) && e.mechanicId === mechanicId);
+    const quickByMechanic = this.quickFeedback.filter(q => inShop(q) && q.metadata?.mechanicId === mechanicId);
 
     const totalExamples = byMechanic.length;
     const correct = byMechanic.filter(e => e.labels?.diagnosis === 'correct').length;
@@ -65,10 +67,12 @@ class FeedbackMemoryAdapter {
     };
   }
 
-  async getBlindspots() {
-    // Blindspots = aggregated features where examples flagged ai_missed or hallucinated
+  async getBlindspots(shopId) {
+    // Blindspots = aggregated features where examples flagged ai_missed or hallucinated,
+    // over the given shop only.
+    if (!shopId) return [];
     const blindspotMap = {};
-    for (const ex of this.examples) {
+    for (const ex of this.examples.filter(e => e.metadata?.shopId === shopId)) {
       const tags = ex.labels?.issues || [];
       for (const t of tags) {
         if (t === 'ai_missed' || t === 'ai_hallucinated') {
