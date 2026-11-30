@@ -24,6 +24,7 @@ jobs:
       ISOLATED_RUNTIME_247: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 247 && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'ci/required-gates-always-trigger' && github.event.pull_request.head.sha == vars.SKSK_ISOLATED_247_HEAD_SHA && vars.SKSK_ISOLATED_247_HEAD_SHA != '' && contains(github.event.pull_request.labels.*.name, 'isolated-runtime-test') }}
       ISOLATED_RUNTIME_228: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 228 && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'security/redact-client-error-message-20261117' && github.event.pull_request.head.sha == vars.SKSK_ISOLATED_228_HEAD_SHA && vars.SKSK_ISOLATED_228_HEAD_SHA != '' && contains(github.event.pull_request.labels.*.name, 'isolated-runtime-test') }}
       ISOLATED_RUNTIME_245: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 245 && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'ci/isolated-runtime-target-241-243' && github.event.pull_request.head.sha == vars.SKSK_ISOLATED_245_HEAD_SHA && vars.SKSK_ISOLATED_245_HEAD_SHA != '' }}
+      SKSK_PREVIEW_API_KEY: ${{ secrets.SKSK_PREVIEW_API_KEY }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       PREVIEW_URL: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 241 && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'fix/job-revision-guard' && github.event.pull_request.head.sha == vars.SKSK_ISOLATED_241_HEAD_SHA && vars.SKSK_ISOLATED_241_HEAD_SHA != '' && contains(github.event.pull_request.labels.*.name, 'isolated-runtime-test') && 'https://p613-isolated-pr-241.onrender.com' || github.event_name == 'pull_request' && github.event.pull_request.number == 243 && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'fix/job-shop-scope-empty' && github.event.pull_request.head.sha == vars.SKSK_ISOLATED_243_HEAD_SHA && vars.SKSK_ISOLATED_243_HEAD_SHA != '' && contains(github.event.pull_request.labels.*.name, 'isolated-runtime-test') && 'https://p613-isolated-pr-243.onrender.com' || github.event_name == 'pull_request' && github.event.pull_request.number == 246 && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'fix/retire-stripe-procurement' && github.event.pull_request.head.sha == vars.SKSK_ISOLATED_246_HEAD_SHA && vars.SKSK_ISOLATED_246_HEAD_SHA != '' && contains(github.event.pull_request.labels.*.name, 'isolated-runtime-test') && 'https://p613-isolated-pr-246.onrender.com' || github.event_name == 'pull_request' && github.event.pull_request.number == 233 && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'chore/remove-orphaned-ai-worker-bull' && github.event.pull_request.head.sha == vars.SKSK_ISOLATED_233_HEAD_SHA && vars.SKSK_ISOLATED_233_HEAD_SHA != '' && contains(github.event.pull_request.labels.*.name, 'isolated-runtime-test') && 'https://p613-isolated-pr-233.onrender.com' || github.event_name == 'pull_request' && github.event.pull_request.number == 247 && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'ci/required-gates-always-trigger' && github.event.pull_request.head.sha == vars.SKSK_ISOLATED_247_HEAD_SHA && vars.SKSK_ISOLATED_247_HEAD_SHA != '' && contains(github.event.pull_request.labels.*.name, 'isolated-runtime-test') && 'https://p613-isolated-pr-247.onrender.com' || github.event_name == 'pull_request' && github.event.pull_request.number == 228 && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'security/redact-client-error-message-20261117' && github.event.pull_request.head.sha == vars.SKSK_ISOLATED_228_HEAD_SHA && vars.SKSK_ISOLATED_228_HEAD_SHA != '' && contains(github.event.pull_request.labels.*.name, 'isolated-runtime-test') && 'https://p613-isolated-pr-228.onrender.com' || github.event_name == 'pull_request' && github.event.pull_request.number == 240 && github.event.pull_request.head.sha == '5a5cf160a3be1adbb236b5860228b58d77cceed7' && contains(github.event.pull_request.labels.*.name, 'isolated-runtime-test') && 'https://p613-isolated-pr-240.onrender.com' || format('https://p613-backend-pr-{0}.onrender.com', github.event.pull_request.number) }}
     steps:
@@ -267,13 +268,20 @@ jobs:
         if: env.NO_PREVIEW_WAIVER != 'true' && env.NO_PREVIEW_WAIVER_237 != 'true'
         shell: bash
         run: |
+          : "${SKSK_PREVIEW_API_KEY:?Preview API key required}"
+          for route in catalog 'coverage?make=Kia&model=Sorento&limit=5'; do
+            code="$(curl --connect-timeout 5 --max-time 30 -sS -o /dev/null -w '%{http_code}' "$PREVIEW_URL/api/knowledge-builder/$route")"
+            case "$code" in 401|403) ;; *) echo "Anonymous knowledge builder access returned HTTP $code"; exit 1;; esac
+          done
           fetch_preview() {
             local url="$1"
             local outfile="$2"
             local timeout="$3"
             local code=000
+            local -a auth=()
+            case "$url" in */api/knowledge-builder/*) auth=(-H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY");; esac
             for attempt in $(seq 1 10); do
-              code="$(curl --connect-timeout 5 --max-time "$timeout" -sS -o "$outfile" -w '%{http_code}' "$url" || true)"
+              code="$(curl "${auth[@]}" --connect-timeout 5 --max-time "$timeout" -sS -o "$outfile" -w '%{http_code}' "$url" || true)"
               if [ "$code" = "200" ]; then
                 echo 200
                 return 0

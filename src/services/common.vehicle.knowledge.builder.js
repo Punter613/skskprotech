@@ -217,8 +217,14 @@ function buildCoverageSnapshot({ tsbRows = [], repairRows = [], catalog = COMMON
   };
 }
 
+// Client-safe scan error categories. Never put database error text in these.
+const SCAN_ERRORS = Object.freeze({
+  DB_NOT_CONFIGURED: Object.freeze({ code: 'DB_NOT_CONFIGURED', message: 'Corpus database is not configured' }),
+  SCAN_FAILED: Object.freeze({ code: 'SCAN_FAILED', message: 'Corpus scan failed' })
+});
+
 async function scanTable(client, table, select, maxScan) {
-  if (!client) return { rows: [], scanned: 0, scanLimitReached: false, error: 'database not configured' };
+  if (!client) return { rows: [], scanned: 0, scanLimitReached: false, error: SCAN_ERRORS.DB_NOT_CONFIGURED };
   const rows = [];
   let exhausted = false;
   try {
@@ -237,7 +243,10 @@ async function scanTable(client, table, select, maxScan) {
     }
     return { rows, scanned: rows.length, scanLimitReached: !exhausted && rows.length >= maxScan, error: null };
   } catch (error) {
-    return { rows, scanned: rows.length, scanLimitReached: false, error: error.message || String(error) };
+    // SEC-05: raw database error text stays in server logs; callers only see a
+    // generic category in scanTelemetry.
+    console.error('[Knowledge Builder] scan failed:', table, error?.code || 'NO_CODE', error?.message || String(error));
+    return { rows, scanned: rows.length, scanLimitReached: false, error: SCAN_ERRORS.SCAN_FAILED };
   }
 }
 
@@ -251,8 +260,8 @@ async function buildCommonVehicleCoverage(options = {}) {
     tsbRows: tsbResult.rows,
     repairRows: repairResult.rows,
     scanTelemetry: {
-      vehicleTsbCorpus: { rowsScanned: tsbResult.scanned, maxScan: MAX_TSB_SCAN, scanLimitReached: tsbResult.scanLimitReached, error: tsbResult.error || undefined },
-      verifiedRepairCorpus: { rowsScanned: repairResult.scanned, maxScan: MAX_REPAIR_SCAN, scanLimitReached: repairResult.scanLimitReached, error: repairResult.error || undefined }
+      vehicleTsbCorpus: { rowsScanned: tsbResult.scanned, maxScan: MAX_TSB_SCAN, scanLimitReached: tsbResult.scanLimitReached, error: tsbResult.error?.message, errorCode: tsbResult.error?.code },
+      verifiedRepairCorpus: { rowsScanned: repairResult.scanned, maxScan: MAX_REPAIR_SCAN, scanLimitReached: repairResult.scanLimitReached, error: repairResult.error?.message, errorCode: repairResult.error?.code }
     }
   });
   return snapshot;
@@ -287,5 +296,6 @@ module.exports = {
   recommendedActions,
   buildCoverageSnapshot,
   buildCommonVehicleCoverage,
-  filterCoverage
+  filterCoverage,
+  SCAN_ERRORS
 };
