@@ -297,3 +297,46 @@ test('canonical lifecycle owns the installable PWA surface', () => {
   assert.match(html, /navigator\.serviceWorker\.register\('\/sw\.js', \{ scope: '\/' \}\)/);
   assert.match(html, /beforeinstallprompt/);
 });
+
+test('lifecycle safety triage shows a persistent DO NOT DRIVE lock and still runs the diagnosis', () => {
+  // The old flow returned early on triage.triggered, so the safety-first diagnosis never showed.
+  assert.doesNotMatch(html, /if\(triage\.triggered\)\{[^}]*return\}/);
+  assert.match(html, /if\(triage\.triggered\)\{[^}]*locked=true;showSafetyLock\(/);
+  assert.ok(html.indexOf('showSafetyLock(triage.result?.safetyWarning') < html.indexOf('d=await runDiagnoseRequest(p)'));
+  // Banner lives outside the workspace cards and has no dismiss control.
+  const lock = html.match(/<section class="card" id="safetyLock" role="alert" hidden>[\s\S]*?<\/section>/);
+  assert.ok(lock, 'safety lock section present');
+  assert.doesNotMatch(lock[0], /<button|Dismiss|✕/);
+  assert.ok(html.indexOf('id="safetyLock"') < html.indexOf('class="flowbar"'));
+  // Safety lock text is set with textContent only.
+  const fn = html.match(/function showSafetyLock\([^)]*\)\{[^\n]+/)[0];
+  assert.doesNotMatch(fn, /innerHTML/);
+  // Provider failure or diagnosisGenerated:false keeps the banner and says so; no job state remains.
+  assert.match(html, /Diagnosis unavailable right now; safety guidance above stands\./);
+  assert.match(html, /if\(locked&&rawResult\.diagnosisGenerated===false\)\{safetyOnlyState\(\);showSafetyLock\(null,SAFETY_UNAVAILABLE\)/);
+  assert.match(html, /catch\(e\)\{if\(!locked\)throw e;/);
+  // Drive-required steps are filtered client-side under the lock.
+  assert.match(html, /lastDiagnosis=locked\?\{\.\.\.rawResult,recommendedTests:noDriveItems\(/);
+});
+
+test('shop diagnose script (diag-estimate-lifecycle.js) no longer stops at safety triage', () => {
+  const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'diag-estimate-lifecycle.js'), 'utf8');
+  const triageBlock = js.match(/if \(triage\.triggered\) \{[\s\S]*?\n        \}/)[0];
+  assert.doesNotMatch(triageBlock, /return;/);
+  assert.match(triageBlock, /locked = true;/);
+  assert.match(js, /if \(locked && raw\.diagnosisGenerated === false\) \{\s*showSafetyOnly\(card\);/);
+  assert.match(js, /Diagnosis unavailable right now; safety guidance above stands\./);
+  const lockFn = js.match(/function showSafetyLock[\s\S]*?\n  \}\n/)[0];
+  assert.doesNotMatch(lockFn, /innerHTML/);
+  const onlyFn = js.match(/function showSafetyOnly[\s\S]*?\n  \}\n/)[0];
+  assert.doesNotMatch(onlyFn, /innerHTML/);
+
+  // Run the drive filter against representative steps.
+  const filterSrc = js.match(/const DRIVE_REQUIRED = [^\n]+\n[\s\S]*?function withoutDriveSteps[\s\S]*?\n  \}\n/)[0];
+  const vm = require('node:vm');
+  const ctx = {};
+  vm.runInNewContext(filterSrc.replace(/^  const DRIVE_REQUIRED/m, 'var DRIVE_REQUIRED') + ';globalThis.f=withoutDriveSteps;', ctx);
+  const out = ctx.f({ recommendedTests: ['Road test at 45 mph', 'Inspect brake fluid level with engine off'], probability: [{ cause: 'Drive it home and recheck', likelihood: 10 }] });
+  assert.deepEqual([...out.recommendedTests], ['Inspect brake fluid level with engine off']);
+  assert.equal(out.probability.length, 0);
+});
