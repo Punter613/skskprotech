@@ -11,6 +11,10 @@ let guardUnavailable = false;
 let failWrites = false;
 let failAtWrite = null;
 let writes = 0;
+const durableRows = new Map();
+let beforeUpdate = null;
+let durableReads = 0;
+const copy = value => JSON.parse(JSON.stringify(value));
 const fakeSupabase = {
   from(table) {
     assert.equal(table, 'service_jobs');
@@ -20,16 +24,42 @@ const fakeSupabase = {
       return (failWrites || writes === failAtWrite) ? new Error('simulated database outage') : null;
     };
     return {
-      async insert() {
-        return { error: attempt() };
+      async insert(row) {
+        const error = attempt();
+        if (!error) durableRows.set(row.job_id, copy(row));
+        return { error };
+      },
+      select() {
+        let id;
+        const chain = {
+          eq(column, value) { assert.equal(column, 'job_id'); id = value; return chain; },
+          async maybeSingle() {
+            durableReads++;
+            const row = durableRows.get(id);
+            return { data: row ? { payload: copy(row.payload) } : null, error: null };
+          }
+        };
+        return chain;
       },
       update(row) {
+        const filters = [];
         const chain = {
-          eq() { return chain; },
-          is() { return chain; },
+          eq(column, value) { filters.push([column, value]); return chain; },
+          is(column, value) { filters.push([column, value]); return chain; },
           async select() {
             const error = attempt();
-            return error ? { data: null, error } : { data: [{ job_id: row.job_id }], error: null };
+            if (error) return { data: null, error };
+            if (beforeUpdate) { const hook = beforeUpdate; beforeUpdate = null; hook(row); }
+            const stored = durableRows.get(row.job_id);
+            const matched = stored && filters.every(([column, value]) => {
+              if (column === 'job_id') return stored.job_id === value;
+              if (column === 'payload->>revision') return String(stored.payload.revision) === value;
+              if (column === 'payload->revision') return value === null && stored.payload.revision == null;
+              throw new Error(`Unexpected filter ${column}`);
+            });
+            if (!matched) return { data: [], error: null };
+            durableRows.set(row.job_id, copy(row));
+            return { data: [{ job_id: row.job_id }], error: null };
           }
         };
         return chain;
@@ -94,6 +124,9 @@ test.beforeEach(() => {
   failWrites = false;
   failAtWrite = null;
   writes = 0;
+  durableRows.clear();
+  beforeUpdate = null;
+  durableReads = 0;
 });
 
 test('F-013 Diagnose: service database write error returns 503, never AI success', async () => {
@@ -262,6 +295,37 @@ test('F-013 Estimate: coded service 409 survives the HTTP response bridge', asyn
   assert.equal(response.body.code, 'ESTIMATE_EVIDENCE_MISSING');
   assert.equal(response.body.estimate, undefined);
   assert.equal((await lifecycle.getJob(job.jobId)).status, 'VERIFIED');
+});
+
+test('F-013 Estimate: real persistence revision conflict survives HTTP and preserves winning row', async () => {
+  const job = await verifiedJob();
+  const estimate = estimateFor(job);
+  let winner;
+  const writesBefore = writes;
+  beforeUpdate = attempted => {
+    assert.equal(attempted.job_id, job.jobId);
+    assert.equal(attempted.payload.status, 'ESTIMATED');
+    assert.equal(attempted.payload.revision, job.revision + 1);
+    winner = copy(durableRows.get(job.jobId));
+    winner.payload.revision++;
+    winner.payload.customer.name = 'Concurrent writer';
+    winner.customer_name = 'Concurrent writer';
+    durableRows.set(job.jobId, winner);
+  };
+  const response = await requestEstimate(job.jobId, estimate);
+  assert.equal(writes, writesBefore + 1);
+  assert.ok(winner, 'concurrent write must occur at the guarded update');
+  assert.equal(response.status, 409);
+  assert.equal(response.body.success, false);
+  assert.equal(response.body.code, 'JOB_REVISION_CONFLICT');
+  assert.equal(response.body.estimate, undefined);
+  assert.deepEqual(durableRows.get(job.jobId), winner);
+  const readsBefore = durableReads;
+  const fresh = await lifecycle.getJob(job.jobId);
+  assert.equal(durableReads, readsBefore + 1, 'conflict must evict stale cache');
+  assert.deepEqual(fresh, winner.payload);
+  assert.equal(fresh.status, 'VERIFIED');
+  assert.equal(fresh.revision, job.revision + 1);
 });
 
 async function requestEstimate(jobId, estimate, lifecycleMiddleware = estimateLifecycle) {
