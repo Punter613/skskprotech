@@ -1,6 +1,6 @@
 # SKSK 50-run benchmark (Termux, Node 18+)
 
-`stress-sksk-50.js` is a standalone script. It uses built-in `fetch` and does **not** need `npm install`, external API keys, or changes to the server. Copy the script into `scripts/` of either checkout, or run it from any directory with Node.
+`stress-sksk-50.js` is a standalone script. It uses built-in `fetch` and does **not** need `npm install`, provider API keys, or changes to the server. Copy the script into `scripts/` of either checkout, or run it from any directory with Node.
 
 Start the version of SKSK you want to measure in a **separate Termux session**, bound to `127.0.0.1:3000`. Do not run this against the production server. The harness refuses non-loopback target URLs.
 
@@ -17,7 +17,7 @@ node scripts/stress-sksk-50.js --engine legacy --mode random --runs 50
 node scripts/stress-sksk-50.js --engine legacy --mode concurrent --runs 50 --concurrency 5
 ```
 
-For current SKSK:
+For current SKSK, set SKSK_BENCHMARK_API_KEY in the environment to the disposable shop key. Never use a production key. The client does not include the key in reports. Localhost restricts client traffic, not upstream server calls; use a disposable server with no real customer database or production provider credentials.
 
 ```sh
 # 50 diagnosis requests; no fabricated test evidence is inserted
@@ -35,7 +35,7 @@ node scripts/stress-sksk-50.js --engine current --mode fixed --runs 50 \
   --lifecycle --confirm-isolated-test-server
 ```
 
-Synthetic confirmation entries are labeled as such, and must never be used as genuine repair evidence. Shut down and discard the disposable test data when finished.
+The lifecycle preflight requires /health to report an unconfigured database; this is a necessary check, not independent proof of isolation. Diagnose-only may also create jobs. Synthetic confirmation entries are labeled as such, and must never be used as genuine repair evidence. Shut down and discard the disposable test data when finished.
 
 Every run prints its outcome and wall time. The JSON output is saved to an auto-named `sksk-stress-*.json` file in your current directory, with mode, failure types, min/mean/p50/p95/p99/max, throughput, and per-run details. Use `--output filename.json` to choose the name. A nonzero exit code means at least one request failed. The script distinguishes legacy's reported `ai_used` flag from an obviously simulated fallback; the flag alone does **not** prove a provider answered.
 

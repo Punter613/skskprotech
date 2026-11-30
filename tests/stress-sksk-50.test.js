@@ -9,7 +9,7 @@ async function withServer(handler, run) {
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
-    const result = await handler(req, JSON.parse(body));
+    const result = await handler(req, body ? JSON.parse(body) : null);
     res.writeHead(result.status || 200, { 'Content-Type': 'application/json', ...result.headers });
     res.end(result.raw ?? JSON.stringify(result.data));
   });
@@ -116,6 +116,7 @@ test('current isolated lifecycle measures each stage and uses the returned test 
   const paths = [];
   await withServer(async (req, body) => {
     paths.push(req.url);
+    if (req.url === '/health') return { data: { db: 'not configured', database: { configured: false } } };
     if (req.url === '/api/diagnose') return { data: { success: true, jobId: 'job123', result: { primaryCause: 'Ignition coil circuit' } } };
     if (req.url === '/api/jobs/job123/tests') {
       assert.equal(body.evidenceRole, 'CONFIRMS');
@@ -141,7 +142,7 @@ test('current isolated lifecycle measures each stage and uses the returned test 
     assert.equal(result.rows[0].serverEstimateMs, 22);
     assert.ok(Object.values(result.rows[0].steps).every(Number.isFinite));
   });
-  assert.deepEqual(paths, ['/api/diagnose', '/api/jobs/job123/tests', '/api/jobs/job123/verify', '/api/estimateHeuristic']);
+  assert.deepEqual(paths, ['/health', '/api/diagnose', '/api/jobs/job123/tests', '/api/jobs/job123/verify', '/api/estimateHeuristic']);
 });
 
 test('redirects are rejected without following the target', async () => {
@@ -166,4 +167,33 @@ test('malformed JSON and missing explicit success are rejected', async () => {
     assert.equal(result.summary.failed, 2);
     assert.deepEqual(result.summary.failureKinds, { schema: 2 });
   });
+});
+
+test('synthetic lifecycle refuses configured database before any POST', async () => {
+  const methods = [];
+  await withServer(async req => {
+    methods.push(req.method);
+    return { data: { db: 'connected', database: { configured: true } } };
+  }, async url => {
+    await assert.rejects(runBenchmark(config(url, ['--engine', 'current', '--runs', '1', '--lifecycle', '--confirm-isolated-test-server'])), /no configured database/);
+  });
+  assert.deepEqual(methods, ['GET']);
+});
+
+test('benchmark credential is sent in header but omitted from report', async () => {
+  const previous = process.env.SKSK_BENCHMARK_API_KEY;
+  process.env.SKSK_BENCHMARK_API_KEY = 'synthetic-benchmark-secret';
+  try {
+    await withServer(async req => {
+      assert.equal(req.headers['x-sksk-api-key'], 'synthetic-benchmark-secret');
+      return { status: 401, data: { error: 'synthetic-benchmark-secret' } };
+    }, async url => {
+      const result = await runBenchmark(config(url, ['--runs', '1']));
+      assert.equal(result.summary.failed, 1);
+      assert.ok(!JSON.stringify(result).includes('synthetic-benchmark-secret'));
+    });
+  } finally {
+    if (previous === undefined) delete process.env.SKSK_BENCHMARK_API_KEY;
+    else process.env.SKSK_BENCHMARK_API_KEY = previous;
+  }
 });
