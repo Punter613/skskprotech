@@ -1,0 +1,26 @@
+name: Cloudflare CI qualification
+on:
+  pull_request:
+    paths:
+      - scripts/qualify-cloudflare.cjs
+      - .github/workflows/cloudflare-qualification.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: node scripts/qualify-cloudflare.cjs
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.SKSK_CI_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.SKSK_CI_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_MODEL: '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
