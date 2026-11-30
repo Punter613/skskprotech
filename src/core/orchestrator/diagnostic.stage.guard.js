@@ -11,8 +11,11 @@ const SAFE_ACTION_RE = /\b(?:inspect|inspection|check|test|verify|verification|m
 
 function textOf(item) {
   if (typeof item === 'string') return item;
-  if (!item || typeof item !== 'object') return String(item || '');
-  return item.description || item.name || item.test || item.step || item.action || JSON.stringify(item);
+  if (!item || typeof item !== 'object') return String(item ?? '');
+  // Providers sometimes emit {step: 1, action: '...'}; never hand a number to .trim().
+  const field = ['description', 'name', 'test', 'step', 'action']
+    .map(key => item[key]).find(value => typeof value === 'string' && value.trim());
+  return field || JSON.stringify(item);
 }
 
 function isForbiddenDiagnosticAction(item) {

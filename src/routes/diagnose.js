@@ -76,6 +76,14 @@ function safeResult(overrides = {}) {
   };
 }
 
+// Fixed, provider-independent wording for known fail-closed outcomes. Never echo err.message.
+const FAIL_CLOSED_DETAILS = Object.freeze({
+  DIAG_NO_VALID_CANDIDATE: 'AI response did not contain a valid diagnostic candidate. No diagnosis has been generated.',
+  DIAG_GENERATION_PARSE_FAILED: 'AI returned an unparseable diagnostic response. No diagnosis has been generated.',
+  DIAG_GENERATION_EMPTY: 'AI provider returned an empty response. No diagnosis has been generated.',
+  json_validate_failed: 'AI returned an unparseable diagnostic response (provider JSON validation failed). No diagnosis has been generated.'
+});
+
 function withDynamicRisk(profile, dynamicRisk) {
   if (!profile) return null;
   if (dynamicRisk === undefined || dynamicRisk === null) return { ...profile };
@@ -233,7 +241,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
       reasoning_effort: 'low',
       response_format: { type: 'json_object' }
     });
-    const aiText = typeof aiRes === 'string' ? aiRes : (aiRes?.choices?.[0]?.message?.content || ''); if (!aiText) throw new Error('AI provider returned empty response');
+    const aiText = typeof aiRes === 'string' ? aiRes : (aiRes?.choices?.[0]?.message?.content || ''); if (!aiText) throw Object.assign(new Error('AI provider returned empty response'), { code: 'DIAG_GENERATION_EMPTY' });
     let parsed = extractJSON(aiText);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       console.warn('[Diagnose] JSON parse failed. Raw snippet:', aiText.substring(0, 300));
@@ -241,7 +249,8 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
       parseError.code = 'DIAG_GENERATION_PARSE_FAILED';
       throw parseError;
     }
-    assertValidDiagnosticResult(parsed, 'AI response did not contain a valid diagnostic candidate');
+    try { assertValidDiagnosticResult(parsed, 'AI response did not contain a valid diagnostic candidate'); }
+    catch (candidateErr) { candidateErr.code = 'DIAG_NO_VALID_CANDIDATE'; throw candidateErr; }
 
     const stageGuard = applyDiagnosticStageGuard(parsed);
     if (stageGuard.changed) {
@@ -275,7 +284,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
       sourceHealth: publicSourceHealth(vehicleEvidence.sourceHealth || {}),
       sourceStatusMessage: vehicleEvidence.sourceStatusMessage || ''
     };
-    finalResult.probability = calibrateProbabilityArray(finalResult.probability || [], confidence);
+    finalResult.probability = calibrateProbabilityArray(Array.isArray(finalResult.probability) ? finalResult.probability : [], confidence);
     finalResult.diagnosticConfidence = confidence || { percentage: 30, rating: 'LOW' };
     finalResult.localVehicleTelemetry = withDynamicRisk(localProfile, dynamicRisk);
     finalResult.vinManufacturingTelemetry = vinBuildProfile || null;
@@ -302,9 +311,11 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     return res.json({ success: true, result: applyReportedSafety(applyTagOverlay(guarded, tagResult), flashingMil), traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
   } catch (err) {
     const quota = Number(err?.status || err?.statusCode) === 429 || ['rate_limit_exceeded', 'RESOURCE_EXHAUSTED'].includes(err?.code);
-    console.error('[Diagnose] Error:', { category: quota ? 'PROVIDER_CAPACITY' : 'DIAGNOSIS_FAILED' });
+    console.error('[Diagnose] Error:', { category: quota ? 'PROVIDER_CAPACITY' : 'DIAGNOSIS_FAILED', code: typeof err?.code === 'string' ? err.code.slice(0, 64) : null });
     executionTrace.log('FATAL', quota ? 'AI provider capacity unavailable' : 'Diagnosis could not be completed');
     if (flashingMil) return res.status(503).json({success:false,error:'Diagnosis unavailable',details:warning,trace:executionTrace.traceId});
+    const failClosed = typeof err?.code === 'string' && Object.hasOwn(FAIL_CLOSED_DETAILS, err.code) ? FAIL_CLOSED_DETAILS[err.code] : null;
+    if (!quota && failClosed) return res.status(500).json({ success: false, code: err.code, error: 'Diagnosis failed', details: failClosed, trace: executionTrace.traceId });
     if (quota) return res.status(503).json({ success: false, code: 'PROVIDER_CAPACITY', error: 'Diagnosis temporarily unavailable', details: 'AI diagnostic capacity is temporarily exhausted. Try again later or arrange professional inspection. No diagnosis has been generated.', trace: executionTrace.traceId });
     return res.status(500).json({ success: false, error: 'Diagnosis failed', details: 'Diagnosis could not be completed. No diagnosis has been generated.', trace: executionTrace.traceId });
   }
