@@ -3,6 +3,7 @@ const { buildCanonicalSearchTerms } = require('../core/automotive.normalization'
 const { runTargetedEvidenceWorker } = require('./lemon.worker');
 const { rerankStoredManualEvidence, buildCurrentSearchContext } = require('./manual.evidence.reuse');
 const { buildStoredNavigationSeeds } = require('./manual.navigation.seeds');
+const { isLemonSourceEnabled, LEMON_SOURCE_DISABLED_REASON } = require('../core/evidence/lemon.source.flag');
 const {
   scorePage: scoreTargetedPage
 } = require('../../scripts/scrape-lemon-targeted-evidence');
@@ -357,7 +358,24 @@ async function runMultiDtcNavigationProbe({
   };
 }
 
+function disabledManualResult() {
+  return {
+    items: [],
+    corpusItems: [],
+    navigationLinks: [],
+    source: null,
+    fromCache: false,
+    scraped: false,
+    skipped: true,
+    disabled: true,
+    reason: LEMON_SOURCE_DISABLED_REASON
+  };
+}
+
 async function scrapeLEMONManuals(vehicle, context = {}, options = {}) {
+  // Licensing gate: with SKSK_LEMON_SOURCE_ENABLED unset/false, neither the live
+  // mirror nor stored LEMON evidence is used. Return empty evidence, never throw.
+  if (!isLemonSourceEnabled()) return disabledManualResult();
   if (!vehicle || !vehicle.make || !vehicle.year || !vehicle.model) {
     return { items: [], error: 'Insufficient vehicle data for scraping' };
   }
@@ -639,6 +657,7 @@ function extractFacts(page = {}) {
 
 module.exports = {
   scrapeLEMONManuals,
+  disabledManualResult,
   buildSearchTerms,
   scorePage,
   extractFacts,

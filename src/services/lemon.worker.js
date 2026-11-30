@@ -1,5 +1,6 @@
 const path = require('path');
 const { Worker } = require('worker_threads');
+const { isLemonSourceEnabled, LemonSourceDisabledError } = require('../core/evidence/lemon.source.flag');
 
 function positiveNumber(value, fallback) {
   const parsed = Number(value);
@@ -52,6 +53,9 @@ function resolveHardTimeoutMs(options = {}) {
 }
 
 function runTargetedEvidenceWorker(vehicle, context, scope, options = {}) {
+  if (!isLemonSourceEnabled()) {
+    return Promise.reject(new LemonSourceDisabledError());
+  }
   const hardTimeoutMs = resolveHardTimeoutMs(options);
   const workerPath = path.join(__dirname, '../workers/lemonTargetedWorker.js');
 

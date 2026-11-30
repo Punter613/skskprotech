@@ -1,5 +1,8 @@
 const express = require('express');
 const router = express.Router();
+const { citationSanitizerMiddleware } = require('../core/evidence/citation.sanitizer');
+// Never surface unlicensed manual-mirror URLs or branding to API clients.
+router.use(citationSanitizerMiddleware);
 const { BoundedQuickAskRetriever } = require('../core/knowledge/quick.ask.bounded');
 const {
   buildDtcRetrievalIntent,

@@ -1,3 +1,7 @@
+// The LEMON manual source is default-OFF (SKSK_LEMON_SOURCE_ENABLED). These tests cover
+// its opt-in behaviour, so they enable it explicitly for this test process.
+process.env.SKSK_LEMON_SOURCE_ENABLED = 'true';
+
 const test = require('node:test');
 const assert = require('node:assert/strict');
 

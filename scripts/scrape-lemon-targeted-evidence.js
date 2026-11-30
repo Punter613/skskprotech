@@ -15,6 +15,7 @@ const {
   buildCanonicalSearchTerms
 } = require('../src/core/automotive.normalization');
 const { buildDtcRetrievalIntent, matchDtcAnchors } = require('../src/core/knowledge/dtc.retrieval.intent');
+const { assertLemonSourceEnabled } = require('../src/core/evidence/lemon.source.flag');
 
 const MANUAL_HOSTS = new Set(['lemon-manuals.la', 'lemon-manuals.org.ua', 'lemon-manuals.gy', 'charm.li']);
 const DEFAULT_MAX_PAGES = Number(process.env.LEMON_MAX_PAGES || 160);
@@ -480,6 +481,7 @@ function extractPage(html, url) {
 }
 
 async function fetchHtml(url, timeoutMs = 12000) {
+  assertLemonSourceEnabled(`targeted evidence fetch ${url}`);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
   try {
@@ -498,6 +500,7 @@ async function fetchHtml(url, timeoutMs = 12000) {
 }
 
 async function scrapeTargetedEvidence(vehicle, context = {}, scope = 'diagnosis', options = {}) {
+  assertLemonSourceEnabled('targeted manual retrieval');
   if (!vehicle?.year || !vehicle?.make || !vehicle?.model) {
     throw new Error('Vehicle year, make, and model are required for targeted manual retrieval');
   }
