@@ -1,0 +1,2 @@
+# Offline limited assistance
+Server-side, not on-device. Authenticated shop and guest endpoints are independent of AI quota and persistence. Automatic UI fallback is restricted to explicit 503 PROVIDER_CAPACITY. Other errors remain errors. No diagnosis, fitment claim, repair authorization or lifecycle transition. Guest DTCs remain manual. Critical reported symptoms override all tests. Configuration-specific hypotheses are withheld.

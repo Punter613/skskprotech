@@ -37,7 +37,9 @@ test('vehicle identity changes revoke diagnostic evidence without clearing intak
 });
 test('in-flight diagnosis and Ask Brain responses are rejected after identity changes',()=>{
   assert.match(html,/requestEpoch!==vehicleEpoch\|\|requestVehicleKey!==vehicleIdentityKey\(\)\)return;const rawResult=d\.result\|\|\{\};/);
-  assert.match(html,/if\(!locked\)throw e;if\(requestEpoch!==vehicleEpoch\|\|requestVehicleKey!==vehicleIdentityKey\(\)\)return;safetyOnlyState\(\)/);
+  assert.match(html,/catch\(e\)\{if\(requestEpoch!==vehicleEpoch\|\|requestVehicleKey!==vehicleIdentityKey\(\)\)return;if\(!locked\)/);
+  assert.match(html,/if\(!offline\|\|offlineEpoch!==vehicleEpoch\|\|requestVehicleKey!==vehicleIdentityKey\(\)\)return;/);
+  assert.match(html,/return\}safetyOnlyState\(\);showSafetyLock\(null,SAFETY_UNAVAILABLE\)/);
   assert.match(html,/requestEpoch!==vehicleEpoch\|\|requestVehicleKey!==vehicleIdentityKey\(\)\)return;const findings=/);
   assert.match(html,/function reset\(\)\{vehicleEpoch\+\+;diagnosisVehicleKey=null;/);
 });

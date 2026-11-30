@@ -1,0 +1,17 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const express = require('express');
+test('offline assistance is bounded and independent', async () => {
+ const app=express();app.use(express.json());app.use(require('../src/routes/offline.assistance'));
+ const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
+ const post=async body=>{const r=await fetch('http://127.0.0.1:'+server.address().port,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return [r.status,await r.json()];};
+ try {
+  for(const symptoms of [['Brake pedal sinks to floor'],['Flashing CEL'],['Flashing CEL','Brake pedal sinking']]){
+   const [status,d]=await post({symptoms});assert.equal(status,200);assert.equal(d.driveDisposition,'DO_NOT_DRIVE');assert.equal(d.diagnosisGenerated,false);assert.equal(d.repairAuthorized,false);assert.equal(d.persisted,false);assert.deepEqual(d.recommendedTests,[]);assert.equal(d.safety.diagnosticConfidence,undefined);
+  }
+  const [,normal]=await post({symptoms:['Steady CEL, not flashing'],codes:['P0300']});assert.equal(normal.driveDisposition,'NOT_ASSESSED');assert.equal(normal.dtcProvenance.verifiedCount,0);assert.equal(normal.jobId,undefined);
+  const [,verified]=await post({dtcEvidence:[{code:'P0300',source:'SCAN_TOOL',verified:true}]});assert.equal(verified.dtcProvenance.verifiedCount,1);
+  for(const body of [{codes:[{}]},{dtcEvidence:[{code:{},source:'SCAN_TOOL',verified:true}]},{jobId:'fake'}])assert.equal((await post(body))[0],400);
+ } finally {await new Promise(resolve=>server.close(resolve));}
+});
