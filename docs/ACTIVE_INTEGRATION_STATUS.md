@@ -1,3 +1,5 @@
+> Current status and verified limitations: [SKSK project state](CURRENT_PROJECT_STATE.md) (2026-11-30). This index supersedes older status claims; historical content below is preserved.
+
 # SKSK Active Integration Status
 
 ## Completed / merged foundation
