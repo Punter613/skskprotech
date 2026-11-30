@@ -72,7 +72,9 @@ class FeedbackSupabaseAdapter {
       mechanic_id: null,
       weight: 0,
       labels: { guestFeedback: row.feedback, confirmedRepairCase: null },
-      metadata: { source: 'guest_mechanic_feedback', status: 'pending_review', trusted: false, trustedForTraining: false },
+      // traceId (optional, client-supplied, format-checked) links the rating to the
+      // diagnosis it grades; kept in the existing jsonb metadata, no schema change.
+      metadata: { source: 'guest_mechanic_feedback', status: 'pending_review', trusted: false, trustedForTraining: false, ...(row.traceId ? { traceId: row.traceId } : {}) },
       signals: [],
       stored_at: new Date().toISOString()
     });

@@ -98,8 +98,11 @@
     const rows = Array.isArray(values) && values.length ? values : ['None supplied'];
     for (const value of rows) { const li = document.createElement('li'); li.textContent = String(value); el.append(li); }
   };
+  // Trace id of the diagnosis currently displayed; sent with feedback so each rating links to it.
+  let displayedTraceId = '';
   $('testerForm').addEventListener('submit', async event => {
     event.preventDefault();
+    displayedTraceId = '';
     const key = $('key').value.trim();
     const vehicle = {};
     if ($('year').value) vehicle.year = Number($('year').value);
@@ -135,6 +138,7 @@
         body: JSON.stringify(payload), signal: AbortSignal.timeout(90_000)
       });
       const data = await response.json();
+      displayedTraceId = String(data.traceLog?.traceId || data.trace || '');
       if (!response.ok || !data.success) throw new Error(data.details || data.error || `HTTP ${response.status}`);
       const result = data.result || {};
       const mismatches = Array.isArray(result.vehicleIdentity?.mismatches) ? result.vehicleIdentity.mismatches : [];
@@ -172,6 +176,7 @@
     event.preventDefault();
     const payload = {vehicle:{year:Number($('fbYear').value),make:$('fbMake').value.trim(),model:$('fbModel').value.trim()},complaint:$('fbComplaint').value.trim(),excessiveCertainty:$('excessiveCertainty').checked};
     if ($('fbEngine').value.trim()) payload.vehicle.engine = $('fbEngine').value.trim();
+    if (/^TR-[0-9A-F]{8,16}$/.test(displayedTraceId)) payload.traceId = displayedTraceId;
     for (const field of ['suggestedTest','usefulTest','wrongTest','confirmedRepair']) {
       if ($(field).value.trim()) payload[field] = $(field).value.trim();
     }
