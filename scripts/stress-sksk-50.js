@@ -118,7 +118,7 @@ async function requestJson(config, path, body) {
   let response;
   try {
     response = await fetch(config.baseUrl + path, {
-      method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/json', 'X-SKSK-Benchmark': 'synthetic-local-only' },
+      method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/json', 'X-SKSK-Benchmark': 'synthetic-local-only', ...(process.env.SKSK_BENCHMARK_API_KEY ? { 'x-sksk-api-key': process.env.SKSK_BENCHMARK_API_KEY } : {}) },
       body: JSON.stringify(body), signal: AbortSignal.timeout(config.timeoutMs)
     });
   } catch (err) {
@@ -139,7 +139,7 @@ async function requestJson(config, path, body) {
   }
   data = data || {};
   if (!response.ok || data.success === false) {
-    const error = new Error(shortText(data.error || data.message || `HTTP ${response.status}`));
+    const error = new Error(response.ok ? 'Application rejected request' : `HTTP ${response.status}`);
     error.kind = response.ok ? 'application' : `http_${response.status}`;
     error.status = response.status;
     error.elapsedMs = elapsedMs;
@@ -225,6 +225,13 @@ async function currentEstimate(config, sample) {
 }
 
 async function runBenchmark(config, onRow = () => {}) {
+  if (config.lifecycle) {
+    const response = await fetch(config.baseUrl + '/health', { redirect: 'manual', signal: AbortSignal.timeout(config.timeoutMs) });
+    const health = await response.json();
+    if (!response.ok || health.db !== 'not configured' || health.database?.configured !== false) {
+      throw new Error('Synthetic lifecycle requires a server reporting no configured database');
+    }
+  }
   const rows = new Array(config.runs);
   let next = 0;
   const started = performance.now();
