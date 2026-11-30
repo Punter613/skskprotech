@@ -11,6 +11,7 @@ const {
   sourceStatusMessage,
   publicSourceHealth
 } = require('../evidence/source.resilience');
+const { deidentifyKnowledgeExamples, deidentifyQuickAskResult } = require('./deidentify');
 
 function positiveNumber(value, fallback) {
   const parsed = Number(value);
@@ -107,7 +108,7 @@ class BoundedQuickAskRetriever extends QuickAskRetriever {
       () => this._confirmedRepairs(vehicle, query, 3),
       Math.min(1500, this.sourceBudgets.confirmedRepairsMs),
       () => ({ priorConfirmedCases: [] }));
-    return result.value?.priorConfirmedCases || [];
+    return deidentifyKnowledgeExamples(result.value?.priorConfirmedCases || []);
   }
 
   async ask({ vehicle = {}, query = '', limit = 5 } = {}) {
@@ -252,7 +253,7 @@ class BoundedQuickAskRetriever extends QuickAskRetriever {
       `tsbs=${tsbResult.elapsedMs}ms${tsbResult.timedOut ? '/timeout' : ''})`
     );
 
-    return {
+    return deidentifyQuickAskResult({
       status: 'SUCCESS',
       mode: 'RETRIEVAL_ONLY',
       queryMode: tokens(queryText).length ? 'QUERY' : 'VEHICLE_ONLY',
@@ -280,7 +281,7 @@ class BoundedQuickAskRetriever extends QuickAskRetriever {
         confirmedRepairs: repairs.telemetry
       },
       warnings
-    };
+    });
   }
 }
 
