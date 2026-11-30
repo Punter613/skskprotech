@@ -1,3 +1,3 @@
 Render preview trigger
-reason: F-013 real revision conflict regression
-updated: 2026-11-30T19:35:37.555Z
+reason: PR 235 stress harness exact-head
+updated: 2026-11-30T19:48:27.054Z
