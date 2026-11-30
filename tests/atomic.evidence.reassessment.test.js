@@ -238,3 +238,22 @@ test('unverified diagnosis groups concurrent oil-leak candidates without verifyi
   assert.equal(out.physicallyVerified, false);
   assert.equal(out.estimateReady, false);
 });
+
+test('atomic persistence re-locks an unsafe replacement diagnosis', async () => {
+  resetJobs();
+  const job = await seedJob('SKSK-ATOMIC-SAFETY');
+  await patchJob(job.jobId,{diagnosis:{...job.diagnosis,result:{...job.diagnosis.result,driveDisposition:'DO_NOT_DRIVE',safetyWarning:'Arrange towing.',repairAuthorized:false}}});
+  const response = await atomicUnverifiedDiagnosis(job.jobId,[roadEvidence()],{
+    reassessDiagnosisFn:async()=>({primaryCause:'Coil',driveDisposition:'OK_TO_DRIVE',repairAuthorized:true,recommendedTests:['Drive home']})
+  });
+  const stored = await getJob(job.jobId);
+  for(const result of [response.job.diagnosis.result,stored.diagnosis.result]){
+    assert.equal(result.driveDisposition,'DO_NOT_DRIVE');
+    assert.equal(result.repairAuthorized,false);
+    assert.equal(result.diagnosisGenerated,false);
+    assert.match(result.safetyWarning,/towing/);
+    assert.deepEqual(result.repairSteps,[]);
+  }
+  assert.equal(stored.diagnosis.revision,2);
+  assert.equal(response.job.unverifiedDiagnosis.repairAuthorized,false);
+});

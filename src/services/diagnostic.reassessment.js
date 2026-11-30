@@ -1,5 +1,6 @@
 'use strict';
 
+const { reportedFlashingMil, reportedSinkingBrake, criticalSafetyResult, mergeCriticalSafetyDiagnosis } = require('../core/orchestrator/reported.safety');
 const { aiChat } = require('./ai/aiClient');
 const {
   normalizeDtcEvidence,
@@ -191,6 +192,28 @@ function applicabilityMechanicObservations(job = {}) {
   ];
 }
 
+// Reassessment cannot clear a critical restriction. Only deterministic observations
+// and the persisted diagnosis establish the lock, never candidate safety fields.
+function lockReassessmentSafety(job, candidate, previous = job.diagnosis?.result || {}) {
+  const intake = job.intake || {};
+  const observations = ['symptoms','customerStates','mechanicNotices','notes'].flatMap(k => Array.isArray(intake[k]) ? intake[k] : [])
+    .concat((job.tests || []).flatMap(t => [t?.result, t?.notes].filter(Boolean)));
+  const flashingMil = reportedFlashingMil(observations);
+  const sinkingBrake = reportedSinkingBrake(observations);
+  if (!flashingMil && !sinkingBrake && previous.driveDisposition !== 'DO_NOT_DRIVE') return candidate;
+  const critical = criticalSafetyResult({flashingMil,sinkingBrake}, summarizeDtcProvenance(jobDtcEvidence(job)));
+  const warnings = [...new Set([previous.driveDisposition === 'DO_NOT_DRIVE' && previous.safetyWarning, critical.safetyWarning].filter(v => typeof v === 'string' && v.trim()))];
+  if (!warnings.length) warnings.push('DO NOT DRIVE. Arrange towing and professional inspection.');
+  critical.safetyWarning = warnings.join(' ');
+  critical.recommendedTests = [...warnings, 'Arrange stationary professional inspection before any road test.'];
+  // Arbitrary model prose and nested fields cannot be proven safe under a critical
+  // lock. Keep only deterministic guidance and server-generated reassessment metadata.
+  const locked = mergeCriticalSafetyDiagnosis({}, critical);
+  return {...critical, ...locked, diagnosisGenerated:false, diagnosticStatus:'SAFETY_TRIAGE_ONLY',
+    reassessment: {applied:true, reason:reassessmentReason(job) || 'NEW_TEST_EVIDENCE',
+      evidenceCount:Array.isArray(job.tests)?job.tests.length:0, reassessedAt:new Date().toISOString()}};
+}
+
 function sanitizeReassessment(job = {}, previous = {}, candidate = {}, reason = reassessmentReason(job) || 'NEW_TEST_EVIDENCE') {
   const primaryCause = clean(candidate.primaryCause || candidate.diagnosis, 300);
   if (!primaryCause) {
@@ -231,11 +254,12 @@ function sanitizeReassessment(job = {}, previous = {}, candidate = {}, reason = 
     }
   };
 
-  return applyComponentApplicabilityGuard(
+  const guarded = applyComponentApplicabilityGuard(
     normalizedResult,
     vehicleConfigurationBoundaryFromJob(job),
     { mechanicObservations: applicabilityMechanicObservations(job) }
   ).output;
+  return lockReassessmentSafety(job, guarded, previous);
 }
 
 function buildReassessmentPayload(job = {}, reason = reassessmentReason(job)) {
@@ -307,6 +331,7 @@ module.exports = {
   normalizeProbability,
   reassessDiagnosis,
   sanitizeReassessment,
+  lockReassessmentSafety,
   symptomRequiresVehicleMotion,
   isStationaryOnlyTest,
   jobDtcEvidence,

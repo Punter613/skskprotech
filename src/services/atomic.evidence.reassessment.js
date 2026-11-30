@@ -14,6 +14,7 @@ const {
   needsDtcProvenanceReassessment,
   reassessmentReason,
   reassessDiagnosis,
+  lockReassessmentSafety,
   jobDtcEvidence,
   trustedJobDtcs
 } = require('./diagnostic.reassessment');
@@ -181,8 +182,9 @@ async function persistEvidenceBatch(jobId, evidence = [], shopId = '') {
 
 async function applyReassessment(jobId, current, reason, reassessDiagnosisFn, shopId = '') {
   const provenanceRefreshRequired = needsDtcProvenanceReassessment(current);
-  const reassessed = await reassessDiagnosisFn(current);
-  if (!reassessed) throw new Error('Diagnostic reassessment produced no replacement diagnosis');
+  const candidate = await reassessDiagnosisFn(current);
+  if (!candidate) throw new Error('Diagnostic reassessment produced no replacement diagnosis');
+  const reassessed = lockReassessmentSafety(current, candidate);
 
   const previousDiagnosis = current.diagnosis;
   const revision = Math.max(1, Number(previousDiagnosis.revision) || 1) + 1;
