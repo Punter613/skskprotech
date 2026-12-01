@@ -89,6 +89,8 @@ async function recordOutcomeEvent(event, shopId = '') {
   events[eventKey] = events[eventKey] || [];
   events[eventKey].push(event);
   job.status = nextStatusFor(event.eventType);
+  const revision = Number(job.revision);
+  job.revision = (Number.isInteger(revision) && revision > 0 ? revision : 0) + 1;
   job.updatedAt = new Date().toISOString();
 
   return { row: event, event };
