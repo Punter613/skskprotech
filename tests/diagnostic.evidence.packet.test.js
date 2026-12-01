@@ -233,3 +233,14 @@ test('lifecycle preserves known pattern hypotheses without promoting them to mat
   assert.deepEqual(absent.deterministic.matchedPatterns, []);
   assert.deepEqual(absent.deterministic.knownPatternHypotheses, []);
 });
+
+test('lifecycle profile is sourced only from the server planner, never response telemetry', () => {
+  const { packetFromDiagnosisRequest } = require('../src/middleware/job.lifecycle.middleware');
+  const profile = {vehicleId: 'SERVER_PROFILE', baseRiskScore: 0};
+  const body = {vehicle: {year:2015, make:'Ram', model:'1500', engine:'5.7L Hemi'}, diagnosticVehicleProfile: {vehicleId:'CLIENT'}};
+  const payload = {result: {localVehicleTelemetry: {vehicleId:'RESPONSE', baseRiskScore:99}}};
+  for (const value of [undefined, null, profile]) {
+    const packet = packetFromDiagnosisRequest({body, diagnosticVehicleProfile:value}, payload);
+    assert.deepEqual(packet.deterministic.vehicleProfile, build({deterministicProfile:value ?? null}).deterministic.vehicleProfile);
+  }
+});

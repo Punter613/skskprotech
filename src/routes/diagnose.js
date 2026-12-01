@@ -240,6 +240,7 @@ router.post('/', async (req, res) => {
     }
     req.diagnosticSymptomConflict = typeof symptomTelemetry?.hasMismatchedSignals === 'boolean' ? symptomTelemetry.hasMismatchedSignals : null;
     req.deterministicSafetyEvidence = { triggered: localSafetyTriggered === true || !!criticalSafety, notes: [localSafetyTriggered === true ? safetyNotes : '', criticalSafety?.safetyWarning || ''].filter(Boolean).join(' ') };
+    req.diagnosticVehicleProfile = localProfile;
     req.diagnosticPatternEvidence = { matchedPatterns, knownPatternHypotheses };
     const evidencePacket = buildDiagnosticEvidencePacket({
       priorConfirmedCases,
@@ -249,7 +250,7 @@ router.post('/', async (req, res) => {
       customerObservations: customerSymptomContext,
       mechanicObservations: mechanicContext,
       dtcEvidence: normalizedDtcEvidence,
-      deterministicProfile: localProfile,
+      deterministicProfile: req.diagnosticVehicleProfile,
       localSafetyTriggered: req.deterministicSafetyEvidence.triggered,
       safetyNotes: req.deterministicSafetyEvidence.notes,
       matchedPatterns,
