@@ -28,7 +28,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust
-        run: rustup default stable
+        run: rustup default 1.100.0
 
       - name: Build release binary
         run: cargo build --release --locked --manifest-path=tools/lemon_scraper/Cargo.toml

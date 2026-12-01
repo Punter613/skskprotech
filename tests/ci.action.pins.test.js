@@ -31,5 +31,27 @@ test('Spectral is an exact lockfile dependency invoked locally in CI', () => {
   assert.match(entry.integrity, /^sha512-/);
   const ci = fs.readFileSync(path.join(root,'.github/workflows/ci.yaml'),'utf8');
   assert.match(ci, /run: \.\/node_modules\/\.bin\/spectral lint openapi\.yaml --ruleset \.spectral\.yaml --format pretty/);
-  assert.doesNotMatch(ci, /\bnpx\b[^\n]*spectral/);
+
+});
+
+// Fail closed: CI tools must be installed from the committed lockfile,
+// not resolved by npx (even a versioned npx can fetch unlocked transitives).
+function mutableToolReferences(source) {
+  return source.split('\n').flatMap((line, i) => {
+    if (/^\s*#/.test(line)) return [];
+    const bad = /\bnpx\b/.test(line) || /\brustup\s+(?:default|toolchain\s+install)\s+(?!\d+\.\d+\.\d+(?:\s|$))\S+/.test(line);
+    return bad ? [`line ${i+1}: ${line.trim()}`] : [];
+  });
+}
+test('workflow tools use lockfile installs and exact Rust toolchains', () => {
+  const files = ['workflows','actions'].flatMap(d => walk(path.join(root,'.github',d))).filter(f => /\.ya?ml$/.test(f));
+  assert.deepEqual(files.flatMap(f => mutableToolReferences(fs.readFileSync(f,'utf8')).map(m => `${path.relative(root,f)}: ${m}`)), []);
+  const scraper = fs.readFileSync(path.join(root,'.github/workflows/lemon_scraper.yaml'),'utf8');
+  assert.match(scraper, /run: rustup default \d+\.\d+\.\d+\s*$/m);
+});
+test('mutable tool guard rejects synthetic invocations', () => {
+  for (const sample of ['run: npx foo','run: npx @scope/tool','run: |\n  npx \\\n    --package foo tool','run: npm exec -- npx foo','run: rustup default stable','run: rustup toolchain install nightly']) {
+    assert.ok(mutableToolReferences(sample).length, sample);
+  }
+  assert.deepEqual(mutableToolReferences('run: ./node_modules/.bin/spectral lint openapi.yaml\nrun: rustup default 1.100.0'), []);
 });
