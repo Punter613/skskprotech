@@ -114,15 +114,18 @@ function gateDiagnoseFailures(body) {
   const health = result.evidence?.sourceHealth || {};
   const entries = Object.fromEntries((health.entries || []).map(item => [item.source, item]));
   const failures = [];
-  const confidence = Number(result.diagnosticConfidence?.percentage);
+  const confidence = result.diagnosticConfidence;
   const notes = String(result.notes || '');
-  const explicitInsufficientEvidence = Number.isFinite(confidence)
-    && confidence <= 40
+  const explicitInsufficientEvidence = confidence?.percentage === null
+    && confidence.rating === 'UNKNOWN'
+    && confidence.basis === 'INSUFFICIENT_EVIDENCE'
+    && result.diagnosticStatus === 'INSUFFICIENT_EVIDENCE'
+    && result.repairAuthorized === false
     && /(cannot be pinpointed|insufficient|supporting data|further analysis|additional data|more data)/i.test(notes);
   if (body.success !== true) failures.push('success !== true');
   if (!body.jobId) failures.push('jobId missing');
   if (!result.primaryCause && !explicitInsufficientEvidence) {
-    failures.push('neither a diagnostic direction nor an explicit low-confidence insufficient-evidence result was returned');
+    failures.push('neither a diagnostic direction nor an explicit insufficient-evidence result with unknown confidence was returned');
   }
   if (health.policy !== 'NO_SINGLE_EXTERNAL_SOURCE_REQUIRED') failures.push(`policy ${health.policy}`);
   if (health.diagnosticOperation !== 'CONTINUE') failures.push(`diagnosticOperation ${health.diagnosticOperation}`);

@@ -73,7 +73,7 @@ function safeResult(overrides = {}) {
   return {
     urgency: 'soon', safetyRisk: false, primaryCause: 'Manual inspection required', secondaryCauses: [],
     codeExplanations: {}, probability: [], knownIssues: [], repairSteps: [], proTips: [], recommendedTests: [],
-    additionalChecks: [], estimatedRepairTime: 'N/A', notes: '', diagnosticConfidence: { percentage: 30, rating: 'LOW' },
+    additionalChecks: [], estimatedRepairTime: 'N/A', notes: '', diagnosticConfidence: { percentage: null, rating: 'UNKNOWN' },
     localVehicleTelemetry: null, injectedFieldProtocols: [], calculatedLaborBreakdown: [], partsRiskAnalysis: [], vinManufacturingTelemetry: null,
     dtcProvenance: null,
     ...overrides
@@ -190,7 +190,7 @@ router.post('/', async (req, res) => {
     }
     if (identity.vehicleIdentity.checkDigitValid === false) executionTrace.log('VIN_CHECK_DIGIT', 'VIN check digit is invalid; VIN may be mistyped.');
 
-    let compiledData = { profile: null, vinBuildProfile: null, localSafetyTriggered: false, safetyNotes: '', matchedPatterns: [], assemblyData: null, confidence: { percentage: 30, rating: 'LOW' }, symptomTelemetry: { hasMismatchedSignals: null, categories: {}, overlappingClassesCount: null } };
+    let compiledData = { profile: null, vinBuildProfile: null, localSafetyTriggered: false, safetyNotes: '', matchedPatterns: [], assemblyData: null, confidence: { percentage: null, rating: 'UNKNOWN' }, symptomTelemetry: { hasMismatchedSignals: null, categories: {}, overlappingClassesCount: null } };
     try { compiledData = runDiagnosticPipeline({ vehicle: resolvedVehicle, vin, axleCode, symptoms: targetSymptoms, codes: targetCodes, notes, laborRate, mileage }, executionTrace); }
     catch (pipelineErr) { executionTrace.log('PIPELINE_WARN', `Pipeline skipped: ${pipelineErr.message}`); }
     const { profile, vinBuildProfile, localSafetyTriggered, safetyNotes, matchedPatterns, assemblyData, dynamicRisk, confidence, symptomTelemetry } = compiledData;
@@ -347,7 +347,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
       sourceStatusMessage: vehicleEvidence.sourceStatusMessage || ''
     };
     finalResult.probability = calibrateProbabilityArray(Array.isArray(finalResult.probability) ? finalResult.probability : [], evidencePacket.dtcs.length, symptomTelemetry?.hasMismatchedSignals === true);
-    finalResult.diagnosticConfidence = insufficientEvidence ? { ...INSUFFICIENT_EVIDENCE_CONFIDENCE } : (confidence || { percentage: 30, rating: 'LOW' });
+    finalResult.diagnosticConfidence = insufficientEvidence ? { ...INSUFFICIENT_EVIDENCE_CONFIDENCE } : (confidence || { percentage: null, rating: 'UNKNOWN' });
     finalResult.localVehicleTelemetry = withDynamicRisk(localProfile, dynamicRisk);
     finalResult.vinManufacturingTelemetry = vinBuildProfile || null;
     finalResult.injectedFieldProtocols = knownPatternHypotheses;

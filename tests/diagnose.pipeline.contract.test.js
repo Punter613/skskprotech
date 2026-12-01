@@ -24,7 +24,7 @@ test('Diagnose pipeline resolves common F-150 model spellings and returns explic
     assert.deepEqual(result.matchedPatterns, [], model);
     assert.equal(result.assemblyData, null, model);
     assert.equal(Object.prototype.hasOwnProperty.call(result, 'dynamicRisk'), false, model);
-    assert.deepEqual(result.confidence, { percentage: 30, rating: 'LOW' }, model);
+    assert.deepEqual(result.confidence, { percentage: null, rating: 'UNKNOWN' }, model);
     assert.deepEqual(result.symptomTelemetry, {
       hasMismatchedSignals: null,
       categories: {},
@@ -75,4 +75,14 @@ test('multiple verified codes do not manufacture diagnostic candidates', () => {
   assert.deepEqual(calibrateProbabilityArray([], 3, false), []);
   assert.deepEqual(calibrateProbabilityArray(candidates, 2, true), [{cause: 'Testable hypothesis', likelihood: 65}]);
   assert.equal(candidates[0].likelihood, 90);
+});
+
+
+test('confidence normalization distinguishes unknown from genuine numeric zero', () => {
+  const { normalizeConfidence } = require('../src/core/evidence/confidence');
+  for (const percentage of [null, undefined, '', ' ', false, true, [], {}, NaN, Infinity]) {
+    assert.deepEqual(normalizeConfidence({ percentage, rating: 'HIGH' }), { percentage: null, rating: 'UNKNOWN' });
+  }
+  assert.deepEqual(normalizeConfidence({ percentage: 0 }), { percentage: 0, rating: 'LOW' });
+  assert.deepEqual(normalizeConfidence({ percentage: 75, rating: 'MEDIUM' }), { percentage: 75, rating: 'MODERATE' });
 });

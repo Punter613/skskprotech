@@ -21,7 +21,7 @@ function applyReportedSafety(result, triggered) {
     repairSteps: [], proTips: [], additionalChecks: [], estimatedRepairTime: 'N/A',
     recommendedTests: [warning, 'With the vehicle stationary and engine off, verify stored and pending misfire codes and freeze-frame data using a scan tool. Arrange professional diagnosis before running the engine.'],
     notes: warning,
-    diagnosticConfidence: {percentage: 30, rating: 'LOW'},
+    diagnosticConfidence: {percentage: null, rating: 'UNKNOWN'},
     dtcProvenance: result.dtcProvenance,
     evidence: {priorConfirmedCases: [], packetSchemaVersion: result.evidence?.packetSchemaVersion},
     injectedFieldProtocols: [], calculatedLaborBreakdown: [], partsRiskAnalysis: []

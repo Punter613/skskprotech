@@ -36,17 +36,7 @@ function jobDtcEvidence(job = {}) {
 }
 
 function normalizeConfidence(result = {}) {
-  const raw = result.diagnosticConfidence || {};
-  const percentage = Number.isFinite(Number(raw.percentage))
-    ? Math.max(0, Math.min(100, Math.round(Number(raw.percentage))))
-    : null;
-  const supplied = clean(raw.rating, 30).toUpperCase();
-  const rating = ['LOW', 'MODERATE', 'MEDIUM', 'HIGH'].includes(supplied)
-    ? (supplied === 'MEDIUM' ? 'MODERATE' : supplied)
-    : percentage == null
-      ? 'LOW'
-      : percentage >= 80 ? 'HIGH' : percentage >= 50 ? 'MODERATE' : 'LOW';
-  return { percentage, rating };
+  return require('./confidence').normalizeConfidence(result.diagnosticConfidence);
 }
 
 function selectMostLikelyCause(result = {}) {
