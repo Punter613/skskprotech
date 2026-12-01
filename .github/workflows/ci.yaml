@@ -7,6 +7,9 @@ on:
     branches: [ main ]
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
+permissions:
+  contents: read
+
 jobs:
   verify-and-build:
     runs-on: ubuntu-latest

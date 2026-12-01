@@ -39,7 +39,7 @@ test('Spectral is an exact lockfile dependency invoked locally in CI', () => {
 function mutableToolReferences(source) {
   return source.split('\n').flatMap((line, i) => {
     if (/^\s*#/.test(line)) return [];
-    const bad = /\bnpx\b/.test(line) || /\brustup\s+(?:default|toolchain\s+install)\s+(?!\d+\.\d+\.\d+(?:\s|$))\S+/.test(line);
+    const bad = /\b(?:npx|bunx|dlx)\b|\bnpm\s+(?:exec|x)\b/.test(line) || /\brustup\s+(?:default|toolchain\s+install)\s+(?!\d+\.\d+\.\d+(?:\s|$))\S+/.test(line);
     return bad ? [`line ${i+1}: ${line.trim()}`] : [];
   });
 }
@@ -50,8 +50,20 @@ test('workflow tools use lockfile installs and exact Rust toolchains', () => {
   assert.match(scraper, /run: rustup default \d+\.\d+\.\d+\s*$/m);
 });
 test('mutable tool guard rejects synthetic invocations', () => {
-  for (const sample of ['run: npx foo','run: npx @scope/tool','run: |\n  npx \\\n    --package foo tool','run: npm exec -- npx foo','run: rustup default stable','run: rustup toolchain install nightly']) {
+  for (const sample of ['run: npx foo','run: npx @scope/tool','run: |\n  npx \\\n    --package foo tool','run: npm exec -- npx foo','run: npm exec -- foo','run: npm x foo','run: pnpm dlx foo','run: yarn dlx foo','run: bunx foo','run: rustup default stable','run: rustup toolchain install nightly']) {
     assert.ok(mutableToolReferences(sample).length, sample);
   }
   assert.deepEqual(mutableToolReferences('run: ./node_modules/.bin/spectral lint openapi.yaml\nrun: rustup default 1.100.0'), []);
+});
+
+
+test('all workflows declare explicit read-only repository permissions', () => {
+  const files = walk(path.join(root,'.github/workflows')).filter(f => /\.ya?ml$/.test(f));
+  assert.ok(files.length > 0);
+  const bad = files.filter(f => {
+    const source = fs.readFileSync(f,'utf8');
+    const blocks = [...source.matchAll(/^permissions:[ \t]*\n((?:[ \t]+[^\n]+\n)*)/gm)];
+    return blocks.length !== 1 || blocks[0][1].trim() !== 'contents: read' || /^[ \t]+permissions:/m.test(source);
+  });
+  assert.deepEqual(bad.map(f => path.relative(root,f)), []);
 });
