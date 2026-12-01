@@ -187,6 +187,7 @@ router.post('/', async (req, res) => {
     let resolvedVehicle = vehicle;
     // VIN decode + reconciliation is bounded (~4s) and fails open; the VIN is never logged.
     const identity = await resolveVehicleIdentity(vin, vehicle);
+    if (responded) return;
     if (identity.resolvedVehicle) {
       resolvedVehicle = identity.resolvedVehicle;
       executionTrace.log('VIN_PROFILE', `${resolvedVehicle.year} ${resolvedVehicle.make} ${resolvedVehicle.model} ${resolvedVehicle.driveType || ''}`.trim());
@@ -199,6 +200,7 @@ router.post('/', async (req, res) => {
     }
     if (identity.vehicleIdentity.checkDigitValid === false) executionTrace.log('VIN_CHECK_DIGIT', 'VIN check digit is invalid; VIN may be mistyped.');
 
+    if (responded) return;
     let compiledData = { profile: null, vinBuildProfile: null, localSafetyTriggered: false, safetyNotes: '', matchedPatterns: [], assemblyData: null, confidence: { percentage: null, rating: 'UNKNOWN' }, symptomTelemetry: { hasMismatchedSignals: null, categories: {}, overlappingClassesCount: null } };
     try { compiledData = runDiagnosticPipeline({ vehicle: resolvedVehicle, vin, axleCode, symptoms: targetSymptoms, codes: targetCodes, notes, laborRate, mileage }, executionTrace); }
     catch (pipelineErr) { executionTrace.log('PIPELINE_WARN', `Pipeline skipped: ${pipelineErr.message}`); }
@@ -209,13 +211,6 @@ router.post('/', async (req, res) => {
     localSafetyActive = localSafetyTriggered === true;
     localSafetyEvidence = localSafetyActive ? safetyNotes : '';
     updateSafetyEvidence();
-    const evaluatedTag = await evaluateTag(tagVehicle, [...targetSymptoms, ...targetCodes].join('. '));
-    if (responded) return;
-    tagResult = evaluatedTag;
-    updateSafetyEvidence();
-    if (tagResult.status === 'ERROR') executionTrace.log('TAG_ERROR', tagResult.error);
-    else if (tagResult.overrides.length) executionTrace.log('TAG_OVERRIDE', `${tagResult.overrides.length} safety rule(s) triggered`);
-
     const localProfile = profile || null;
     const knownPatternHypotheses = findKnownPatterns(localProfile, targetSymptoms, targetCodes).map(hit => ({
       source: 'KNOWN_PATTERN_HYPOTHESIS',
@@ -227,6 +222,14 @@ router.post('/', async (req, res) => {
     req.diagnosticSymptomConflict = typeof symptomTelemetry?.hasMismatchedSignals === 'boolean' ? symptomTelemetry.hasMismatchedSignals : null;
     req.diagnosticVehicleProfile = localProfile;
     req.diagnosticPatternEvidence = { matchedPatterns, knownPatternHypotheses };
+
+    const evaluatedTag = await evaluateTag(tagVehicle, [...targetSymptoms, ...targetCodes].join('. '));
+    if (responded) return;
+    tagResult = evaluatedTag;
+    updateSafetyEvidence();
+    if (tagResult.status === 'ERROR') executionTrace.log('TAG_ERROR', tagResult.error);
+    else if (tagResult.overrides.length) executionTrace.log('TAG_OVERRIDE', `${tagResult.overrides.length} safety rule(s) triggered`);
+
 
     const evidenceContext = { symptoms: customerSymptomContext.join(' '), mechanicNotices: mechanicContext, obdCodes: targetCodes, keywords };
     let vehicleEvidence = { available: false, oem: { references: [] }, tsbs: { references: [] }, sources: [], errors: [], sourceHealth: null, sourceStatusMessage: '' }; let warmupStatus = { status: 'NOT_STARTED' };
