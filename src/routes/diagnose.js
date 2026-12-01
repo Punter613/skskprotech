@@ -353,7 +353,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
       sourceHealth: publicSourceHealth(vehicleEvidence.sourceHealth || {}),
       sourceStatusMessage: vehicleEvidence.sourceStatusMessage || ''
     };
-    finalResult.probability = calibrateProbabilityArray(Array.isArray(finalResult.probability) ? finalResult.probability : [], confidence);
+    finalResult.probability = calibrateProbabilityArray(Array.isArray(finalResult.probability) ? finalResult.probability : [], evidencePacket.dtcs.length, symptomTelemetry?.hasMismatchedSignals === true);
     finalResult.diagnosticConfidence = insufficientEvidence ? { ...INSUFFICIENT_EVIDENCE_CONFIDENCE } : (confidence || { percentage: 30, rating: 'LOW' });
     finalResult.localVehicleTelemetry = withDynamicRisk(localProfile, dynamicRisk);
     finalResult.vinManufacturingTelemetry = vinBuildProfile || null;

@@ -67,3 +67,12 @@ test('incompatible or unspecified F150 engine never inherits EcoBoost profile', 
   }
   assert.equal(getVehicleRiskProfile({year:2012,make:'Ford',model:'F-150',engine:'3.5L EcoBoost'}).vehicleId, 'FORD_3.5_ECOBOOST_V1');
 });
+
+const { calibrateProbabilityArray } = require('../src/core/metrics.engine');
+test('multiple verified codes do not manufacture diagnostic candidates', () => {
+  const candidates = [{cause: 'Testable hypothesis', likelihood: 90}];
+  assert.deepEqual(calibrateProbabilityArray(candidates, 2, false), candidates);
+  assert.deepEqual(calibrateProbabilityArray([], 3, false), []);
+  assert.deepEqual(calibrateProbabilityArray(candidates, 2, true), [{cause: 'Testable hypothesis', likelihood: 65}]);
+  assert.equal(candidates[0].likelihood, 90);
+});
