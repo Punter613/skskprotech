@@ -340,19 +340,32 @@ async function findReturnVisits(priorJobId, shopId = '') {
 
   if (supabase) {
     try {
-      let query = supabase.from('service_jobs').select('payload');
-      const { data, error } = await query;
-      if (!error) {
-        for (const row of data || []) {
+      const pageSize = 100;
+      let afterJobId = null;
+      for (;;) {
+        let query = supabase.from('service_jobs').select('job_id,payload')
+          .eq('payload->relationship->>type', 'RETURN_VISIT')
+          .eq('payload->relationship->>priorLifecycleNumber', priorJobId);
+        query = ownerShopId
+          ? query.eq('payload->>shopId', ownerShopId)
+          : query.or('payload->>shopId.eq.,payload->>shopId.is.null');
+        if (afterJobId !== null) query = query.gt('job_id', afterJobId);
+        const { data, error } = await query.order('job_id', { ascending: true }).limit(pageSize);
+        if (error) throw error;
+        if (!data?.length) break;
+        for (const row of data) {
           const job = row?.payload;
           if (jobBelongsToShop(job, ownerShopId) && job?.relationship?.type === 'RETURN_VISIT' && job.relationship.priorLifecycleNumber === priorJobId) {
             seen.set(job.jobId, job);
             memoryStore()[cacheKey(job.jobId, ownerShopId || job.shopId)] = job;
           }
         }
+        const nextJobId = data[data.length - 1].job_id;
+        if (!nextJobId || nextJobId === afterJobId) throw new Error('Return-visit pagination did not advance');
+        afterJobId = nextJobId;
       }
     } catch (err) {
-      console.warn('[JobLifecycle] Return-visit lookup failed, memory results retained:', err.message);
+      console.warn('[JobLifecycle] Return-visit lookup failed, memory results retained');
     }
   }
 
