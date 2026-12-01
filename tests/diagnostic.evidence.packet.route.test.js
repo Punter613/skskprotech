@@ -574,6 +574,8 @@ test('classifyProviderFailure leaves a plain 500 without a provider marker uncla
   const matchedPatterns = [{patternId: 'test_match'}];
   const capture = {localSafetyNotes: 'Local hydraulic safety finding', riskLookup: () => profile, matchedPatterns, patternLookup: () => [{patternId: 'test_hypothesis', patternName: 'Test hypothesis', primaryCause: 'Unverified cause'}]};
   const restores = stubs(capture);
+  const tag = require('../src/core/orchestrator/tag.overlay');
+  restores.push(stubModule('../src/core/orchestrator/tag.overlay', {...tag, evaluateTag: async (...args) => { capture.tagStarted = true; if (capture.tagDelayMs) await new Promise(resolve => setTimeout(resolve, capture.tagDelayMs)); return tag.evaluateTag(...args); }}));
   const routePath = require.resolve('../src/routes/diagnose');
   delete require.cache[routePath];
   const route = require(routePath);
@@ -583,26 +585,31 @@ test('classifyProviderFailure leaves a plain 500 without a provider marker uncla
     await withServer(route, async base => {
       const request = brakeRequest();
       request.vehicle.componentData = {brakes: {padThicknessMm: 1.5}};
-      for (const mode of ['provider-deadline', 'quota', 'evidence-deadline']) {
+      for (const mode of ['provider-deadline', 'quota', 'evidence-deadline', 'tag-deadline']) {
         capture.providerDelayMs = mode === 'provider-deadline' ? 400 : 0;
         capture.evidenceDelayMs = mode === 'evidence-deadline' ? 400 : 0;
         capture.quotaError = mode === 'quota';
+        capture.tagDelayMs = mode === 'tag-deadline' ? 400 : 0;
+        capture.tagStarted = false;
         capture.evidenceStarted = false;
         capture.aiCalls = 0;
         const {status, body} = await postDiagnose(base, request);
         assert.equal(status, 200);
         assertSafetyOnly(body, /sinking brake pedal/i);
         assert.equal(body.result.repairAuthorized, false);
-        assert.equal(body.result.tagStatus, 'CHECKED');
-        assert.equal(body.result.tagOverrides[0].value, 1.5);
+        assert.equal(body.result.tagStatus, mode === 'tag-deadline' ? 'NOT_CHECKED' : 'CHECKED');
+        if (mode === 'tag-deadline') assert.equal(body.result.tagOverrides, undefined);
+        else assert.equal(body.result.tagOverrides[0].value, 1.5);
         assert.match(body.result.notes, /Local hydraulic safety finding/);
         assert.deepEqual(capture.savedProfile, profile);
         assert.deepEqual(capture.savedPatterns, {matchedPatterns, knownPatternHypotheses: [{source: 'KNOWN_PATTERN_HYPOTHESIS', patternId: 'test_hypothesis', patternName: 'Test hypothesis', possibleCause: 'Unverified cause'}]});
         assert.equal(capture.savedConflict, false);
-        assert.equal(capture.evidenceStarted, true);
-        assert.equal(capture.aiCalls, mode === 'evidence-deadline' ? 0 : 1);
+        assert.equal(capture.tagStarted, true);
+        assert.equal(capture.evidenceStarted, mode !== 'tag-deadline');
+        assert.equal(capture.aiCalls, ['evidence-deadline', 'tag-deadline'].includes(mode) ? 0 : 1);
         assert.equal(capture.savedSafety.triggered, true);
-        assert.match(capture.savedSafety.notes, /brakes\.padThickness/);
+        if (mode === 'tag-deadline') assert.doesNotMatch(capture.savedSafety.notes, /brakes\.padThickness/);
+        else assert.match(capture.savedSafety.notes, /brakes\.padThickness/);
         assert.match(capture.savedSafety.notes, /Local hydraulic safety finding/);
         await new Promise(resolve => setTimeout(resolve, 450));
       }
