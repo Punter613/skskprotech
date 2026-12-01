@@ -141,14 +141,22 @@ router.post('/', async (req, res) => {
   let flashingMil = false;
   let sinkingBrake = false;
   let criticalSafety = null;
+  let tagResult = null;
+  let localSafetyEvidence = '';
+  let localSafetyActive = false;
+  const updateSafetyEvidence = () => {
+    const criticalTags = tagResult?.status === 'CHECKED' ? tagResult.overrides.filter(override => override.severity === 'CRITICAL') : [];
+    const tagNotes = criticalTags.map(override => `${override.component}.${override.metric}: ${override.detail || override.action}`).join('; ');
+    req.deterministicSafetyEvidence = { triggered: localSafetyActive || !!criticalSafety || criticalTags.length > 0, notes: [localSafetyEvidence, criticalSafety?.safetyWarning || '', tagNotes].filter(Boolean).join(' ') };
+  };
   let responded = false;
   let criticalDeadline = null;
   const sendSafetyOnly = reason => {
     if (responded) return;
     responded = true;
-    req.deterministicSafetyEvidence = { triggered: true, notes: criticalSafety?.safetyWarning || '' };
+    updateSafetyEvidence();
     executionTrace.log('REPORTED_SAFETY', `Diagnosis unavailable (${reason}); returning deterministic safety-only result.`);
-    return res.json({ success: true, result: { ...criticalSafety, safetyTriage: 'DETERMINISTIC', diagnosisGenerated: false }, traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
+    return res.json({ success: true, result: { ...applyTagOverlay({ ...criticalSafety, notes: [criticalSafety.notes, localSafetyEvidence].filter(Boolean).join(' ') }, tagResult || { status: 'NOT_CHECKED', overrides: [] }), safetyTriage: 'DETERMINISTIC', diagnosisGenerated: false }, traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
   };
   try {
     const { vin = '', mileage = 0, symptoms = [], customerStates = [], mechanicNotices = [], notes = [], keywords = [], vehicle = {}, laborRate = 65, axleCode = '' } = req.body;
@@ -197,7 +205,14 @@ router.post('/', async (req, res) => {
     const { profile, vinBuildProfile, localSafetyTriggered, safetyNotes, matchedPatterns, assemblyData, dynamicRisk, confidence, symptomTelemetry } = compiledData;
 
     const tagVehicle = { ...resolvedVehicle, componentData: vehicle?.componentData };
-    const tagResult = await evaluateTag(tagVehicle, [...targetSymptoms, ...targetCodes].join('. '));
+    if (responded) return;
+    localSafetyActive = localSafetyTriggered === true;
+    localSafetyEvidence = localSafetyActive ? safetyNotes : '';
+    updateSafetyEvidence();
+    const evaluatedTag = await evaluateTag(tagVehicle, [...targetSymptoms, ...targetCodes].join('. '));
+    if (responded) return;
+    tagResult = evaluatedTag;
+    updateSafetyEvidence();
     if (tagResult.status === 'ERROR') executionTrace.log('TAG_ERROR', tagResult.error);
     else if (tagResult.overrides.length) executionTrace.log('TAG_OVERRIDE', `${tagResult.overrides.length} safety rule(s) triggered`);
 
@@ -209,6 +224,9 @@ router.post('/', async (req, res) => {
       possibleCause: hit.primaryCause
     }));
     if (knownPatternHypotheses.length) executionTrace.log('LOCAL_HYPOTHESES', 'Known patterns supplied as unverified candidates.');
+    req.diagnosticSymptomConflict = typeof symptomTelemetry?.hasMismatchedSignals === 'boolean' ? symptomTelemetry.hasMismatchedSignals : null;
+    req.diagnosticVehicleProfile = localProfile;
+    req.diagnosticPatternEvidence = { matchedPatterns, knownPatternHypotheses };
 
     const evidenceContext = { symptoms: customerSymptomContext.join(' '), mechanicNotices: mechanicContext, obdCodes: targetCodes, keywords };
     let vehicleEvidence = { available: false, oem: { references: [] }, tsbs: { references: [] }, sources: [], errors: [], sourceHealth: null, sourceStatusMessage: '' }; let warmupStatus = { status: 'NOT_STARTED' };
@@ -238,12 +256,7 @@ router.post('/', async (req, res) => {
         priorConfirmedCases = history.priorConfirmedCases || [];
       } catch { executionTrace.log('HISTORY_WARN', 'Optional historical repair advisory unavailable.'); }
     }
-    req.diagnosticSymptomConflict = typeof symptomTelemetry?.hasMismatchedSignals === 'boolean' ? symptomTelemetry.hasMismatchedSignals : null;
-    const criticalTagOverrides = tagResult.status === 'CHECKED' ? tagResult.overrides.filter(override => override.severity === 'CRITICAL') : [];
-    const tagSafetyNotes = criticalTagOverrides.map(override => `${override.component}.${override.metric}: ${override.detail || override.action}`).join('; ');
-    req.deterministicSafetyEvidence = { triggered: localSafetyTriggered === true || !!criticalSafety || criticalTagOverrides.length > 0, notes: [localSafetyTriggered === true ? safetyNotes : '', criticalSafety?.safetyWarning || '', tagSafetyNotes].filter(Boolean).join(' ') };
-    req.diagnosticVehicleProfile = localProfile;
-    req.diagnosticPatternEvidence = { matchedPatterns, knownPatternHypotheses };
+    if (responded) return;
     const evidencePacket = buildDiagnosticEvidencePacket({
       priorConfirmedCases,
       vin,

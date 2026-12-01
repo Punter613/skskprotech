@@ -14,9 +14,10 @@ function stubModule(modulePath, exports) {
   };
 }
 
-async function withServer(router, run) {
+async function withServer(router, run, capture) {
   const app = express();
   app.use(express.json());
+  if (capture) app.use((req, res, next) => { res.once('finish', () => { capture.savedSafety = req.deterministicSafetyEvidence; capture.savedProfile = req.diagnosticVehicleProfile; capture.savedPatterns = req.diagnosticPatternEvidence; capture.savedConflict = req.diagnosticSymptomConflict; }); next(); });
   app.use('/api/diagnose', router);
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve, reject) => {
@@ -68,7 +69,7 @@ function stubs(capture) {
     // No live NHTSA calls: the VIN decode fails open to the entered vehicle.
     stubModule('../src/services/vin', { decodeVinNhtsa: async () => null, clearVinDecodeCache() {}, normalizeVin: v => String(v || '').trim().toUpperCase() }),
     stubModule('../src/services/vehicle.evidence', {
-      collectVehicleEvidence: async () => ({
+      collectVehicleEvidence: async () => { capture.evidenceStarted = true; if (capture.evidenceDelayMs) await new Promise(resolve => setTimeout(resolve, capture.evidenceDelayMs)); return ({
         available: true,
         oem: { references: [] },
         tsbs: { references: [{
@@ -80,7 +81,7 @@ function stubs(capture) {
           bodyText: 'P0300 diagnostic evidence from manufacturer communication.'
         }] },
         sources: ['NHTSA_BULK']
-      }),
+      }); },
       selectRelevantTsbs: evidence => evidence.tsbs.references
     }),
     stubModule('../src/services/pipeline.engine', {
@@ -88,7 +89,7 @@ function stubs(capture) {
         capture.pipelineInput = input;
         return {
           type: 'diagnostic_plan', steps: [], profile: capture.riskLookup?.(input.vehicle, input.vin) || null, vinBuildProfile: null,
-          localSafetyTriggered: false, safetyNotes: '', matchedPatterns: [], assemblyData: null,
+          localSafetyTriggered: !!capture.localSafetyNotes, safetyNotes: capture.localSafetyNotes || '', matchedPatterns: capture.matchedPatterns || [], assemblyData: null,
           confidence: { percentage: 30, rating: 'LOW' },
           symptomTelemetry: { hasMismatchedSignals: false, categories: {}, overlappingClassesCount: 0 }
         };
@@ -566,4 +567,48 @@ test('classifyProviderFailure leaves a plain 500 without a provider marker uncla
   assert.equal(classifyProviderFailure(Object.assign(new Error('db'), {status:500})), null);
   assert.equal(classifyProviderFailure(Object.assign(new Error('x'), {status:500, provider:'gemini'})), 'upstream');
   assert.equal(classifyProviderFailure(null), null);
+});
+
+ test('safety fallback retains completed TAG and local evidence on deadline and provider failure', async () => {
+  const profile = {vehicleId: 'TEST_PROFILE'};
+  const matchedPatterns = [{patternId: 'test_match'}];
+  const capture = {localSafetyNotes: 'Local hydraulic safety finding', riskLookup: () => profile, matchedPatterns, patternLookup: () => [{patternId: 'test_hypothesis', patternName: 'Test hypothesis', primaryCause: 'Unverified cause'}]};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  const route = require(routePath);
+  const original = route.criticalDiagnosisLimits.deadlineMs;
+  route.criticalDiagnosisLimits.deadlineMs = 100;
+  try {
+    await withServer(route, async base => {
+      const request = brakeRequest();
+      request.vehicle.componentData = {brakes: {padThicknessMm: 1.5}};
+      for (const mode of ['provider-deadline', 'quota', 'evidence-deadline']) {
+        capture.providerDelayMs = mode === 'provider-deadline' ? 400 : 0;
+        capture.evidenceDelayMs = mode === 'evidence-deadline' ? 400 : 0;
+        capture.quotaError = mode === 'quota';
+        capture.evidenceStarted = false;
+        capture.aiCalls = 0;
+        const {status, body} = await postDiagnose(base, request);
+        assert.equal(status, 200);
+        assertSafetyOnly(body, /sinking brake pedal/i);
+        assert.equal(body.result.repairAuthorized, false);
+        assert.equal(body.result.tagStatus, 'CHECKED');
+        assert.equal(body.result.tagOverrides[0].value, 1.5);
+        assert.match(body.result.notes, /Local hydraulic safety finding/);
+        assert.deepEqual(capture.savedProfile, profile);
+        assert.deepEqual(capture.savedPatterns, {matchedPatterns, knownPatternHypotheses: [{source: 'KNOWN_PATTERN_HYPOTHESIS', patternId: 'test_hypothesis', patternName: 'Test hypothesis', possibleCause: 'Unverified cause'}]});
+        assert.equal(capture.savedConflict, false);
+        assert.equal(capture.evidenceStarted, true);
+        assert.equal(capture.aiCalls, mode === 'evidence-deadline' ? 0 : 1);
+        assert.equal(capture.savedSafety.triggered, true);
+        assert.match(capture.savedSafety.notes, /brakes\.padThickness/);
+        assert.match(capture.savedSafety.notes, /Local hydraulic safety finding/);
+        await new Promise(resolve => setTimeout(resolve, 450));
+      }
+    }, capture);
+  } finally {
+    route.criticalDiagnosisLimits.deadlineMs = original;
+    delete require.cache[routePath]; restores.reverse().forEach(restore => restore());
+  }
 });
