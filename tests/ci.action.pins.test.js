@@ -19,3 +19,17 @@ test('external workflow and composite action references are immutable', () => {
   assert.ok(count > 0, 'no external actions scanned');
   assert.deepEqual(bad, []);
 });
+
+test('Spectral is an exact lockfile dependency invoked locally in CI', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'));
+  const lock = JSON.parse(fs.readFileSync(path.join(root,'package-lock.json'),'utf8'));
+  const version = pkg.devDependencies?.['@stoplight/spectral-cli'];
+  assert.match(version || '', /^\d+\.\d+\.\d+$/);
+  assert.equal(lock.packages[''].devDependencies['@stoplight/spectral-cli'], version);
+  const entry = lock.packages['node_modules/@stoplight/spectral-cli'];
+  assert.equal(entry.version, version);
+  assert.match(entry.integrity, /^sha512-/);
+  const ci = fs.readFileSync(path.join(root,'.github/workflows/ci.yaml'),'utf8');
+  assert.match(ci, /run: \.\/node_modules\/\.bin\/spectral lint openapi\.yaml --ruleset \.spectral\.yaml --format pretty/);
+  assert.doesNotMatch(ci, /\bnpx\b[^\n]*spectral/);
+});

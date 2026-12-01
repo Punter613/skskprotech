@@ -55,7 +55,7 @@ jobs:
       run: npm run test:ci
 
     - name: Hardened OpenAPI Contract Lint
-      run: npx @stoplight/spectral-cli lint openapi.yaml --ruleset .spectral.yaml --format pretty
+      run: ./node_modules/.bin/spectral lint openapi.yaml --ruleset .spectral.yaml --format pretty
 
     - name: Verify immutable external action references
       run: node --test tests/ci.action.pins.test.js
