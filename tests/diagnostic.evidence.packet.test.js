@@ -165,10 +165,11 @@ test('packet boundary resolves deterministic registry profiles beyond route-spec
   const packet = build({
     vin: '',
     vehicle: { year: 2015, make: 'Ram', model: '1500', engine: '5.7L Hemi' },
-    deterministicProfile: null
+    deterministicProfile: undefined
   });
 
   assert.equal(packet.deterministic.vehicleProfile?.vehicleId, 'RAM_5.7_HEMI');
+  assert.equal(build({vehicle: {year:2015,make:'Ram',model:'1500',engine:'5.7L Hemi'}, deterministicProfile:null}).deterministic.vehicleProfile, null);
 });
 
 test('missing or placeholder zero mileage stays unknown while measurement zero remains valid', () => {

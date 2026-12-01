@@ -87,7 +87,7 @@ function stubs(capture) {
       runDiagnosticPipeline: input => {
         capture.pipelineInput = input;
         return {
-          type: 'diagnostic_plan', steps: [], profile: null, vinBuildProfile: null,
+          type: 'diagnostic_plan', steps: [], profile: capture.riskLookup?.(input.vehicle, input.vin) || null, vinBuildProfile: null,
           localSafetyTriggered: false, safetyNotes: '', matchedPatterns: [], assemblyData: null,
           confidence: { percentage: 30, rating: 'LOW' },
           symptomTelemetry: { hasMismatchedSignals: false, categories: {}, overlappingClassesCount: 0 }
@@ -268,6 +268,7 @@ test('F150 coolant leak: incompatible engine excluded; matching pattern remains 
         const {result} = await response.json();
         assert.ok(capture.payload, 'must reach AI instead of returning a pattern');
         const packet = JSON.parse(capture.payload.messages[1].content.split('\n').slice(1).join('\n'));
+        assert.equal(packet.deterministic.vehicleProfile?.vehicleId || null, engine === '5.0L' ? null : 'FORD_3.5_ECOBOOST_V1');
         const hits = packet.deterministic.knownPatternHypotheses;
         assert.equal(hits.length, engine === '5.0L' ? 0 : 1);
         assert.equal(result.safetyRisk, false);

@@ -6,7 +6,6 @@ router.use(citationSanitizerMiddleware);
 const { runDiagnosticPipeline } = require('../services/pipeline.engine');
 const { aiChat } = require('../services/ai/aiClient');
 const { calibrateProbabilityArray } = require('../core/metrics/index');
-const { getVehicleRiskProfile } = require('../knowledge/vehicle.risk.table');
 const { findKnownPatterns } = require('../knowledge/failure.patterns');
 const { applyCompletedWorkGuard } = require('../core/orchestrator/completed.work.guard');
 const { applyDiagnosticStageGuard } = require('../core/orchestrator/diagnostic.stage.guard');
@@ -201,7 +200,7 @@ router.post('/', async (req, res) => {
     if (tagResult.status === 'ERROR') executionTrace.log('TAG_ERROR', tagResult.error);
     else if (tagResult.overrides.length) executionTrace.log('TAG_OVERRIDE', `${tagResult.overrides.length} safety rule(s) triggered`);
 
-    const localProfile = getVehicleRiskProfile(resolvedVehicle, vin);
+    const localProfile = profile || null;
     const knownPatternHypotheses = findKnownPatterns(localProfile, targetSymptoms, targetCodes).map(hit => ({
       source: 'KNOWN_PATTERN_HYPOTHESIS',
       patternId: hit.patternId,
@@ -209,12 +208,6 @@ router.post('/', async (req, res) => {
       possibleCause: hit.primaryCause
     }));
     if (knownPatternHypotheses.length) executionTrace.log('LOCAL_HYPOTHESES', 'Known patterns supplied as unverified candidates.');
-
-    const inputMake = (resolvedVehicle.make || '').toLowerCase(); const inputModel = (resolvedVehicle.model || '').toLowerCase(); const profileId = profile ? profile.vehicleId : '';
-    let isProfileValidContext = false;
-    if (profileId === 'FORD_F150_3V_TRITON' && inputMake.includes('ford') && (inputModel.includes('150') || inputModel.includes('f-150'))) isProfileValidContext = true;
-    else if (profileId === 'GM_SILVERADO_AFM_5.3' && (inputMake.includes('chev') || inputMake.includes('gm')) && (inputModel.includes('silverado') || inputModel.includes('sierra'))) isProfileValidContext = true;
-    else if (profileId === 'FORD_3.5_ECOBOOST_V1' && inputMake.includes('ford') && (inputModel.includes('150') || inputModel.includes('f-150'))) isProfileValidContext = true;
 
     const evidenceContext = { symptoms: customerSymptomContext.join(' '), mechanicNotices: mechanicContext, obdCodes: targetCodes, keywords };
     let vehicleEvidence = { available: false, oem: { references: [] }, tsbs: { references: [] }, sources: [], errors: [], sourceHealth: null, sourceStatusMessage: '' }; let warmupStatus = { status: 'NOT_STARTED' };
@@ -252,7 +245,7 @@ router.post('/', async (req, res) => {
       customerObservations: customerSymptomContext,
       mechanicObservations: mechanicContext,
       dtcEvidence: normalizedDtcEvidence,
-      deterministicProfile: isProfileValidContext ? profile : null,
+      deterministicProfile: localProfile,
       localSafetyTriggered: localSafetyTriggered || !!criticalSafety,
       safetyNotes: [safetyNotes, criticalSafety ? criticalSafety.safetyWarning : ''].filter(Boolean).join(' '),
       matchedPatterns,
