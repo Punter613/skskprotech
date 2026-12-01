@@ -220,3 +220,16 @@ test('lifecycle packet preserves only server-side boolean conflict assessment', 
     assert.equal(packet.deterministic.safetyNotes, flag === true ? 'server warning' : '');
   }
 });
+
+test('lifecycle preserves known pattern hypotheses without promoting them to matches', () => {
+  const { packetFromDiagnosisRequest } = require('../src/middleware/job.lifecycle.middleware');
+  const hypothesis = {patternId: 'P1', patternName: 'Example', possibleCause: 'Unverified cause'};
+  const body = {diagnosticPatternEvidence: {matchedPatterns: ['client'], knownPatternHypotheses: [hypothesis]}};
+  const payload = {result: {injectedFieldProtocols: [hypothesis]}};
+  const packet = packetFromDiagnosisRequest({body, diagnosticPatternEvidence: {matchedPatterns: [], knownPatternHypotheses: [hypothesis]}}, payload);
+  assert.deepEqual(packet.deterministic.matchedPatterns, []);
+  assert.deepEqual(packet.deterministic.knownPatternHypotheses, [{source: 'KNOWN_PATTERN_HYPOTHESIS', ...hypothesis}]);
+  const absent = packetFromDiagnosisRequest({body}, payload);
+  assert.deepEqual(absent.deterministic.matchedPatterns, []);
+  assert.deepEqual(absent.deterministic.knownPatternHypotheses, []);
+});
