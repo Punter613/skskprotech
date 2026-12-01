@@ -210,6 +210,7 @@ function buildDiagnosticEvidencePacket(input = {}) {
           authorizesRepair: false
         }))
     },
+    symptomConflictAssessment: input.symptomTelemetry?.hasMismatchedSignals === true ? 'DETECTED' : input.symptomTelemetry?.hasMismatchedSignals === false ? 'NOT_DETECTED' : 'NOT_EVALUATED',
     contradictions
   };
 }

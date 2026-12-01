@@ -26,9 +26,9 @@ test('Diagnose pipeline resolves common F-150 model spellings and returns explic
     assert.equal(Object.prototype.hasOwnProperty.call(result, 'dynamicRisk'), false, model);
     assert.deepEqual(result.confidence, { percentage: 30, rating: 'LOW' }, model);
     assert.deepEqual(result.symptomTelemetry, {
-      hasMismatchedSignals: false,
+      hasMismatchedSignals: null,
       categories: {},
-      overlappingClassesCount: 0
+      overlappingClassesCount: null
     }, model);
   }
 });
