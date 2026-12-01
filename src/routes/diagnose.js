@@ -146,6 +146,7 @@ router.post('/', async (req, res) => {
   const sendSafetyOnly = reason => {
     if (responded) return;
     responded = true;
+    req.deterministicSafetyEvidence = { triggered: true, notes: criticalSafety?.safetyWarning || '' };
     executionTrace.log('REPORTED_SAFETY', `Diagnosis unavailable (${reason}); returning deterministic safety-only result.`);
     return res.json({ success: true, result: { ...criticalSafety, safetyTriage: 'DETERMINISTIC', diagnosisGenerated: false }, traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
   };
@@ -238,6 +239,7 @@ router.post('/', async (req, res) => {
       } catch { executionTrace.log('HISTORY_WARN', 'Optional historical repair advisory unavailable.'); }
     }
     req.diagnosticSymptomConflict = typeof symptomTelemetry?.hasMismatchedSignals === 'boolean' ? symptomTelemetry.hasMismatchedSignals : null;
+    req.deterministicSafetyEvidence = { triggered: localSafetyTriggered === true || !!criticalSafety, notes: [localSafetyTriggered === true ? safetyNotes : '', criticalSafety?.safetyWarning || ''].filter(Boolean).join(' ') };
     const evidencePacket = buildDiagnosticEvidencePacket({
       priorConfirmedCases,
       vin,
@@ -247,8 +249,8 @@ router.post('/', async (req, res) => {
       mechanicObservations: mechanicContext,
       dtcEvidence: normalizedDtcEvidence,
       deterministicProfile: localProfile,
-      localSafetyTriggered: localSafetyTriggered || !!criticalSafety,
-      safetyNotes: [safetyNotes, criticalSafety ? criticalSafety.safetyWarning : ''].filter(Boolean).join(' '),
+      localSafetyTriggered: req.deterministicSafetyEvidence.triggered,
+      safetyNotes: req.deterministicSafetyEvidence.notes,
       matchedPatterns,
       knownPatternHypotheses,
       symptomTelemetry,

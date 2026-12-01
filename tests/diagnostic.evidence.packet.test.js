@@ -211,3 +211,12 @@ test('lifecycle packet preserves only server-side boolean conflict assessment', 
     assert.equal(packet.contradictions.length, flag === true ? 1 : 0);
   }
 });
+
+ test('lifecycle deterministic safety evidence excludes AI and client assertions', () => {
+  const { packetFromDiagnosisRequest } = require('../src/middleware/job.lifecycle.middleware');
+  for (const flag of [undefined, null, false, 'true', 1, true]) {
+    const packet = packetFromDiagnosisRequest({body: {deterministicSafetyEvidence: {triggered: true, notes: 'client'}}, deterministicSafetyEvidence: {triggered: flag, notes: 'server warning'}}, {result: {safetyRisk: true, notes: 'AI warning'}});
+    assert.equal(packet.deterministic.safetyTriggered, flag === true);
+    assert.equal(packet.deterministic.safetyNotes, flag === true ? 'server warning' : '');
+  }
+});
