@@ -115,3 +115,19 @@ test('estimate-only lifecycle may finalize without manufacturing diagnostic stat
   assert.equal(invoiced.status, 'INVOICED');
   assert.equal(invoiced.verification, null);
 });
+
+test('outcome transitions advance revision and reject stale lifecycle patches', async () => {
+  const shop = 'shop-revision';
+  const job = await lifecycle.createJob({jobId:'OUTCOME-REVISION'},shop);
+  await lifecycle.patchJob(job.jobId,{status:'TESTING'},shop);
+  const verified = await lifecycle.patchJob(job.jobId,{status:'VERIFIED'},shop);
+  await outcomes.recordOutcomeEvent({jobId:job.jobId,eventType:'REPAIR_COMPLETED',fingerprint:'completion'},shop);
+  const completed = await lifecycle.getJob(job.jobId,shop);
+  assert.equal(completed.revision,verified.revision+1);
+  await assert.rejects(lifecycle.patchJob(job.jobId,{status:'VERIFIED'},shop,{expectedRevision:verified.revision}),{code:'JOB_REVISION_CONFLICT'});
+  await outcomes.recordOutcomeEvent({jobId:job.jobId,eventType:'OUTCOME_RECORDED',fingerprint:'outcome'},shop);
+  const confirmed = await lifecycle.getJob(job.jobId,shop);
+  assert.equal(confirmed.revision,completed.revision+1);
+  assert.equal(confirmed.status,'OUTCOME_CONFIRMED');
+  await assert.rejects(lifecycle.patchJob(job.jobId,{status:'REPAIR_COMPLETED'},shop,{expectedRevision:completed.revision}),{code:'JOB_REVISION_CONFLICT'});
+});
