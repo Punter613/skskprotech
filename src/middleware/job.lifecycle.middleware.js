@@ -119,6 +119,7 @@ function packetFromDiagnosisRequest(req, payload) {
     ],
     mechanicObservations: diagnosisMechanicObservations(body),
     dtcEvidence,
+    symptomTelemetry: { hasMismatchedSignals: req.diagnosticSymptomConflict },
     deterministicProfile: payload?.result?.localVehicleTelemetry || null,
     localSafetyTriggered: payload?.result?.safetyRisk === true,
     safetyNotes: payload?.result?.notes || '',
