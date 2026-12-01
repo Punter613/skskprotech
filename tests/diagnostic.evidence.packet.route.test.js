@@ -619,3 +619,58 @@ test('classifyProviderFailure leaves a plain 500 without a provider marker uncla
     delete require.cache[routePath]; restores.reverse().forEach(restore => restore());
   }
 });
+
+for (const window of ['identity', 'profile']) {
+  test(`VIN ${window} deadline stops unfinished diagnosis without fabricating evidence`, async () => {
+    const capture = { riskLookup: () => ({vehicleId: 'UNREACHED_PROFILE'}) };
+    const restores = stubs(capture);
+    const identity = require('../src/services/vehicle.identity');
+    const warmup = require('../src/services/vehicle.warmup');
+    const tag = require('../src/core/orchestrator/tag.overlay');
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    restores.push(stubModule('../src/services/vehicle.identity', {...identity, resolveVehicleIdentity: async (...args) => {
+      capture.identityStarted = true;
+      if (window === 'identity') await pending;
+      return identity.resolveVehicleIdentity(...args);
+    }}));
+    restores.push(stubModule('../src/services/vehicle.warmup', {...warmup, resolveVehicleProfile: async (...args) => {
+      capture.profileStarted = true;
+      if (window === 'profile') await pending;
+      return warmup.resolveVehicleProfile(...args);
+    }}));
+    restores.push(stubModule('../src/core/orchestrator/tag.overlay', {...tag, evaluateTag: async (...args) => { capture.tagStarted = true; return tag.evaluateTag(...args); }}));
+    const routePath = require.resolve('../src/routes/diagnose');
+    delete require.cache[routePath];
+    const route = require(routePath);
+    const original = route.criticalDiagnosisLimits.deadlineMs;
+    route.criticalDiagnosisLimits.deadlineMs = 100;
+    try {
+      await withServer(route, async base => {
+        const {status, body} = await postDiagnose(base, brakeRequest());
+        assert.equal(status, 200);
+        assertSafetyOnly(body, /sinking brake pedal/i);
+        assert.equal(body.result.repairAuthorized, false);
+        assert.equal(body.result.tagStatus, 'NOT_CHECKED');
+        assert.equal(capture.identityStarted, true);
+        assert.equal(!!capture.profileStarted, window === 'profile');
+        assert.equal(capture.savedProfile, undefined);
+        assert.equal(capture.savedPatterns, undefined);
+        assert.equal(capture.savedConflict, undefined);
+        assert.equal(capture.savedSafety.triggered, true);
+        release();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(!!capture.profileStarted, window === 'profile');
+        assert.equal(capture.pipelineInput, undefined);
+        assert.equal(capture.tagStarted, undefined);
+        assert.equal(capture.evidenceStarted, undefined);
+        assert.equal(capture.aiCalls, undefined);
+      }, capture);
+    } finally {
+      release();
+      route.criticalDiagnosisLimits.deadlineMs = original;
+      delete require.cache[routePath];
+      restores.reverse().forEach(restore => restore());
+    }
+  });
+}
