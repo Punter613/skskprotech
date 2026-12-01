@@ -25,9 +25,9 @@ function runDiagnosticPipeline(input = {}) {
     assemblyData: null,
     confidence: { percentage: 30, rating: 'LOW' },
     symptomTelemetry: {
-      hasMismatchedSignals: false,
+      hasMismatchedSignals: null,
       categories: {},
-      overlappingClassesCount: 0
+      overlappingClassesCount: null
     }
   };
 }

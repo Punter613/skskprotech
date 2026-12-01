@@ -193,3 +193,12 @@ test('historical advisory survives packet rebuild but never enters AI reasoning'
   assert.deepEqual(build({priorConfirmedCases: packet.advisory.priorConfirmedCases}).advisory, packet.advisory);
   assert.equal(compactDiagnosticEvidencePacket(packet), compactDiagnosticEvidencePacket(build()));
 });
+
+ test('symptom conflict assessment distinguishes unknown from evaluated negative and positive', () => {
+  for (const [flag, status] of [[undefined, 'NOT_EVALUATED'], [null, 'NOT_EVALUATED'], [false, 'NOT_DETECTED'], [true, 'DETECTED']]) {
+    const packet = build({symptomTelemetry: {hasMismatchedSignals: flag}});
+    assert.equal(packet.symptomConflictAssessment, status);
+    assert.equal(packet.contradictions.length, flag === true ? 1 : 0);
+    assert.equal(JSON.parse(compactDiagnosticEvidencePacket(packet)).symptomConflictAssessment, status);
+  }
+});
