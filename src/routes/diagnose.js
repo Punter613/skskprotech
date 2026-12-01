@@ -237,6 +237,7 @@ router.post('/', async (req, res) => {
         priorConfirmedCases = history.priorConfirmedCases || [];
       } catch { executionTrace.log('HISTORY_WARN', 'Optional historical repair advisory unavailable.'); }
     }
+    req.diagnosticSymptomConflict = typeof symptomTelemetry?.hasMismatchedSignals === 'boolean' ? symptomTelemetry.hasMismatchedSignals : null;
     const evidencePacket = buildDiagnosticEvidencePacket({
       priorConfirmedCases,
       vin,
@@ -358,7 +359,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
       finalResult.notes = `${finalResult.notes || ''} ${dtcProvenance.excludedCount} entered DTC record${dtcProvenance.excludedCount === 1 ? ' was' : 's were'} excluded from diagnostic ranking because the source was not verified scan-tool evidence.`.trim();
     }
     if (localSafetyTriggered) { finalResult.safetyRisk = true; finalResult.urgency = 'immediate'; finalResult.notes = `${finalResult.notes || ''} ${safetyNotes || ''}`.trim(); }
-    if (symptomTelemetry?.hasMismatchedSignals) finalResult.notes = `${finalResult.notes || ''} Multiple symptom classes detected; verify whether one fault or multiple faults are present.`.trim();
+    if (symptomTelemetry?.hasMismatchedSignals === true) finalResult.notes = `${finalResult.notes || ''} Multiple symptom classes detected; verify whether one fault or multiple faults are present.`.trim();
     const boundary = buildVehicleConfigurationBoundary({vin, suppliedVehicle: identity.suppliedForBoundary, resolvedVehicle, vinDecoded: identity.vinDecoded});
     const applicability = applyComponentApplicabilityGuard(finalResult, boundary, {mechanicObservations: []});
     const guarded = applicability.output;

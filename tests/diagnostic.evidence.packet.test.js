@@ -195,10 +195,19 @@ test('historical advisory survives packet rebuild but never enters AI reasoning'
 });
 
  test('symptom conflict assessment distinguishes unknown from evaluated negative and positive', () => {
-  for (const [flag, status] of [[undefined, 'NOT_EVALUATED'], [null, 'NOT_EVALUATED'], [false, 'NOT_DETECTED'], [true, 'DETECTED']]) {
+  for (const [flag, status] of [[undefined, 'NOT_EVALUATED'], [null, 'NOT_EVALUATED'], ['true', 'NOT_EVALUATED'], [1, 'NOT_EVALUATED'], [{}, 'NOT_EVALUATED'], [false, 'NOT_DETECTED'], [true, 'DETECTED']]) {
     const packet = build({symptomTelemetry: {hasMismatchedSignals: flag}});
     assert.equal(packet.symptomConflictAssessment, status);
     assert.equal(packet.contradictions.length, flag === true ? 1 : 0);
     assert.equal(JSON.parse(compactDiagnosticEvidencePacket(packet)).symptomConflictAssessment, status);
+  }
+});
+
+test('lifecycle packet preserves only server-side boolean conflict assessment', () => {
+  const { packetFromDiagnosisRequest } = require('../src/middleware/job.lifecycle.middleware');
+  for (const [flag, expected] of [[true, 'DETECTED'], [false, 'NOT_DETECTED'], [null, 'NOT_EVALUATED'], [undefined, 'NOT_EVALUATED'], ['true', 'NOT_EVALUATED']]) {
+    const packet = packetFromDiagnosisRequest({body: {diagnosticSymptomConflict: true}, diagnosticSymptomConflict: flag}, {result: {symptomTelemetry: {hasMismatchedSignals: true}}});
+    assert.equal(packet.symptomConflictAssessment, expected);
+    assert.equal(packet.contradictions.length, flag === true ? 1 : 0);
   }
 });

@@ -160,7 +160,7 @@ function buildDiagnosticEvidencePacket(input = {}) {
   };
 
   const contradictions = [];
-  if (input.symptomTelemetry?.hasMismatchedSignals) {
+  if (input.symptomTelemetry?.hasMismatchedSignals === true) {
     contradictions.push({ code: 'MULTIPLE_SYMPTOM_CLASSES', detail: 'Observed symptoms span multiple classes; verify whether one fault or multiple faults are present.' });
   }
 
