@@ -224,6 +224,9 @@ router.post('/', async (req, res) => {
       possibleCause: hit.primaryCause
     }));
     if (knownPatternHypotheses.length) executionTrace.log('LOCAL_HYPOTHESES', 'Known patterns supplied as unverified candidates.');
+    req.diagnosticSymptomConflict = typeof symptomTelemetry?.hasMismatchedSignals === 'boolean' ? symptomTelemetry.hasMismatchedSignals : null;
+    req.diagnosticVehicleProfile = localProfile;
+    req.diagnosticPatternEvidence = { matchedPatterns, knownPatternHypotheses };
 
     const evidenceContext = { symptoms: customerSymptomContext.join(' '), mechanicNotices: mechanicContext, obdCodes: targetCodes, keywords };
     let vehicleEvidence = { available: false, oem: { references: [] }, tsbs: { references: [] }, sources: [], errors: [], sourceHealth: null, sourceStatusMessage: '' }; let warmupStatus = { status: 'NOT_STARTED' };
@@ -253,10 +256,7 @@ router.post('/', async (req, res) => {
         priorConfirmedCases = history.priorConfirmedCases || [];
       } catch { executionTrace.log('HISTORY_WARN', 'Optional historical repair advisory unavailable.'); }
     }
-    req.diagnosticSymptomConflict = typeof symptomTelemetry?.hasMismatchedSignals === 'boolean' ? symptomTelemetry.hasMismatchedSignals : null;
     if (responded) return;
-    req.diagnosticVehicleProfile = localProfile;
-    req.diagnosticPatternEvidence = { matchedPatterns, knownPatternHypotheses };
     const evidencePacket = buildDiagnosticEvidencePacket({
       priorConfirmedCases,
       vin,
