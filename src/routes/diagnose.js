@@ -239,7 +239,9 @@ router.post('/', async (req, res) => {
       } catch { executionTrace.log('HISTORY_WARN', 'Optional historical repair advisory unavailable.'); }
     }
     req.diagnosticSymptomConflict = typeof symptomTelemetry?.hasMismatchedSignals === 'boolean' ? symptomTelemetry.hasMismatchedSignals : null;
-    req.deterministicSafetyEvidence = { triggered: localSafetyTriggered === true || !!criticalSafety, notes: [localSafetyTriggered === true ? safetyNotes : '', criticalSafety?.safetyWarning || ''].filter(Boolean).join(' ') };
+    const criticalTagOverrides = tagResult.status === 'CHECKED' ? tagResult.overrides.filter(override => override.severity === 'CRITICAL') : [];
+    const tagSafetyNotes = criticalTagOverrides.map(override => `${override.component}.${override.metric}: ${override.detail || override.action}`).join('; ');
+    req.deterministicSafetyEvidence = { triggered: localSafetyTriggered === true || !!criticalSafety || criticalTagOverrides.length > 0, notes: [localSafetyTriggered === true ? safetyNotes : '', criticalSafety?.safetyWarning || '', tagSafetyNotes].filter(Boolean).join(' ') };
     req.diagnosticVehicleProfile = localProfile;
     req.diagnosticPatternEvidence = { matchedPatterns, knownPatternHypotheses };
     const evidencePacket = buildDiagnosticEvidencePacket({

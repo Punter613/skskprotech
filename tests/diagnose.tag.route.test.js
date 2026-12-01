@@ -84,6 +84,8 @@ test('critical measurements: AI sees them and TAG overrides monitor model answer
     componentData: { brakes: { padThicknessMm: 1.5 }, tires: { treadDepth32nds: 1.5 } }
   }));
   assert.equal(status, 200);
+  assert.equal(packetFrom(capture).deterministic.safetyTriggered, true);
+  assert.match(packetFrom(capture).deterministic.safetyNotes, /brakes\.padThickness/);
   const values = packetFrom(capture).measurements.values;
   assert.equal(values.brakes.padThickness, 1.5);
   assert.equal(values.tires.treadDepth, 1.5);
@@ -98,6 +100,8 @@ test('no measurements: NO_MEASUREMENTS and model answer untouched', { concurrenc
   assert.equal(body.result.tagStatus, 'NO_MEASUREMENTS'); assert.equal(body.result.urgency, 'monitor');
   assert.equal(body.result.safetyRisk, false); assert.equal(body.result.tagOverrides, undefined);
   assert.deepEqual(packetFrom(capture).measurements.values, {});
+  assert.equal(packetFrom(capture).deterministic.safetyTriggered, false);
+  assert.equal(packetFrom(capture).deterministic.safetyNotes, '');
 });
 
 test('in-spec measurements: CHECKED with no overrides', { concurrency: false }, async () => {
