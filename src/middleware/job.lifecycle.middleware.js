@@ -120,7 +120,7 @@ function packetFromDiagnosisRequest(req, payload) {
     mechanicObservations: diagnosisMechanicObservations(body),
     dtcEvidence,
     symptomTelemetry: { hasMismatchedSignals: req.diagnosticSymptomConflict },
-    deterministicProfile: payload?.result?.localVehicleTelemetry || null,
+    deterministicProfile: req.diagnosticVehicleProfile ?? null,
     localSafetyTriggered: req.deterministicSafetyEvidence?.triggered === true,
     safetyNotes: req.deterministicSafetyEvidence?.triggered === true ? req.deterministicSafetyEvidence.notes : '',
     matchedPatterns: req.diagnosticPatternEvidence?.matchedPatterns || [],
