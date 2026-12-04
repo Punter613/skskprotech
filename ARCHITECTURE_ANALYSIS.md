@@ -1,3 +1,5 @@
+> Current status and verified limitations: [SKSK project state](docs/CURRENT_PROJECT_STATE.md) (2026-11-30). This index supersedes older status claims; historical content below is preserved.
+
 # SKSK ProTech — Architecture, As Built
 
 **This document replaces the previous ARCHITECTURE_ANALYSIS.md in full.** The previous version documented a retired product: it presented `/api/full-estimate` as a current route, described a parallel intelligence lane as the "main entry point," and sourced its frontend endpoints from a file that no longer exists. Anyone who built from it would have built on routes that are deleted and guarded against return. Do not use any earlier version of this document as a map.
