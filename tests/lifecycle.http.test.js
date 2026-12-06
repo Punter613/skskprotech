@@ -542,3 +542,15 @@ test('HTTP lifecycle: Verify cannot re-enter or mutate an ESTIMATED lifecycle', 
     assert.deepEqual(after.body.job.verifiedCase, before.body.job.verifiedCase);
   });
 });
+
+test('odometer survives diagnosis and job retrieval as unknown, zero, or observed mileage', async () => {
+  await withServer(async base => {
+    for (const mileage of [undefined, 0, 150000]) {
+      const diagnosed = await post(base, '/api/diagnose', { ...fixture, mileage });
+      assert.equal(diagnosed.status, 200);
+      const recalled = await get(base, `/api/jobs/${diagnosed.body.jobId}`);
+      assert.equal(recalled.status, 200);
+      assert.equal(recalled.body.job.vehicle.mileage, mileage ?? null);
+    }
+  });
+});
