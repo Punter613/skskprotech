@@ -159,7 +159,7 @@ router.post('/', async (req, res) => {
     return res.json({ success: true, result: { ...applyTagOverlay({ ...criticalSafety, notes: [criticalSafety.notes, localSafetyEvidence].filter(Boolean).join(' ') }, tagResult || { status: 'NOT_CHECKED', overrides: [] }), safetyTriage: 'DETERMINISTIC', diagnosisGenerated: false }, traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
   };
   try {
-    const { vin = '', mileage = 0, symptoms = [], customerStates = [], mechanicNotices = [], notes = [], keywords = [], vehicle = {}, laborRate = 65, axleCode = '' } = req.body;
+    const { vin = '', mileage = req.body.vehicle?.mileage, symptoms = [], customerStates = [], mechanicNotices = [], notes = [], keywords = [], vehicle = {}, laborRate = 65, axleCode = '' } = req.body;
     const normalizedDtcEvidence = resolveRequestDtcEvidence(req.body || {});
     const targetCodes = trustedDtcCodes(normalizedDtcEvidence);
     const dtcProvenance = summarizeDtcProvenance(normalizedDtcEvidence);
