@@ -141,6 +141,11 @@ test('one atomic action saves evidence, reassesses, and presents only the fresh 
   assert.equal(result.job.unverifiedDiagnosis.stale, false);
   assert.match(result.job.unverifiedDiagnosis.mostLikelyCause, /driveline/i);
 
+  const summary = result.job.unverifiedDiagnosis.reassessmentSummary;
+  assert.equal(summary.previousCause, job.diagnosis.result.primaryCause);
+  assert.equal(summary.sameLead, false);
+  assert.deepEqual(summary.observations.map(item => item.result), [roadEvidence().result]);
+
   const retry = await atomicUnverifiedDiagnosis(job.jobId, [roadEvidence()], {
     reassessDiagnosisFn: async () => {
       throw new Error('Retry should not need another reassessment');
@@ -150,6 +155,14 @@ test('one atomic action saves evidence, reassesses, and presents only the fresh 
   assert.equal(retry.evidenceReusedCount, 1);
   assert.equal(retry.job.tests.length, 1);
   assert.equal(retry.job.diagnosis.revision, 2);
+  assert.deepEqual(retry.job.unverifiedDiagnosis.reassessmentSummary, summary);
+  const next = await atomicUnverifiedDiagnosis(job.jobId, [roadEvidence('second-observation')], {
+    reassessDiagnosisFn: successfulReassessment
+  });
+  assert.equal(next.job.unverifiedDiagnosis.reassessmentSummary.sameLead, true);
+  assert.equal(next.job.unverifiedDiagnosis.reassessmentSummary.fromRevision, 2);
+  assert.equal(next.job.unverifiedDiagnosis.reassessmentSummary.observations.length, 1);
+
 });
 
 test('reassessment failure after evidence save fails closed and leaves old diagnosis stale', async () => {
