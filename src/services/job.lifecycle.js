@@ -130,6 +130,13 @@ function normalizeCustomer(input = {}) {
   };
 }
 
+function odometer(value) {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  if (String(value).trim() === '') return null;
+  const miles = Number(value);
+  return Number.isSafeInteger(miles) && miles >= 0 ? miles : null;
+}
+
 function normalizeVehicle(input = {}) {
   const vehicle = input.vehicle || input.vehicleInfo || {};
   return {
@@ -139,7 +146,7 @@ function normalizeVehicle(input = {}) {
     trim: vehicle.trim || input.trim || '',
     engine: vehicle.engine || input.engine || '',
     vin: input.vin || vehicle.vin || '',
-    mileage: input.mileage || vehicle.mileage || 0
+    mileage: odometer(input.mileage) ?? odometer(vehicle.mileage)
   };
 }
 
@@ -216,7 +223,7 @@ async function persist(job, shopId = '', { create = false } = {}) {
     vehicle_make: saved.vehicle.make || null,
     vehicle_model: saved.vehicle.model || null,
     vehicle_vin: saved.vehicle.vin || null,
-    mileage: Number(saved.vehicle.mileage) || null,
+    mileage: odometer(saved.vehicle.mileage),
     payload: saved,
     updated_at: nowIso()
   };
@@ -381,7 +388,7 @@ async function createReturnVisit(priorJobId, input = {}, shopId = '') {
     customer: clonePlain(prior.customer || {}),
     vehicle: {
       ...clonePlain(prior.vehicle || {}),
-      mileage: input.mileage ?? prior.vehicle?.mileage ?? 0
+      mileage: odometer(input.mileage) ?? odometer(prior.vehicle?.mileage)
     },
     customerStates: Array.isArray(input.customerStates) ? input.customerStates : [],
     mechanicNotices: Array.isArray(input.mechanicNotices) ? input.mechanicNotices : [],
@@ -598,7 +605,7 @@ function hydrateEstimateInput(job, incoming = {}) {
     customer: { ...job.customer, ...(incoming.customer || {}) },
     vehicle: { ...job.vehicle, ...(incoming.vehicle || {}) },
     vin: incoming.vin || job.vehicle.vin || '',
-    mileage: incoming.mileage || job.vehicle.mileage || 0,
+    mileage: odometer(incoming.mileage) ?? odometer(job.vehicle.mileage),
     customerStates: incoming.customerStates?.length ? incoming.customerStates : job.intake.customerStates,
     mechanicNotices: incoming.mechanicNotices?.length ? incoming.mechanicNotices : job.intake.mechanicNotices,
     obdCodes: incoming.obdCodes?.length ? incoming.obdCodes : job.intake.obdCodes,
