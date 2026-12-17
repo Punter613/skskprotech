@@ -51,9 +51,25 @@ function isInsufficientEvidenceResult(result = {}) {
   return true;
 }
 
+// A server-established provisional safety hold is persistable evidence,
+// never a diagnostic candidate or permission to proceed to commercial work.
+function isProvisionalSafetyHoldResult(result = {}) {
+  return !!result && typeof result === 'object' && !Array.isArray(result) &&
+    result.safetyAuthority === 'DETERMINISTIC_PROVISIONAL_HOLD' &&
+    result.diagnosticStatus === 'SAFETY_TRIAGE_ONLY' &&
+    result.safetyTriage === 'DETERMINISTIC' &&
+    result.diagnosisGenerated === false &&
+    result.driveDisposition === 'DO_NOT_DRIVE' &&
+    result.safetyRisk === true && result.urgency === 'immediate' &&
+    result.repairAuthorized === false &&
+    result.generationFailed !== true && result.parseFailed !== true &&
+    !candidateFromResult(result);
+}
+
 module.exports = {
   INSUFFICIENT_EVIDENCE_STATUS,
   isInsufficientEvidenceResult,
+  isProvisionalSafetyHoldResult,
   INVALID_CANDIDATE_PATTERNS,
   candidateFromResult,
   isValidDiagnosticCandidate,

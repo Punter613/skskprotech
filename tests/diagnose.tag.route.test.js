@@ -26,11 +26,14 @@ const MODEL_SAYS_FINE = JSON.stringify({
   additionalChecks: [], estimatedRepairTime: '0.5 hour', notes: 'Confirm before repair.'
 });
 
-function stubs(capture, { patternHit = null } = {}) {
+function stubs(capture, { patternHit = null, providerError = null, providerDelayMs = 0, providerText = MODEL_SAYS_FINE, localSafety = false } = {}) {
   const realWarmup = require('../src/services/vehicle.warmup');
   return [
     stubModule('../src/services/ai/aiClient', { aiChat: async payload => {
-      capture.payload = payload; return { choices: [{ message: { content: MODEL_SAYS_FINE } }], model: 'test-model' };
+      capture.payload = payload; capture.calls = (capture.calls || 0) + 1;
+      if (providerDelayMs) await new Promise(resolve => setTimeout(resolve, providerDelayMs));
+      if (providerError) throw providerError;
+      return { choices: [{ message: { content: providerText } }], model: 'test-model' };
     }}),
     stubModule('../src/services/vehicle.warmup', {
       resolveVehicleProfile: realWarmup.resolveVehicleProfile,
@@ -41,8 +44,8 @@ function stubs(capture, { patternHit = null } = {}) {
       selectRelevantTsbs: () => []
     }),
     stubModule('../src/services/pipeline.engine', { runDiagnosticPipeline: () => ({
-      type: 'diagnostic_plan', steps: [], profile: null, vinBuildProfile: null, localSafetyTriggered: false,
-      safetyNotes: '', matchedPatterns: [], assemblyData: null, confidence: { percentage: 30, rating: 'LOW' },
+      type: 'diagnostic_plan', steps: [], profile: null, vinBuildProfile: null, localSafetyTriggered: localSafety,
+      safetyNotes: localSafety ? 'Local hydraulic safety finding' : '', matchedPatterns: [], assemblyData: null, confidence: { percentage: 30, rating: 'LOW' },
       symptomTelemetry: { hasMismatchedSignals: false, categories: {}, overlappingClassesCount: 0 }
     })}),
     stubModule('../src/knowledge/vehicle.risk.table', { getVehicleRiskProfile: () => null }),
@@ -56,6 +59,7 @@ async function post(body, opts) {
   delete require.cache[routePath];
   try {
     const router = require('../src/routes/diagnose'); let out;
+    if (opts?.deadlineMs) router.criticalDiagnosisLimits.deadlineMs = opts.deadlineMs;
     await withServer(router, async base => {
       const response = await fetch(`${base}/api/diagnose`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
@@ -125,4 +129,88 @@ test('local-pattern hypothesis reaches AI and independent critical measurement s
   assert.equal(body.result.urgency, 'immediate');
   assert.equal(body.result.tagStatus, 'CHECKED'); assert.equal(body.result.tagOverrides[0].component, 'tires');
   assert.equal(body.result.safetyRisk, true);
+});
+
+
+function assertHold(response) {
+  assert.equal(response.status, 200);
+  const result = response.body.result;
+  assert.equal(result.driveDisposition, 'DO_NOT_DRIVE');
+  assert.equal(result.diagnosisGenerated, false);
+  assert.equal(result.primaryCause, '');
+  assert.equal(result.safetyAuthority, 'DETERMINISTIC_PROVISIONAL_HOLD');
+  assert.equal(result.diagnosticStatus, 'SAFETY_TRIAGE_ONLY');
+  assert.equal(result.safetyTriage, 'DETERMINISTIC');
+  assert.equal(result.safetyRisk, true);
+  assert.equal(result.urgency, 'immediate');
+  assert.equal(result.repairAuthorized, false);
+  assert.match(result.safetyWarning, /professional.*inspection|inspection.*professional/i);
+  assert.match(result.safetyWarning, /tow/i);
+  for (const key of ['repairSteps','proTips','additionalChecks','probability','secondaryCauses']) assert.deepEqual(result[key], []);
+  assert.deepEqual(result.codeExplanations, {});
+  return result;
+}
+
+test('SAF-003: checked critical TAG survives provider quota as a deterministic safety-only hold', async () => {
+  const out = await post(base({componentData:{brakes:{padThicknessMm:1.5}}}), {
+    providerError:Object.assign(new Error('private provider detail'),{status:429})
+  });
+  const result=assertHold(out);
+  assert.equal(result.tagStatus,'CHECKED');assert.equal(result.tagOverrides[0].value,1.5);
+  assert.ok(!JSON.stringify(out.body).includes('private provider detail'));
+  assert.equal(out.capture.calls,1);
+});
+
+test('SAF-003: local deterministic finding survives provider failure even without measurements', async () => {
+  const out=await post(base(),{localSafety:true,providerError:new Error('unavailable')});
+  const result=assertHold(out);
+  assert.equal(result.tagStatus,'NO_MEASUREMENTS');assert.match(result.notes,/Local hydraulic safety finding/);
+  assert.equal(out.capture.calls,1);
+});
+
+test('SAF-003: successful but unsafe model cannot release an established critical TAG hold',async()=>{
+  const model=JSON.stringify({...JSON.parse(MODEL_SAYS_FINE),notes:'Drive home slowly',repairSteps:['Road test at speed'],codeExplanations:{P0300:'Drive on highway'},arbitraryAdvice:'Safe to drive'});
+  const result=assertHold(await post(base({componentData:{tires:{treadDepth32nds:1.5}}}),{providerText:model}));
+  assert.equal(result.tagOverrides[0].component,'tires');
+  assert.doesNotMatch(JSON.stringify(result),/Drive home slowly|Road test at speed|Drive on highway|Safe to drive/);
+});
+
+test('SAF-003: established TAG hold is bounded by existing safety deadline',async()=>{
+  const out=await post(base({componentData:{brakes:{padThicknessMm:1.5}}}),{providerDelayMs:250,deadlineMs:30});
+  const result=assertHold(out);assert.equal(result.tagOverrides[0].value,1.5);
+  assert.equal(out.capture.calls,1);
+  await new Promise(resolve=>setTimeout(resolve,300));
+});
+
+test('SAF-003: invalid model candidate under TAG hold never retries or releases unsafe output',async()=>{
+  const out=await post(base({componentData:{brakes:{padThicknessMm:1.5}}}),{providerText:JSON.stringify({primaryCause:'Manual inspection required',probability:[]})});
+  assertHold(out);assert.equal(out.capture.calls,1);
+});
+
+test('SAF-003: high-only or absent TAG evidence does not establish a critical hold',async()=>{
+  const out=await post(base({componentData:{brakes:{brakeFluidAgeMonths:30}}}));
+  assert.equal(out.status,200);assert.notEqual(out.body.result.driveDisposition,'DO_NOT_DRIVE');
+  assert.equal(out.body.result.primaryCause,'Brake noise requires confirmation');
+  assert.equal(out.body.result.safetyRisk,false);
+  assert.equal(out.body.result.tagStatus,'CHECKED');
+  assert.ok(out.body.result.tagOverrides.some(o=>o.metric==='brakeFluid' && o.severity==='HIGH'));
+  const noEvidence=await post(base(),{providerError:Object.assign(new Error('quota'),{status:429})});
+  assert.equal(noEvidence.status,503);assert.equal(noEvidence.body.code,'PROVIDER_CAPACITY');
+});
+
+test('SAF-003: authority accepts only checked critical TAG and strict local boolean',()=>{
+  const {hasDeterministicSafetyHold}=require('../src/core/orchestrator/safety.authority');
+  assert.equal(hasDeterministicSafetyHold({localSafetyTriggered:'true',safetyRisk:true}),false);
+  assert.equal(hasDeterministicSafetyHold({localSafetyTriggered:true}),true);
+  for(const status of ['ERROR','NOT_CHECKED','NO_MEASUREMENTS']){
+    assert.equal(hasDeterministicSafetyHold({tag:{status,overrides:[{severity:'CRITICAL'}]}}),false);
+  }
+  assert.equal(hasDeterministicSafetyHold({tag:{status:'CHECKED',overrides:[{severity:'CRITICAL'}]}}),true);
+  assert.equal(hasDeterministicSafetyHold({tag:{status:'CHECKED',overrides:[{severity:'HIGH'}]}}),false);
+});
+
+test('SAF-003: combined reported and measured critical evidence retains hazard-specific warning',async()=>{
+ const result=assertHold(await post(base({componentData:{brakes:{padThicknessMm:1.5}}},{customerStates:['brake pedal sinks to floor']})));
+ assert.match(result.safetyWarning,/sinking brake pedal/i);
+ assert.equal(result.tagOverrides[0].value,1.5);
 });
