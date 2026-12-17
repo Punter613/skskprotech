@@ -1,4 +1,4 @@
-> Current status and verified limitations: [SKSK project state](docs/CURRENT_PROJECT_STATE.md) (2026-11-30). This index supersedes older status claims; historical content below is preserved.
+> Current status and verified limitations: [SKSK project state](docs/CURRENT_PROJECT_STATE.md) (2026-12-17). This index supersedes older status claims; historical content below is preserved.
 
 # SKSK ProTech — Architecture, As Built
 
