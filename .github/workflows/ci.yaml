@@ -54,6 +54,9 @@ jobs:
         node scripts/test-estimate-contract.js
         node scripts/test-gemini-fallback.js
 
+    - name: Verify canonical test inventory
+      run: node scripts/check-test-inventory.js
+
     - name: Canonical Repository Test Suite
       run: npm run test:ci
 
