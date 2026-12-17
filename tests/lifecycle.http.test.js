@@ -59,11 +59,12 @@ const estimatePayload = JSON.stringify({
 });
 
 let aiCalls = 0;
+let modelRiskForTest = false;
 stubModule('../src/services/ai/aiClient', {
   aiChat: async payload => {
     aiCalls += 1;
     const prompt = payload?.messages?.map(m => m.content).join('\n') || '';
-    const content = prompt.includes('EVIDENCE LEDGER:') ? estimatePayload : diagnosticPayload;
+    const content = prompt.includes('EVIDENCE LEDGER:') ? estimatePayload : modelRiskForTest ? JSON.stringify({...JSON.parse(diagnosticPayload),safetyRisk:true,notes:'MODEL_ONLY_UNTRUSTED_ADVICE'}) : diagnosticPayload;
     return { choices: [{ message: { content } }], model: 'test-model', _provider: 'test' };
   }
 });
@@ -122,6 +123,7 @@ async function get(base, path) {
 function resetJobs() {
   global.__jobs = {};
   aiCalls = 0;
+  modelRiskForTest = false;
 }
 
 const fixture = {
@@ -609,4 +611,32 @@ test('SAF-001A: reported-only hold persists without a diagnostic candidate or re
     assert.equal(verified.status,409);
     assert.equal((await get(base,`/api/jobs/${jobId}`)).body.status,'TESTING');
   });
+});
+
+
+test('SAF-001B: model precautionary hold persists without falsely claiming deterministic evidence',async()=>{
+ await withServer(async base=>{
+   modelRiskForTest=true;
+   const diagnosed=await post(base,'/api/diagnose',fixture);
+   assert.equal(diagnosed.status,200,JSON.stringify(diagnosed.body));
+   const jobId=diagnosed.body.jobId;
+   const result=diagnosed.body.result;
+   assert.equal(result.safetyAuthority,'MODEL_SIGNAL_PRECAUTIONARY_HOLD');
+   assert.equal(result.safetyTriage,'PRECAUTIONARY');
+   assert.equal(result.driveDisposition,'DO_NOT_DRIVE');
+   assert.equal(result.diagnosisGenerated,false);
+   assert.equal(result.repairAuthorized,false);
+   assert.equal(result.primaryCause,'');
+   assert.match(result.safetyWarning,/not been independently verified/i);
+   assert.doesNotMatch(JSON.stringify(diagnosed.body),/MODEL_ONLY_UNTRUSTED_ADVICE/);
+   const stored=await get(base,`/api/jobs/${jobId}`);
+   assert.deepEqual(stored.body.job.diagnosis.result,result);
+   assert.equal(stored.body.job.diagnosis.evidencePacket.deterministic.safetyTriggered,false);
+   assert.equal((await post(base,`/api/jobs/${jobId}/unverified-diagnosis`,{})).status,409);
+   const recorded=await post(base,`/api/jobs/${jobId}/tests`,confirmingCoilTest());
+   assert.equal(recorded.status,201);
+   const verified=await post(base,`/api/jobs/${jobId}/verify`,{confirmed:true,confirmedCause:CONFIRMED_COIL_FAULT,conclusion:'Fault followed coil',evidenceTestIds:[recorded.body.test.id]});
+   assert.equal(verified.status,409);
+   assert.equal((await get(base,`/api/jobs/${jobId}`)).body.status,'TESTING');
+ });
 });
