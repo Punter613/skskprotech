@@ -26,22 +26,40 @@ function dropCache(modulePath) {
 // src/services/job.lifecycle.js's Supabase branches - the ones the memory
 // tests in confirmed.repair.outcome.test.js never touch at all, which is
 // exactly how the supersession-identity mismatch bug shipped unnoticed.
+const FIXTURE_SHOP = 'shop-outcome-fixture';
+
 function makeFakeSupabase() {
   const serviceJobs = new Map();
   const outcomeEvents = [];
   const feedbackExamples = new Map();
 
+  let beforeRpc;
+  let rpcFailure;
+  const rpcCalls = [];
   function seedJob(jobId, payload) {
-    serviceJobs.set(jobId, { status: payload.status, payload });
+    serviceJobs.set(jobId, { status: payload.status, payload: { shopId: FIXTURE_SHOP, ...payload } });
+  }
+  function mutateStoredJob(jobId, patch) {
+    const job = serviceJobs.get(jobId);
+    job.payload = { ...job.payload, ...patch };
+    job.status = job.payload.status;
   }
 
   const client = {
     async rpc(fnName, params) {
-      if (fnName !== 'record_job_outcome_event') {
+      rpcCalls.push({ fnName, params: { ...params } });
+      if (fnName !== 'record_job_outcome_event_v2') {
         return { data: null, error: { message: `unknown rpc ${fnName}` } };
       }
+      if (beforeRpc) { const hook = beforeRpc; beforeRpc = undefined; hook(); }
+      if (rpcFailure) { const error = rpcFailure; rpcFailure = undefined; return { data: null, error }; }
       const job = serviceJobs.get(params.p_job_id);
-      if (!job) return { data: null, error: { message: `job ${params.p_job_id} not found` } };
+      if (!job || !params.p_shop_id || job.payload.shopId !== params.p_shop_id) {
+        return { data: null, error: { code: 'PT404', message: 'JOB_NOT_FOUND' } };
+      }
+      if (params.p_expected_revision !== (job.payload.revision ?? 0)) {
+        return { data: null, error: { code: 'PT409', message: 'JOB_REVISION_CONFLICT' } };
+      }
 
       const completableFrom = new Set(['VERIFIED', 'ESTIMATED', 'INVOICED']);
       const outcomeFrom = new Set(['REPAIR_COMPLETED', 'OUTCOME_CONFIRMED']);
@@ -82,7 +100,7 @@ function makeFakeSupabase() {
       // Mirrors the real RPC: status column AND embedded payload.status
       // move together, in the same "transaction" (here, the same call).
       job.status = nextStatus;
-      job.payload = { ...job.payload, status: nextStatus };
+      job.payload = { ...job.payload, status: nextStatus, revision: params.p_expected_revision + 1 };
 
       return { data: row, error: null };
     },
@@ -127,7 +145,7 @@ function makeFakeSupabase() {
     }
   };
 
-  return { client, seedJob };
+  return { client, seedJob, mutateStoredJob, rpcCalls, outcomeEvents, beforeNextRpc(fn) { beforeRpc = fn; }, failNextRpc(error) { rpcFailure = error; } };
 }
 
 function freshRequire(modulePath) {
@@ -136,7 +154,8 @@ function freshRequire(modulePath) {
 }
 
 async function withSupabaseBackedApp(fn) {
-  const { client, seedJob } = makeFakeSupabase();
+  const fixture = makeFakeSupabase();
+  const { client, seedJob } = fixture;
   const unstubDb = stubModule('../src/db', { supabase: client });
 
   // Force every module in the chain to re-require '../db' now that it's
@@ -155,6 +174,8 @@ async function withSupabaseBackedApp(fn) {
 
   const app = express();
   app.use(express.json());
+  // Simulate the authenticated server-side context; body fields cannot set it.
+  app.use((req, res, next) => { req.shopId = FIXTURE_SHOP; next(); });
   app.use('/api/jobs', jobsRouter);
   app.use((err, req, res, next) => res.status(err.statusCode || 500).json({ success: false, error: err.message }));
 
@@ -163,7 +184,7 @@ async function withSupabaseBackedApp(fn) {
   const base = `http://127.0.0.1:${server.address().port}`;
 
   try {
-    await fn({ base, seedJob, jobLifecycle });
+    await fn({ base, seedJob, jobLifecycle, ...fixture });
   } finally {
     server.close();
     unstubDb();
@@ -190,53 +211,7 @@ async function get(base, path) {
   return { status: res.status, body: await res.json() };
 }
 
-function verifiedJobPayload(jobId) {
-  const { buildDiagnosticEvidencePacket } = require('../src/core/evidence/diagnostic.evidence.packet');
-  const { buildVerifiedCase } = require('../src/core/evidence/verified.case');
-
-  const evidencePacket = buildDiagnosticEvidencePacket({
-    vin: 'KNDJC735785123456',
-    mileage: 150000,
-    vehicle: { year: 2008, make: 'Kia', model: 'Sorento', engine: '3.8L', drivetrain: '4WD' },
-    customerObservations: ['bump on accelerator release'],
-    mechanicObservations: ['CV axles replaced'],
-    dtcs: ['P0300'],
-    evidenceAvailable: true
-  });
-
-  const confirmedCause = 'Worn outer CV joint';
-  const job = {
-    jobId,
-    status: 'VERIFIED',
-    vehicle: { year: 2008, make: 'Kia', model: 'Sorento' },
-    diagnosis: {
-      result: { primaryCause: confirmedCause, probability: [{ cause: confirmedCause, likelihood: 80 }] },
-      evidencePacket,
-      revision: 1
-    },
-    tests: [{
-      id: 'T1',
-      name: 'Axle rotation test',
-      result: 'clicking on turn',
-      evidenceRole: 'CONFIRMS',
-      confirmedFault: confirmedCause,
-      recordedAt: '2026-08-15T00:00:00.000Z'
-    }],
-    verification: {
-      confirmed: true,
-      confirmedCause,
-      conclusion: 'Clicking isolated to CV joint',
-      evidenceTestIds: ['T1'],
-      diagnosisRevision: 1,
-      notes: '',
-      verifiedAt: '2026-08-15T00:01:00.000Z'
-    },
-    estimate: null,
-    invoice: null
-  };
-  job.verifiedCase = buildVerifiedCase(job);
-  return job;
-}
+const { verifiedJobPayload } = require('./fixtures/verified.outcome.job');
 
 test('Supabase path: REPAIR_COMPLETED -> OUTCOME -> corrected OUTCOME -> reload resolves to the correction, not the original', async () => {
   await withSupabaseBackedApp(async ({ base, seedJob }) => {
@@ -304,5 +279,52 @@ test('Supabase path: outcome ingestion reaches the learning corpus, and a correc
     // correction, not the superseded original.
     assert.equal(forThisJob.length, 1);
     assert.equal(forThisJob[0].mechanicAssessment.diagnosisCorrect, 'correct');
+  });
+});
+
+test('outcome HTTP writes send trusted scope and original revision, then reject stale durable snapshot', async () => {
+  await withSupabaseBackedApp(async ({ base, seedJob, beforeNextRpc, mutateStoredJob, rpcCalls, outcomeEvents }) => {
+    const jobId = 'DB013-STALE-OUTCOME';
+    seedJob(jobId, { ...verifiedJobPayload(jobId), revision: 7 });
+    beforeNextRpc(() => mutateStoredJob(jobId, { revision: 8 }));
+    const rejected = await post(base, `/api/jobs/${jobId}/repair-completed`, {
+      completedBy: 'mechanic', shopId: 'foreign-shop', expectedRevision: 8
+    });
+    assert.equal(rejected.status, 409);
+    assert.equal(rejected.body.code, 'JOB_REVISION_CONFLICT');
+    assert.equal(rpcCalls.length, 1);
+    assert.equal(rpcCalls[0].fnName, 'record_job_outcome_event_v2');
+    assert.equal(rpcCalls[0].params.p_shop_id, FIXTURE_SHOP);
+    assert.equal(rpcCalls[0].params.p_expected_revision, 7);
+    assert.equal(outcomeEvents.length, 0);
+    const reloaded = await get(base, `/api/jobs/${jobId}`);
+    assert.equal(reloaded.body.job.revision, 8);
+    const completed = await post(base, `/api/jobs/${jobId}/repair-completed`, { completedBy: 'mechanic' });
+    assert.equal(completed.status, 201, JSON.stringify(completed.body));
+    assert.equal(rpcCalls[1].params.p_expected_revision, 8);
+    assert.equal(outcomeEvents.length, 1);
+  });
+});
+
+test('outcome HTTP writes deny a tenant reassigned after cache read; never expose DB details or use legacy fallback', async () => {
+  await withSupabaseBackedApp(async ({ base, seedJob, beforeNextRpc, mutateStoredJob, failNextRpc, rpcCalls, outcomeEvents }) => {
+    const jobId = 'DB013-TENANT-DRIFT';
+    seedJob(jobId, { ...verifiedJobPayload(jobId), revision: 3 });
+    beforeNextRpc(() => mutateStoredJob(jobId, { shopId: 'foreign-shop' }));
+    const denied = await post(base, `/api/jobs/${jobId}/repair-completed`, {});
+    assert.equal(denied.status, 404);
+    assert.equal(denied.body.error, 'Job not found');
+    assert.equal(outcomeEvents.length, 0);
+    assert.equal((await get(base, `/api/jobs/${jobId}`)).status, 404);
+    const second = 'DB013-MISSING-V2';
+    seedJob(second, { ...verifiedJobPayload(second), revision: 4 });
+    failNextRpc({ code: 'PGRST202', message: 'internal schema detail must not escape' });
+    const unavailable = await post(base, `/api/jobs/${second}/repair-completed`, {});
+    assert.equal(unavailable.status, 503);
+    assert.equal(unavailable.body.error, 'Persistent outcome storage is unavailable');
+    assert.equal(unavailable.body.code, 'PERSISTENCE_WRITE_FAILED');
+    assert.equal(outcomeEvents.length, 0);
+    assert.equal(rpcCalls.length, 2);
+    assert.ok(rpcCalls.every(call => call.fnName === 'record_job_outcome_event_v2'));
   });
 });

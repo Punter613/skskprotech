@@ -45,7 +45,7 @@ test('outcome-event service rejects a foreign shop before event storage', async 
     fingerprint: 'fp-1',
     performedRepair: {}
   };
-  await assert.rejects(() => outcomes.recordOutcomeEvent(event, 'shop-b'), /not found/);
+  await assert.rejects(() => outcomes.recordOutcomeEvent(event, 'shop-b', 1), /not found/);
   assert.deepEqual(await outcomes.getJobOutcomeEvents('TENANT-JOB-4', 'shop-b'), []);
   assert.deepEqual(global.__jobOutcomeEvents, {});
 });
@@ -61,7 +61,7 @@ test('successful in-memory outcome transition updates only the owning shop cache
     fingerprint: 'fp-tenant-5',
     performedRepair: {}
   };
-  await outcomes.recordOutcomeEvent(event, 'shop-a');
+  await outcomes.recordOutcomeEvent(event, 'shop-a', (await lifecycle.getJob(job.jobId, 'shop-a')).revision);
   assert.equal((await lifecycle.getJob(job.jobId, 'shop-a')).status, 'REPAIR_COMPLETED');
   assert.equal(await lifecycle.getJob(job.jobId, 'shop-b'), null);
   assert.equal((await outcomes.getJobOutcomeEvents(job.jobId, 'shop-a')).length, 1);
@@ -121,13 +121,39 @@ test('outcome transitions advance revision and reject stale lifecycle patches', 
   const job = await lifecycle.createJob({jobId:'OUTCOME-REVISION'},shop);
   await lifecycle.patchJob(job.jobId,{status:'TESTING'},shop);
   const verified = await lifecycle.patchJob(job.jobId,{status:'VERIFIED'},shop);
-  await outcomes.recordOutcomeEvent({jobId:job.jobId,eventType:'REPAIR_COMPLETED',fingerprint:'completion'},shop);
+  await outcomes.recordOutcomeEvent({jobId:job.jobId,eventType:'REPAIR_COMPLETED',fingerprint:'completion'},shop,verified.revision);
   const completed = await lifecycle.getJob(job.jobId,shop);
   assert.equal(completed.revision,verified.revision+1);
   await assert.rejects(lifecycle.patchJob(job.jobId,{status:'VERIFIED'},shop,{expectedRevision:verified.revision}),{code:'JOB_REVISION_CONFLICT'});
-  await outcomes.recordOutcomeEvent({jobId:job.jobId,eventType:'OUTCOME_RECORDED',fingerprint:'outcome'},shop);
+  await outcomes.recordOutcomeEvent({jobId:job.jobId,eventType:'OUTCOME_RECORDED',fingerprint:'outcome'},shop,completed.revision);
   const confirmed = await lifecycle.getJob(job.jobId,shop);
   assert.equal(confirmed.revision,completed.revision+1);
   assert.equal(confirmed.status,'OUTCOME_CONFIRMED');
   await assert.rejects(lifecycle.patchJob(job.jobId,{status:'REPAIR_COMPLETED'},shop,{expectedRevision:completed.revision}),{code:'JOB_REVISION_CONFLICT'});
+});
+
+test('same-revision memory outcome writers cannot both append, including corrections', async () => {
+  const shop = 'shop-race';
+  const job = await lifecycle.createJob({ jobId: 'OUTCOME-RACE' }, shop);
+  await lifecycle.patchJob(job.jobId, { status: 'TESTING' }, shop);
+  const verified = await lifecycle.patchJob(job.jobId, { status: 'VERIFIED' }, shop);
+  await outcomes.recordOutcomeEvent({ jobId: job.jobId, eventType: 'REPAIR_COMPLETED', fingerprint: 'completion' }, shop, verified.revision);
+  const completed = await lifecycle.getJob(job.jobId, shop);
+  const event = { jobId: job.jobId, eventType: 'OUTCOME_RECORDED' };
+  await assert.rejects(outcomes.recordOutcomeEvent(event, shop), { code: 'JOB_REVISION_CONFLICT' });
+  const results = await Promise.allSettled(['one', 'two'].map(fingerprint =>
+    outcomes.recordOutcomeEvent({ ...event, fingerprint }, shop, completed.revision)));
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(results.filter(r => r.status === 'rejected' && r.reason.code === 'JOB_REVISION_CONFLICT').length, 1);
+  assert.equal((await outcomes.getJobOutcomeEvents(job.jobId, shop)).length, 2);
+  assert.equal((await lifecycle.getJob(job.jobId, shop)).revision, completed.revision + 1);
+});
+
+test('outcome revision parser accepts only safe nonnegative integer snapshots', () => {
+  assert.equal(outcomes.outcomeRevision({}), 0);
+  assert.equal(outcomes.outcomeRevision({ revision: null }), 0);
+  assert.equal(outcomes.outcomeRevision({ revision: 7 }), 7);
+  for (const revision of ['7', -1, 1.5, true, Number.MAX_SAFE_INTEGER]) {
+    assert.throws(() => outcomes.outcomeRevision({ revision }), { code: 'JOB_REVISION_CONFLICT' });
+  }
 });
