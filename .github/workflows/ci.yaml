@@ -2,10 +2,13 @@ name: SKSK ProTech Integration Pipeline
 
 on:
   push:
-    branches: [ main, chore/improve-writing ]
+    branches: [ main ]
   pull_request:
     branches: [ main ]
     types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
 
 jobs:
   verify-and-build:

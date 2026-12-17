@@ -2,50 +2,55 @@ name: SKSK Runtime Hygiene Gate
 
 on:
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened]
     paths:
       - 'api/RUNTIME_HYGIENE_*.md'
       - '.github/workflows/runtime-hygiene.yaml'
 
+permissions:
+  contents: read
+
 jobs:
   runtime-hygiene:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 15
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - name: Wait for exact Render preview head
+      - name: Require same-repository pull request targeting main
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PREVIEW_URL: https://p613-backend-pr-${{ github.event.pull_request.number }}.onrender.com
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           set -euo pipefail
-          matched=0
-          for attempt in $(seq 1 48); do
-            code="$(curl --connect-timeout 5 --max-time 10 -sS -o /tmp/health.json -w '%{http_code}' "$PREVIEW_URL/health" || true)"
-            if [ "$code" = "200" ]; then
-              if HEAD_SHA="$HEAD_SHA" node - <<'NODE'
-          const fs = require('fs');
-          const health = JSON.parse(fs.readFileSync('/tmp/health.json', 'utf8'));
-          if (health?.ok === true && health?.preview?.commit === process.env.HEAD_SHA) process.exit(0);
-          process.exit(1);
+          test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - name: Checkout exact PR head
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Start exact-head CI backend
+        uses: ./.github/actions/ci-runtime
+        with:
+          db-key: ${{ secrets.SKSK_CI_SUPABASE_SERVICE_ROLE_KEY }}
+          groq-key: ${{ secrets.SKSK_CI_GROQ_API_KEY }}
+          google-key: ${{ secrets.SKSK_CI_GOOGLE_API_KEY }}
+      - name: Independently verify exact runtime identity
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$PREVIEW_URL" = "http://127.0.0.1:3000"
+          curl -fsS --max-time 10 "$PREVIEW_URL/health" -o /tmp/hygiene-health.json
+          node - <<'NODE'
+          const assert = require('node:assert/strict');
+          const health = require('/tmp/hygiene-health.json');
+          assert.equal(health.ok, true);
+          assert.equal(health.db, 'connected');
+          assert.equal(health.preview?.commit, process.env.HEAD_SHA);
+          assert.equal(health.preview?.service, 'ci-' + process.env.GITHUB_RUN_ID + '-' + process.env.GITHUB_JOB);
           NODE
-              then
-                matched=1
-                break
-              fi
-            fi
-            echo "Preview not on exact head yet (attempt $attempt/48, HTTP $code)."
-            sleep 5
-          done
-          if [ "$matched" != "1" ]; then
-            echo "Render preview never reached exact PR head $HEAD_SHA"
-            cat /tmp/health.json 2>/dev/null || true
-            exit 1
-          fi
-          cat /tmp/health.json
 
       - name: Verify mechanic-facing root still serves
-        env:
-          PREVIEW_URL: https://p613-backend-pr-${{ github.event.pull_request.number }}.onrender.com
         run: |
           set -euo pipefail
           code="$(curl --connect-timeout 5 --max-time 20 -sS -o /tmp/root.html -w '%{http_code}' "$PREVIEW_URL/")"
@@ -54,44 +59,32 @@ jobs:
           test "$bytes" -gt 500
           echo "Root served HTTP $code, bytes=$bytes"
 
-      - name: Verify intelligence route still loads
-        env:
-          PREVIEW_URL: https://p613-backend-pr-${{ github.event.pull_request.number }}.onrender.com
+      - name: Verify retired intelligence health and live learning route contracts
         run: |
           set -euo pipefail
-          code="$(curl --connect-timeout 5 --max-time 20 -sS -o /tmp/intelligence-health.json -w '%{http_code}' "$PREVIEW_URL/api/intelligence/health")"
-          cat /tmp/intelligence-health.json
-          HTTP_CODE="$code" node - <<'NODE'
-          const fs = require('fs');
-          const body = JSON.parse(fs.readFileSync('/tmp/intelligence-health.json', 'utf8'));
-          const code = Number(process.env.HTTP_CODE);
-          if (!body || typeof body !== 'object') process.exit(1);
-          if (body.code === 'ORCHESTRATOR_UNAVAILABLE') {
-            console.error('Intelligence orchestrator failed to load');
-            process.exit(1);
-          }
-          if (code === 200) {
-            console.log('Intelligence health returned HTTP 200');
-            process.exit(0);
-          }
-          if (code === 503 && body.code === 'ORCHESTRATOR_HEALTH_UNAVAILABLE') {
-            console.log('Intelligence route loaded; orchestrator has no health() method on current baseline');
-            process.exit(0);
-          }
-          console.error(`Unexpected intelligence health response: HTTP ${code} ${JSON.stringify(body)}`);
-          process.exit(1);
+          test -n "$SKSK_PREVIEW_API_KEY"
+          code="$(curl --connect-timeout 5 --max-time 20 -sS -o /tmp/learning-denied.json -w '%{http_code}' "$PREVIEW_URL/api/intelligence/guard-catches")"
+          test "$code" = "401"
+          code="$(curl --connect-timeout 5 --max-time 20 -sS -H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY" -o /tmp/intelligence-health.json -w '%{http_code}' "$PREVIEW_URL/api/intelligence/health")"
+          test "$code" = "404"
+          code="$(curl --connect-timeout 5 --max-time 20 -sS -H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY" -o /tmp/guard-catches.json -w '%{http_code}' "$PREVIEW_URL/api/intelligence/guard-catches")"
+          test "$code" = "200"
+          node - <<'NODE'
+          const assert = require('node:assert/strict');
+          assert.deepEqual(require('/tmp/intelligence-health.json'), {success:false,error:'Not found'});
+          const body = require('/tmp/guard-catches.json');
+          assert.equal(body.status, 'SUCCESS');
+          assert.ok(Array.isArray(body.catches));
+          assert.equal(body.count, body.catches.length);
           NODE
 
       - name: Verify live Translate route survived service cleanup
-        env:
-          PREVIEW_URL: https://p613-backend-pr-${{ github.event.pull_request.number }}.onrender.com
         run: |
           set -euo pipefail
           code="$(curl --connect-timeout 5 --max-time 45 -sS -o /tmp/translate.json -w '%{http_code}' \
-            -X POST -H 'Content-Type: application/json' \
+            -X POST -H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY" -H 'Content-Type: application/json' \
             --data '{"text":"clunk when turning left at full steering lock"}' \
             "$PREVIEW_URL/api/translate")"
-          cat /tmp/translate.json
           test "$code" = "200"
           node - <<'NODE'
           const fs = require('fs');
@@ -101,21 +94,18 @@ jobs:
           console.log(`Translate route passed: keywords=${body.keywords.length}`);
           NODE
 
-      - name: Verify live Parts router survived legacy eBay cleanup
-        env:
-          PREVIEW_URL: https://p613-backend-pr-${{ github.event.pull_request.number }}.onrender.com
+      - name: Verify retired procurement routes remain unreachable
         run: |
           set -euo pipefail
-          code="$(curl --connect-timeout 5 --max-time 20 -sS -o /tmp/parts.json -w '%{http_code}' \
-            -X POST -H 'Content-Type: application/json' \
-            --data '{"year":2008,"make":"Kia","model":"Sorento","partType":"brake pads"}' \
-            "$PREVIEW_URL/api/parts/search")"
-          cat /tmp/parts.json
-          test "$code" = "200"
-          node - <<'NODE'
-          const fs = require('fs');
-          const body = JSON.parse(fs.readFileSync('/tmp/parts.json', 'utf8'));
-          if (body?.success !== true) process.exit(1);
-          if (!Array.isArray(body?.results) || body.results.length < 1) process.exit(1);
-          console.log(`Parts route passed: results=${body.results.length}`);
-          NODE
+          for route in /api/parts/search /api/scrape /api/buyer/evaluate /api/parts-lookup /api/payments/procure-parts; do
+            for auth in none valid invalid; do
+              headers=()
+              case "$auth" in
+                valid) headers=(-H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY");;
+                invalid) headers=(-H "X-SKSK-API-Key: synthetic-invalid-key");;
+              esac
+              code="$(curl --connect-timeout 5 --max-time 20 -sS -o /tmp/retired.json -w '%{http_code}' "${headers[@]}" -X POST -H 'Content-Type: application/json' --data '{}' "$PREVIEW_URL$route")"
+              test "$code" = "404"
+              node -e 'require("node:assert/strict").deepEqual(require("/tmp/retired.json"),{success:false,error:"Not found"})'
+            done
+          done
