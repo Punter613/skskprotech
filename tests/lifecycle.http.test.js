@@ -580,3 +580,33 @@ test('SAF-003: persisted provisional safety hold is not a diagnostic candidate',
     assert.equal((await get(base,`/api/jobs/${jobId}`)).body.status,'TESTING');
   });
 });
+
+
+test('SAF-001A: reported-only hold persists without a diagnostic candidate or request-derived advice', async () => {
+  await withServer(async base => {
+    const marker='UNTRUSTED_CONFIG_INSTRUCTION';
+    const diagnosed=await post(base,'/api/diagnose',{...fixture,
+      vehicle:{...fixture.vehicle,engine:marker},customerStates:['brake pedal sinks to floor']});
+    assert.equal(diagnosed.status,200,JSON.stringify(diagnosed.body));
+    const jobId=diagnosed.body.jobId;
+    assert.ok(jobId);
+    const result=diagnosed.body.result;
+    assert.equal(result.safetyAuthority,'DETERMINISTIC_REPORTED_HOLD');
+    assert.equal(result.driveDisposition,'DO_NOT_DRIVE');
+    assert.equal(result.repairAuthorized,false);
+    assert.equal(result.diagnosisGenerated,false);
+    assert.equal(result.primaryCause,'');
+    assert.deepEqual(result.probability,[]);
+    assert.deepEqual(result.repairSteps,[]);
+    assert.doesNotMatch(JSON.stringify(diagnosed.body),/UNTRUSTED_CONFIG_INSTRUCTION/);
+    const persisted=await get(base,`/api/jobs/${jobId}`);
+    assert.deepEqual(persisted.body.job.diagnosis.result,result);
+    assert.equal(persisted.body.job.diagnosis.evidencePacket.deterministic.safetyTriggered,true);
+    assert.equal((await post(base,`/api/jobs/${jobId}/unverified-diagnosis`,{})).status,409);
+    const recorded=await post(base,`/api/jobs/${jobId}/tests`,confirmingCoilTest());
+    assert.equal(recorded.status,201);
+    const verified=await post(base,`/api/jobs/${jobId}/verify`,{confirmed:true,confirmedCause:CONFIRMED_COIL_FAULT,conclusion:'Fault followed coil',evidenceTestIds:[recorded.body.test.id]});
+    assert.equal(verified.status,409);
+    assert.equal((await get(base,`/api/jobs/${jobId}`)).body.status,'TESTING');
+  });
+});
