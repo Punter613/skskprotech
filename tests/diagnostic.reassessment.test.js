@@ -234,3 +234,17 @@ test('new critical observations lock reassessment even without a previous lock',
   assert.equal(result.repairAuthorized,false);
   assert.match(result.safetyWarning,/tow/i);
 });
+
+
+test('SAF-002.2: new throttle observations in recorded tests establish reassessment lock',()=>{
+ const job=sorentoJob();
+ job.tests.push({result:'gas pedal stuck down'});
+ const result=sanitizeReassessment(job,job.diagnosis.result,{primaryCause:'Possible throttle fault',repairAuthorized:true,recommendedTests:['Road test at speed'],notes:'UNTRUSTED_THROTTLE_ADVICE'});
+ assert.equal(result.driveDisposition,'DO_NOT_DRIVE');
+ assert.equal(result.repairAuthorized,false);
+ assert.equal(result.diagnosisGenerated,false);
+ assert.equal(result.diagnosticStatus,'SAFETY_TRIAGE_ONLY');
+ assert.match(result.safetyWarning,/unintended acceleration/i);
+ assert.match(result.safetyWarning,/neutral/i);
+ assert.doesNotMatch(JSON.stringify(result),/Road test at speed|UNTRUSTED_THROTTLE_ADVICE/);
+});

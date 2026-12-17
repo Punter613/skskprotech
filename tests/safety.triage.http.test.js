@@ -19,6 +19,7 @@ test('independent safety triage returns bounded non-persistent results', async (
     for (const observations of [
       ...['engine light flashing','SES flashing','no brakes','brakes went out','pedal goes to floor','car on fire','fuel leaking','steam from hood','zero oil pressure','lost steering'].map(text=>({symptoms:[text]})),
       ...['check engine light flickering','brake pedal slowly drops','smoke pouring from under the hood','gas pouring from tank','engine is overheating','steam from under the hood','temp gauge in the red','oil light is on','oil pressure dropped','steering wheel locked, cannot turn it'].map(text=>({symptoms:[text]})),
+      ...['stuck throttle','gas pedal stuck down','car accelerates on its own','accelerator pedal will not return'].map(text=>({symptoms:[text]})),
       {symptoms:['Check engine light flashing']},
       {notes:['Brake pedal sinks to the floor']},
       {symptoms:['Flashing CEL'], mechanicNotices:['Brake pedal sinking']}
@@ -34,6 +35,9 @@ test('independent safety triage returns bounded non-persistent results', async (
       assert.deepEqual(body.result.repairSteps,[]);
       assert.equal(body.jobId,undefined);
       assert.equal(body.estimate,undefined);
+    }
+    for(const text of ['no stuck throttle','throttle stuck last year and repaired','throttle position sensor code P0121']) {
+      const negative=await post({symptoms:[text]});assert.equal(negative.status,200);assert.equal(negative.body.triggered,false,text);assert.equal(negative.body.result,null);
     }
     const normal = await post({symptoms:['Check engine light steady, not flashing']});
     assert.equal(normal.body.triggered,false);

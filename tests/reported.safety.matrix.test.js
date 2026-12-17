@@ -127,3 +127,72 @@ test('SAF-002.1 retains independent current hazard when a different class is den
    assert.deepEqual(classes(phrase).classes.sort(),expected.sort(),phrase);
  }
 });
+
+// Newly authored throttle probes; not the three unavailable original audit rows.
+const throttlePositive = [
+ 'stuck throttle','throttle stuck open','throttle is sticking open',
+ 'gas pedal stuck down','accelerator pedal is stuck','accelerator sticks',
+ 'accelerator pedal will not return','gas pedal won’t return to idle',
+ 'throttle does not close','throttle stays open',
+ 'unintended acceleration','uncommanded acceleration',
+ 'car accelerates on its own','vehicle accelerated by itself',
+ 'car keeps accelerating after I let off the gas',
+ 'engine keeps revving after releasing the accelerator',
+ 'gas pedal trapped under floor mat','accelerator pedal jammed down',
+ 'accelerator stuck yesterday','throttle stuck last year and repaired but throttle is stuck again',
+ 'throttle valve stuck open','accelerator pedal does not return','truck accelerates without pressing the gas pedal','uncontrolled acceleration'
+];
+const throttleNegative = [
+ 'no stuck throttle','never had unintended acceleration','throttle is not stuck',
+ 'accelerator pedal never sticks','gas pedal is not sticking',
+ 'no evidence of a stuck accelerator','unintended acceleration ruled out',
+ 'checked for stuck throttle','what if the accelerator sticks?',
+ 'throttle stuck last year and repaired','accelerator stuck years ago and resolved',
+ 'previous vehicle had unintended acceleration and was repaired',
+ 'throttle body dirty','throttle position sensor code P0121','high idle',
+ 'engine revs normally when pressing the accelerator',
+ 'accelerator pedal returns normally','gas pedal sticks out from the floor',
+ 'slow acceleration','car hesitates on acceleration',
+ 'transmission slipping a little when cold','slight vibration at 70 mph, wheels tight',
+ 'cruise control maintains speed','accelerator pedal falls to floor',
+ 'stuck throttle position sensor','throttle stuck closed','no issues with stuck throttle',
+ 'gas pedal does not return a voltage','never experienced uncontrolled acceleration',
+ 'unintended acceleration was not reproduced','gas pedal sticks out','no signs of a stuck accelerator'
+];
+test('SAF-002.2 throttle: explicit uncontrolled acceleration, paired negative controls and fixed emergency packet',()=>{
+ const failures=[];let positive=0,negative=0;
+ for(const phrase of throttlePositive){
+  const {result,classes:actual}=classes(phrase);
+  if(actual.length!==1||actual[0]!=='throttleLoss'){failures.push({phrase,actual});continue;}
+  positive++;
+  const packet=criticalSafetyResult(result);
+  assert.equal(packet.driveDisposition,'DO_NOT_DRIVE');
+  assert.equal(packet.repairAuthorized,false);
+  assert.equal(packet.diagnosisGenerated,false);
+  assert.deepEqual(packet.repairSteps,[]);
+  assert.match(packet.safetyWarning,/unintended acceleration/i);
+  assert.match(packet.safetyWarning,/neutral/i);
+  assert.match(packet.safetyWarning,/firm.*steady/i);
+  assert.match(packet.safetyWarning,/once stopped/i);
+  assert.match(packet.safetyWarning,/tow/i);
+ }
+ for(const phrase of throttleNegative){
+  const {result,classes:actual}=classes(phrase);
+  if(result.triggered)failures.push({phrase,actual});else negative++;
+ }
+ console.log('SAF-002.2 throttle scoped matrix:',JSON.stringify({positive,totalPositive:throttlePositive.length,negative,totalNegative:throttleNegative.length}));
+ assert.deepEqual(failures,[]);
+});
+
+test('SAF-002.2 throttle: mixed independent hazards and explicit recurrence',()=>{
+ for(const [phrase,expected] of [
+  ['no stuck throttle, fuel leaking',['fuelLeak']],
+  ['no fuel leak and throttle stuck open',['throttleLoss']],
+  ['no stuck throttle but gas pedal stuck down',['throttleLoss']],
+  ['no stuck throttle and car accelerates on its own',['throttleLoss']],
+  ['throttle stuck last year and repaired; accelerator sticks today',['throttleLoss']],
+  ['throttle stuck open, brakes went out',['throttleLoss','sinkingBrake']],
+  ['car on fire, accelerator stuck',['fire','throttleLoss']],
+  ['throttle stuck last year and repaired, oil light is on',['oilPressure']]
+ ]) assert.deepEqual(classes(phrase).classes.sort(),expected.sort(),phrase);
+});

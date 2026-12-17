@@ -749,3 +749,28 @@ test('SAF-001A: full locked route payload is invariant across valid hostile and 
     });
   } finally {delete require.cache[routePath];restores.reverse().forEach(restore => restore());}
 });
+
+
+test('SAF-002.2: throttle report locks Diagnose before any provider or vehicle evidence dispatch',async()=>{
+ const capture={quotaError:true};
+ const restores=stubs(capture);
+ const routePath=require.resolve('../src/routes/diagnose');
+ delete require.cache[routePath];
+ try {
+  await withServer(require(routePath),async base=>{
+   for(const field of ['symptoms','customerStates','mechanicNotices','notes']){
+    const request=baseRequest({vin:'',vehicle:{year:2010,make:'Ford',model:'F-150'},symptoms:[],customerStates:[],mechanicNotices:[],notes:[],dtcEvidence:[],[field]:['gas pedal stuck down']});
+    const {status,body}=await postDiagnose(base,request);
+    assert.equal(status,200,field);
+    assertSafetyOnly(body,/unintended acceleration/i);
+    assert.equal(body.result.repairAuthorized,false);
+    assert.equal(body.result.safetyAuthority,'DETERMINISTIC_REPORTED_HOLD');
+    assert.match(body.result.safetyWarning,/neutral/i);
+    assert.equal(capture.aiCalls||0,0);
+    assert.equal(capture.evidenceStarted,undefined);
+    assert.equal(capture.pipelineInput,undefined);
+   }
+   assert.equal(capture.savedSafety.triggered,true);
+  },capture);
+ } finally {delete require.cache[routePath];restores.reverse().forEach(restore=>restore());}
+});
