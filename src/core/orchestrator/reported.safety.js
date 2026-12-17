@@ -81,6 +81,49 @@ function matchesCoveredClassExpansion(key, clause) {
   return true;
 }
 
+// Distinct reported loss-of-throttle-control class. Match affirmative
+// symptoms, not a generic throttle code, poor acceleration or high idle.
+// Scope exclusions to the matched phrase; a separate affirmative report
+// must not disappear because another observation is denied or repaired.
+const throttleSubject = '(?:throttle(?: valve| plate)?|accelerator(?: pedal)?|gas pedal)';
+const throttlePatterns = [
+  new RegExp('\\b(?:stuck|sticking|jammed)\\s+' + throttleSubject + '\\b(?!\\s+(?:position sensor|sensor|code|closed)\\b)', 'gi'),
+  new RegExp('\\b' + throttleSubject + '\\s+(?:(?:is|was|keeps?|gets?|got|remains?)\\s+)?(?:stuck|stick(?:s|ing)?|jammed|trapped)(?!\\s+(?:out|closed)\\b)\\b', 'gi'),
+  new RegExp('\\b' + throttleSubject + '\\s+(?:(?:will|would|does|did|can)\\s+not|won\\x27t|wouldn\\x27t|doesn\\x27t|didn\\x27t|can\\x27t|cannot)\\s+(?:return|close|release)\\b(?!\\s+(?:a\\s+)?(?:signal|voltage|reading|code)\\b)', 'gi'),
+  /\bthrottle(?: valve| plate)?\s+(?:stays?|remains?|held)\s+open\b/gi,
+  /\b(?:unintended|uncommanded|uncontrolled|unexpected)\s+acceleration\b/gi,
+  /\b(?:car|truck|vehicle|suv)\s+(?:(?:is|was|keeps?)\s+)?accelerat(?:es|ed|ing)\s+(?:on (?:its|her|his) own|by itself|without (?:pressing|touching) (?:the )?(?:gas|accelerator)(?: pedal)?)\b/gi,
+  /\b(?:car|truck|vehicle|suv)\s+(?:keeps?|continues?)\s+accelerat(?:ing|e)\s+after\s+(?:(?:i|we|driver|the driver)\s+)?(?:let(?:ting)? off|releas(?:e|ed|ing)|lift(?:ed|ing)? off)\s+(?:the )?(?:gas|accelerator)(?: pedal)?\b/gi,
+  /\bengine\s+(?:keeps?|continues?)\s+revving\s+after\s+(?:(?:i|we|driver|the driver)\s+)?(?:let(?:ting)? off|releas(?:e|ed|ing)|lift(?:ed|ing)? off)\s+(?:the )?(?:gas|accelerator)(?: pedal)?\b/gi
+];
+function reportedThrottleLoss(observations = []) {
+  return observations.some(value => {
+    const text = String(value).replace(/[\u2018\u2019]/g, "'");
+    const clauses = text.split(/[,;.!?\n]|\b(?:but|however|yet)\b|\band\s+(?=(?:(?:the |my )?(?:car|truck|vehicle|suv|engine|throttle|accelerator|gas pedal)\b|(?:unintended|uncommanded|uncontrolled|unexpected) acceleration\b))/i);
+    return clauses.some(clause => {
+      // Resolved historical cases only; recent/intermittent symptoms
+      // or explicitly recurring symptoms still require assessment.
+      if (/\b(?:last year|years ago|previous vehicle|prior vehicle)\b/i.test(clause) &&
+          /\b(?:fixed|repaired|resolved)\b/i.test(clause) &&
+          !/\b(?:again|now|today|recurr(?:ed|ing|s))\b/i.test(clause)) return false;
+      for (const pattern of throttlePatterns) {
+        // matchAll clones the global regex; no shared lastIndex state.
+        for (const match of clause.matchAll(pattern)) {
+          const before = clause.slice(0, match.index);
+          const after = clause.slice(match.index + match[0].length);
+          // Deliberately bounded lexical exclusions, not a general NLP
+          // historical/negation resolver (SAF-002.3/.4 remain open).
+          if (/\b(?:no|not|never|without|denies|denied|denying|ruled out|check(?:ed|ing)? for|test(?:ed|ing)? for|what if|if)\s+(?:(?:had|have|having|experienced|experience|a|an|the|any|evidence of|signs? of|reports? of|issues? with|problems? with|symptoms? of|my)\s+)*$/i.test(before)) continue;
+          if (/^\s+(?:(?:was|is|has been)\s+)?(?:ruled out|not present|not observed|not reproduced)\b/i.test(after)) continue;
+          return true;
+        }
+      }
+      return false;
+    });
+  });
+}
+const throttleWarning = 'Reported stuck throttle or unintended acceleration: DO NOT DRIVE. If the vehicle is moving with uncontrolled acceleration, apply firm, steady brake pressure, shift to neutral if possible and steer to a safe stop. Do not pump the brakes. Once stopped, switch off the engine. If you cannot stop safely, contact emergency services hands-free if possible. Do not restart or road-test; arrange towing and professional inspection.';
+
 const additionalHazards = [
   ['fire', /\b(?:vehicle|car|truck|engine|underhood|under hood)\s+(?:is\s+)?(?:on fire|burning)|\b(?:flames|fire)\s+(?:under|from)\s+(?:the\s+)?hood\b/i, 'Reported vehicle fire or under-hood smoke: stop safely, switch off if safe, evacuate everyone, move away and call emergency services. Do not open the hood or restart. Arrange towing only after emergency responders declare the scene safe.'],
   ['fuelLeak', /\b(?:fuel|gasoline|diesel|petrol)\s+(?:is\s+)?(?:leak(?:s|ing)?|dripping|pouring)|\b(?:leaking|dripping)\s+(?:fuel|gasoline|diesel|petrol)\b/i, 'Reported fuel leak: stop safely, shut off the engine, avoid ignition sources and arrange towing. If fire or immediate danger, evacuate and call emergency services.'],
@@ -106,11 +149,12 @@ function detectCriticalSafety(observations = []) {
     if (/\b(?:last year|years ago|previous vehicle)\b/i.test(clause) && /\b(?:fixed|repaired|resolved)\b/i.test(clause) && !/\b(?:again|now|today)\b/i.test(clause)) return false;
     return true;
   }) || clauses.some(clause => matchesCoveredClassExpansion(key, clause))).map(([key]) => key);
+  if (reportedThrottleLoss(observations)) hazards.push('throttleLoss');
   const flashingMil = reportedFlashingMil(observations), sinkingBrake = reportedSinkingBrake(observations);
   return {flashingMil, sinkingBrake, hazards, triggered: flashingMil || sinkingBrake || hazards.length > 0};
 }
 function criticalSafetyResult({flashingMil, sinkingBrake, hazards = []}, dtcProvenance) {
-  const warnings = [flashingMil && warning, sinkingBrake && brakeWarning, ...additionalHazards.filter(([key]) => hazards.includes(key)).map(([, , message]) => message)].filter(Boolean);
+  const warnings = [flashingMil && warning, sinkingBrake && brakeWarning, ...additionalHazards.filter(([key]) => hazards.includes(key)).map(([, , message]) => message), hazards.includes('throttleLoss') && throttleWarning].filter(Boolean);
   const result = applyReportedSafety({dtcProvenance}, true);
   return {...result, repairAuthorized:false, diagnosisGenerated:false, safetyTriage:'DETERMINISTIC', driveDisposition: 'DO_NOT_DRIVE', safetyWarning: warnings.join(' '), notes: warnings.join(' '),
     primaryCause: 'Critical reported symptom; underlying fault not confirmed',
