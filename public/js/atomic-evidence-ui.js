@@ -116,6 +116,19 @@
     }
   }
 
+  function renderReassessmentSummary(summary) {
+    if (!summary?.observations?.length) return '';
+    const observations = summary.observations.map(item => {
+      const fault = item.evidenceRole === 'CONFIRMS' && item.confirmedFault
+        ? ` · ${esc(item.confirmedFault)}` : '';
+      return `<li><strong>${esc(item.name)}</strong> · ${esc(item.evidenceRole)}${fault}<br>${esc(item.result)}</li>`;
+    }).join('');
+    let comparison = 'The current leading hypothesis is shown below.';
+    if (summary.sameLead === true) comparison = 'The leading hypothesis is unchanged.';
+    if (summary.sameLead === false) comparison = `Previous leading hypothesis: ${esc(summary.previousCause)}.`;
+    return `<section><h4>What changed since revision ${esc(summary.fromRevision)}?</h4><ul>${observations}</ul><p>${comparison}</p></section>`;
+  }
+
   function renderUnverified(data) {
     const out = document.getElementById('unverifiedOut');
     const u = data.unverifiedDiagnosis || {};
@@ -140,7 +153,7 @@
       ? `<div class="status ok">Saved ${Number(data.evidenceSavedCount)} new evidence item${Number(data.evidenceSavedCount) === 1 ? '' : 's'} before reassessment.</div>`
       : '';
 
-    out.innerHTML = `<div class="result"><h3>🧠 Unverified Diagnosis · Revision ${currentDiagnosisRevision}</h3>${savedLine}<p><b>Most likely cause:</b> ${esc(u.mostLikelyCause || 'No bounded diagnostic candidate')}</p><p class="muted"><b>Confidence:</b> ${esc(confidence || 'UNKNOWN')}</p>${alternatives}${causeChainHtml}<p class="muted"><b>Why SKSK thinks this:</b></p>${why ? `<ul class="muted">${why}</ul>` : '<p class="muted">Based on the persisted diagnostic case and available evidence.</p>'}<p class="muted"><b>What remains unverified:</b></p>${remaining ? `<ul class="muted">${remaining}</ul>` : '<p class="muted">Physical confirmation evidence is still required.</p>'}<div class="status warn">${esc(u.warning || 'This diagnosis has not been physically verified. It does not authorize a repair and does not unlock Estimate.')}</div></div>`;
+    out.innerHTML = `<div class="result"><h3>🧠 Unverified Diagnosis · Revision ${currentDiagnosisRevision}</h3>${savedLine}${renderReassessmentSummary(u.reassessmentSummary)}<p><b>Most likely cause:</b> ${esc(u.mostLikelyCause || 'No bounded diagnostic candidate')}</p><p class="muted"><b>Confidence:</b> ${esc(confidence || 'UNKNOWN')}</p>${alternatives}${causeChainHtml}<p class="muted"><b>Why SKSK thinks this:</b></p>${why ? `<ul class="muted">${why}</ul>` : '<p class="muted">Based on the persisted diagnostic case and available evidence.</p>'}<p class="muted"><b>Remaining verification steps (next test first):</b></p>${remaining ? `<ul class="muted">${remaining}</ul>` : '<p class="muted">Physical confirmation evidence is still required.</p>'}<div class="status warn">${esc(u.warning || 'This diagnosis has not been physically verified. It does not authorize a repair and does not unlock Estimate.')}</div></div>`;
   }
 
   const note = document.createElement('div');

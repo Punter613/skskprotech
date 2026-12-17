@@ -111,7 +111,7 @@ function packetFromDiagnosisRequest(req, payload) {
   const dtcEvidence = resolveRequestDtcEvidence(body);
   const packet = buildDiagnosticEvidencePacket({
     vin: body.vin || vehicle.vin || '',
-    mileage: body.mileage || vehicle.mileage,
+    mileage: body.mileage ?? vehicle.mileage,
     vehicle,
     customerObservations: [
       ...(Array.isArray(body.symptoms) ? body.symptoms : []),

@@ -6,7 +6,7 @@ const {
   summarizeDtcProvenance,
   DTC_SOURCES
 } = require('./dtc.provenance');
-const { assertValidDiagnosticResult } = require('./diagnostic.candidate');
+const { assertValidDiagnosticResult, candidateFromResult, isValidDiagnosticCandidate } = require('./diagnostic.candidate');
 
 const SCHEMA_VERSION = 1;
 const STATE = 'UNVERIFIED_DIAGNOSIS';
@@ -116,6 +116,34 @@ function buildPossibleCauseChain(job = {}, result = {}) {
   });
 }
 
+function reassessmentSummary(job, mostLikelyCause) {
+  const current = job.diagnosis;
+  const prior = job.diagnosisHistory?.at(-1);
+  if (!prior || Number(current.revision) !== Number(prior.revision || 1) + 1) return null;
+  const start = Date.parse(prior.recordedAt);
+  const end = Date.parse(current.recordedAt);
+  const observations = (job.tests || []).filter(test => {
+    const at = Date.parse(test.recordedAt);
+    return at > start && at <= end;
+  }).map(({ name, result, evidenceRole, confirmedFault }) => ({
+    name, result, evidenceRole: evidenceRole || 'NEUTRAL', confirmedFault
+  }));
+  if (!observations.length) return null;
+
+  // Avoid resurfacing superseded pre-provenance guidance or old safety instructions.
+  const comparable = current.reassessmentReason === 'NEW_TEST_EVIDENCE' &&
+    prior.evidencePacket?.schemaVersion >= 2 &&
+    current.result.driveDisposition !== 'DO_NOT_DRIVE' && prior.result?.driveDisposition !== 'DO_NOT_DRIVE';
+  const candidate = comparable ? candidateFromResult(prior.result) : '';
+  const previousCause = isValidDiagnosticCandidate(candidate) ? candidate : null;
+  return {
+    fromRevision: Number(prior.revision) || 1,
+    previousCause,
+    sameLead: previousCause ? previousCause.toLowerCase() === mostLikelyCause.toLowerCase() : null,
+    observations
+  };
+}
+
 function buildUnverifiedDiagnosis(job = {}, recordedAt = new Date().toISOString()) {
   const result = job.diagnosis?.result;
   if (!result) throw new Error('Unverified diagnosis requires a persisted diagnosis');
@@ -135,6 +163,7 @@ function buildUnverifiedDiagnosis(job = {}, recordedAt = new Date().toISOString(
     jobId: clean(job.jobId, 120),
     recordedAt,
     mostLikelyCause,
+    reassessmentSummary: reassessmentSummary(job, mostLikelyCause),
     confidence: normalizeConfidence(result),
     alternatives,
     possibleCauseChain: buildPossibleCauseChain(job, result),
