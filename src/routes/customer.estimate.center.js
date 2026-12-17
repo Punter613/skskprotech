@@ -81,7 +81,7 @@ router.post('/:id/from-verified-estimate', async (req, res) => {
       estimate: result.estimate
     });
   } catch (err) {
-    return fail(res, 409, err.message || 'Verified estimate handoff failed', { lifecycleNumber: req.params.id });
+    return fail(res, 409, err.message || 'Verified estimate handoff failed', { lifecycleNumber: req.params.id, ...(err.code === 'JOB_REVISION_CONFLICT' ? { code: err.code } : {}) });
   }
 });
 
@@ -91,7 +91,7 @@ router.post('/:id/quick', async (req, res) => {
     if (!estimate) return fail(res, 404, 'Lifecycle number not found', { lifecycleNumber: req.params.id });
     return res.status(201).json({ success: true, lifecycleNumber: req.params.id, estimate });
   } catch (err) {
-    return fail(res, 409, err.message, { lifecycleNumber: req.params.id });
+    return fail(res, 409, err.message, { lifecycleNumber: req.params.id, ...(err.code === 'JOB_REVISION_CONFLICT' ? { code: err.code } : {}) });
   }
 });
 
@@ -101,7 +101,7 @@ router.post('/:id/quick/:estimateId/revise', async (req, res) => {
     if (!estimate) return fail(res, 404, 'Lifecycle number not found', { lifecycleNumber: req.params.id });
     return res.status(201).json({ success: true, lifecycleNumber: req.params.id, estimate });
   } catch (err) {
-    return fail(res, 409, err.message, { lifecycleNumber: req.params.id });
+    return fail(res, 409, err.message, { lifecycleNumber: req.params.id, ...(err.code === 'JOB_REVISION_CONFLICT' ? { code: err.code } : {}) });
   }
 });
 
@@ -111,7 +111,7 @@ router.post('/:id/quick/:estimateId/:revision/present', async (req, res) => {
     if (!estimate) return fail(res, 404, 'Lifecycle number not found', { lifecycleNumber: req.params.id });
     return res.json({ success: true, lifecycleNumber: req.params.id, estimate });
   } catch (err) {
-    return fail(res, 409, err.message, { lifecycleNumber: req.params.id });
+    return fail(res, 409, err.message, { lifecycleNumber: req.params.id, ...(err.code === 'JOB_REVISION_CONFLICT' ? { code: err.code } : {}) });
   }
 });
 
@@ -135,7 +135,7 @@ router.post('/:id/quick/:estimateId/:revision/decisions', async (req, res) => {
       declined: estimate.totals.declined
     });
   } catch (err) {
-    return fail(res, 409, err.message, { lifecycleNumber: req.params.id });
+    return fail(res, 409, err.message, { lifecycleNumber: req.params.id, ...(err.code === 'JOB_REVISION_CONFLICT' ? { code: err.code } : {}) });
   }
 });
 

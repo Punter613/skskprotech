@@ -136,13 +136,18 @@ function enforceVerifiedFinalEstimate(finalEstimate, verifiedCause, verification
   finalEstimate.repairSteps = [];
 }
 
+// Use the same complete unit grammar for evidence and generated advice.
+const torquePattern = () => /\b(\d+(?:\.\d+)?)(?:\s*[-–—]\s*(\d+(?:\.\d+)?))?\s*(newton[\s-]*met(?:er|re)s?|n\s*[-·⋅.]?\s*m|(?:ft\.?|foot|feet|in\.?|inch(?:es)?)\s*[-·⋅]?\s*(?:lbs?\.?|pounds?)|(?:lbs?\.?|pounds?)\s*[-·⋅]?\s*(?:ft\.?|foot|feet|in\.?|inch(?:es)?))(?![\w])/gi;
+
+function torqueSignature(first, second, unitRaw) {
+  const unit = /^n/i.test(unitRaw) ? 'nm' : /(?:inch|\bin\b)/i.test(unitRaw) ? 'inlb' : 'ftlb';
+  return `${Number(first)}-${Number(second || first)}-${unit}`;
+}
+
 function torqueSignatures(text) {
   const signatures = new Set();
-  const re = /(\d+(?:\.\d+)?)(?:\s*[-–—]\s*(\d+(?:\.\d+)?))?\s*(n\s*[·.]?\s*m|nm|ft\.?\s*-?\s*lb|lb\.?\s*-?\s*ft)/gi;
-  let match;
-  while ((match = re.exec(String(text || '')))) {
-    const unit = /n/i.test(match[3]) ? 'nm' : 'ftlb';
-    signatures.add(`${match[1]}-${match[2] || match[1]}-${unit}`);
+  for (const match of String(text || '').matchAll(torquePattern())) {
+    signatures.add(torqueSignature(match[1], match[2], match[3]));
   }
   return signatures;
 }
@@ -150,13 +155,10 @@ function torqueSignatures(text) {
 function sanitizeUnsupportedTorque(finalEstimate, evidenceText) {
   const allowed = torqueSignatures(evidenceText);
   let removed = 0;
-  const specRe = /\b(?:usually|typically|approximately|approx\.?\s*)?(\d+(?:\.\d+)?)(?:\s*[-–—]\s*(\d+(?:\.\d+)?))?\s*(n\s*[·.]?\s*m|nm|ft\.?\s*-?\s*lb|lb\.?\s*-?\s*ft)\b/gi;
 
   function sanitize(value) {
-    return String(value || '').replace(specRe, (whole, first, second, unitRaw) => {
-      const unit = /n/i.test(unitRaw) ? 'nm' : 'ftlb';
-      const signature = `${first}-${second || first}-${unit}`;
-      if (allowed.has(signature)) return whole;
+    return String(value || '').replace(torquePattern(), (whole, first, second, unitRaw) => {
+      if (allowed.has(torqueSignature(first, second, unitRaw))) return whole;
       removed += 1;
       return 'factory specification';
     });
@@ -166,6 +168,9 @@ function sanitizeUnsupportedTorque(finalEstimate, evidenceText) {
   finalEstimate.notes = sanitize(finalEstimate.notes);
   for (const key of ['repairs', 'repairSteps', 'proTips', 'additionalChecks']) {
     if (Array.isArray(finalEstimate[key])) finalEstimate[key] = finalEstimate[key].map(sanitize);
+  }
+  for (const candidate of finalEstimate.candidates || []) {
+    if (Array.isArray(candidate.contradictions)) candidate.contradictions = candidate.contradictions.map(sanitize);
   }
   return removed;
 }
@@ -238,7 +243,7 @@ router.post('/', async (req, res) => {
 
     const systemPrompt = `You are the repair-estimate reasoning module of SKSK ProTech. Return only the JSON object required by the supplied JSON Schema.\n\nCONTRACT RULES:\n- The mechanic has already completed TEST -> VERIFY. The VERIFIED CAUSE supplied below is immutable diagnostic truth. Do not diagnose a different cause, add a competing fault, or revoke verification.\n- Your job is to describe repair of the verified fault using only the supplied VERIFIED_CASE evidence.\n- JSON booleans are real booleans: true or false.\n- Do not output laborCost, partsCost, total, or laborRate. Those are mechanic-owned/deterministic.\n- estimatedHours is advisory only; explicit mechanic laborHours overrides it deterministically.\n- evidenceRefs may contain ONLY IDs present in the supplied EVIDENCE LEDGER.\n- Never invent a TSB, OEM procedure, torque, measurement, construction method, special tool, or vehicle-specific failure pattern.\n- repairActions and repairSteps must stay within the verified repair scope.\n- proTips that claim factory facts must cite supplied OEM/TSB evidence.\n- Probabilities/confidence are advisory only and will be normalized deterministically.`;
 
-    const userPrompt = `VERIFIED CAUSE: ${verifiedCause}\nVehicle: ${vehicleStr}\nVIN: ${vehicle.vin || 'N/A'}\nMileage: ${vehicle.mileage || 'N/A'}\nLabor rate: $${laborRateNum}/hr (${laborRateSource})\nMechanic-entered parts cost: $${partsCostNum} (DO NOT MODIFY)\nMechanic-entered labor hours: ${req.body?.laborHours ?? 'not supplied'} (OVERRIDES ADVISORY HOURS WHEN PRESENT)\n\nVERIFIED_CASE fingerprint: ${verifiedCase.fingerprint}\nEVIDENCE LEDGER:\n${evidenceText}`;
+    const userPrompt = `VERIFIED CAUSE: ${verifiedCause}\nVehicle: ${vehicleStr}\nVIN: ${vehicle.vin || 'N/A'}\nMileage: ${vehicle.mileage ?? 'N/A'}\nLabor rate: $${laborRateNum}/hr (${laborRateSource})\nMechanic-entered parts cost: $${partsCostNum} (DO NOT MODIFY)\nMechanic-entered labor hours: ${req.body?.laborHours ?? 'not supplied'} (OVERRIDES ADVISORY HOURS WHEN PRESENT)\n\nVERIFIED_CASE fingerprint: ${verifiedCase.fingerprint}\nEVIDENCE LEDGER:\n${evidenceText}`;
 
     const aiStartedAt = Date.now();
     const aiRes = await aiChat({
@@ -279,7 +284,9 @@ router.post('/', async (req, res) => {
     finalEstimate.repairResolution = lockedRepairResolution;
 
     finalEstimate.knownIssues = formatKnownIssues(relevantTsbs, 3);
-    const unsupportedTorqueSpecsRemoved = sanitizeUnsupportedTorque(finalEstimate, evidenceText);
+    const unsupportedTorqueSpecsRemoved = sanitizeUnsupportedTorque(finalEstimate, JSON.stringify(compactLedger
+      .filter(ref => ref.type === 'OEM_FACTORY' || ref.type === 'TSB')
+      .map(ref => ref.facts || {})));
 
     finalEstimate.rustAdjustment = hasVerifiedRustMultiplier
       ? {

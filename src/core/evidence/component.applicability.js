@@ -192,12 +192,11 @@ function qualifyTest(text, rules) {
 }
 
 function lowerConfidence(confidence = {}, forcedLow = false) {
-  const raw = Number(confidence?.percentage);
-  const percentage = Number.isFinite(raw) ? Math.max(0, Math.min(100, Math.round(raw))) : 30;
+  const normalized = require('./confidence').normalizeConfidence(confidence);
   const basis = clean(confidence?.basis, 40);
   const extra = basis ? { basis } : {};
-  if (!forcedLow) return { percentage, rating: clean(confidence?.rating, 20).toUpperCase() || (percentage >= 80 ? 'HIGH' : percentage >= 50 ? 'MODERATE' : 'LOW'), ...extra };
-  return { percentage: Math.min(40, percentage), rating: 'LOW', ...extra };
+  if (!forcedLow || normalized.percentage === null) return { ...normalized, ...extra };
+  return { percentage: Math.min(40, normalized.percentage), rating: 'LOW', ...extra };
 }
 
 function applyComponentApplicabilityGuard(result = {}, boundary = {}, context = {}) {

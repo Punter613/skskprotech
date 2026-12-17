@@ -11,6 +11,8 @@ const serverSource = fs.readFileSync(path.join(__dirname, '..', 'api', 'server.j
 
 test('public root enters the verified lifecycle UI', () => {
   assert.match(redirects, /^\/ \/lifecycle\.html 200/m);
+  const rootRoute = serverSource.indexOf("app.get(['/', '/lifecycle'], (req, res) => res.sendFile(path.join(__dirname, '../public/lifecycle.html')))");
+  assert.ok(rootRoute >= 0 && rootRoute < serverSource.indexOf('app.use(express.static('), 'Express root must serve lifecycle before static index fallback');
   assert.match(html, /1 INTAKE/);
   assert.match(html, /Run Diagnosis/);
   assert.match(html, /TEST/);

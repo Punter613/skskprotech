@@ -130,6 +130,13 @@ function normalizeCustomer(input = {}) {
   };
 }
 
+function odometer(value) {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  if (String(value).trim() === '') return null;
+  const miles = Number(value);
+  return Number.isSafeInteger(miles) && miles >= 0 ? miles : null;
+}
+
 function normalizeVehicle(input = {}) {
   const vehicle = input.vehicle || input.vehicleInfo || {};
   return {
@@ -139,7 +146,7 @@ function normalizeVehicle(input = {}) {
     trim: vehicle.trim || input.trim || '',
     engine: vehicle.engine || input.engine || '',
     vin: input.vin || vehicle.vin || '',
-    mileage: input.mileage || vehicle.mileage || 0
+    mileage: odometer(input.mileage) ?? odometer(vehicle.mileage)
   };
 }
 
@@ -216,7 +223,7 @@ async function persist(job, shopId = '', { create = false } = {}) {
     vehicle_make: saved.vehicle.make || null,
     vehicle_model: saved.vehicle.model || null,
     vehicle_vin: saved.vehicle.vin || null,
-    mileage: Number(saved.vehicle.mileage) || null,
+    mileage: odometer(saved.vehicle.mileage),
     payload: saved,
     updated_at: nowIso()
   };
@@ -340,19 +347,32 @@ async function findReturnVisits(priorJobId, shopId = '') {
 
   if (supabase) {
     try {
-      let query = supabase.from('service_jobs').select('payload');
-      const { data, error } = await query;
-      if (!error) {
-        for (const row of data || []) {
+      const pageSize = 100;
+      let afterJobId = null;
+      for (;;) {
+        let query = supabase.from('service_jobs').select('job_id,payload')
+          .eq('payload->relationship->>type', 'RETURN_VISIT')
+          .eq('payload->relationship->>priorLifecycleNumber', priorJobId);
+        query = ownerShopId
+          ? query.eq('payload->>shopId', ownerShopId)
+          : query.or('payload->>shopId.eq.,payload->>shopId.is.null');
+        if (afterJobId !== null) query = query.gt('job_id', afterJobId);
+        const { data, error } = await query.order('job_id', { ascending: true }).limit(pageSize);
+        if (error) throw error;
+        if (!data?.length) break;
+        for (const row of data) {
           const job = row?.payload;
           if (jobBelongsToShop(job, ownerShopId) && job?.relationship?.type === 'RETURN_VISIT' && job.relationship.priorLifecycleNumber === priorJobId) {
             seen.set(job.jobId, job);
             memoryStore()[cacheKey(job.jobId, ownerShopId || job.shopId)] = job;
           }
         }
+        const nextJobId = data[data.length - 1].job_id;
+        if (!nextJobId || nextJobId === afterJobId) throw new Error('Return-visit pagination did not advance');
+        afterJobId = nextJobId;
       }
     } catch (err) {
-      console.warn('[JobLifecycle] Return-visit lookup failed, memory results retained:', err.message);
+      console.warn('[JobLifecycle] Return-visit lookup failed, memory results retained');
     }
   }
 
@@ -368,7 +388,7 @@ async function createReturnVisit(priorJobId, input = {}, shopId = '') {
     customer: clonePlain(prior.customer || {}),
     vehicle: {
       ...clonePlain(prior.vehicle || {}),
-      mileage: input.mileage ?? prior.vehicle?.mileage ?? 0
+      mileage: odometer(input.mileage) ?? odometer(prior.vehicle?.mileage)
     },
     customerStates: Array.isArray(input.customerStates) ? input.customerStates : [],
     mechanicNotices: Array.isArray(input.mechanicNotices) ? input.mechanicNotices : [],
@@ -382,12 +402,15 @@ async function createReturnVisit(priorJobId, input = {}, shopId = '') {
       rootLifecycleNumber,
       createdFromPriorAt: nowIso()
     }
-  }, shopId);
+  }, shopId, { expectedRevision: storedRevision(job) });
 }
 
-async function patchJob(jobId, patch = {}, shopId = '') {
+async function patchJob(jobId, patch = {}, shopId = '', { expectedRevision } = {}) {
   const job = await getJob(jobId, shopId);
   if (!job) return null;
+  if (expectedRevision !== undefined && storedRevision(job) !== expectedRevision) {
+    throw revisionConflictError(jobId, expectedRevision);
+  }
   const nextStatus = patch.status || job.status;
   assertPatchStatusTransition(job.status, nextStatus, job, patch);
   const { revision: _ignoredRevision, ...safePatch } = patch || {};
@@ -582,7 +605,7 @@ function hydrateEstimateInput(job, incoming = {}) {
     customer: { ...job.customer, ...(incoming.customer || {}) },
     vehicle: { ...job.vehicle, ...(incoming.vehicle || {}) },
     vin: incoming.vin || job.vehicle.vin || '',
-    mileage: incoming.mileage || job.vehicle.mileage || 0,
+    mileage: odometer(incoming.mileage) ?? odometer(job.vehicle.mileage),
     customerStates: incoming.customerStates?.length ? incoming.customerStates : job.intake.customerStates,
     mechanicNotices: incoming.mechanicNotices?.length ? incoming.mechanicNotices : job.intake.mechanicNotices,
     obdCodes: incoming.obdCodes?.length ? incoming.obdCodes : job.intake.obdCodes,

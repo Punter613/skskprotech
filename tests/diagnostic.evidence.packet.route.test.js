@@ -14,9 +14,10 @@ function stubModule(modulePath, exports) {
   };
 }
 
-async function withServer(router, run) {
+async function withServer(router, run, capture) {
   const app = express();
   app.use(express.json());
+  if (capture) app.use((req, res, next) => { res.once('finish', () => { capture.savedSafety = req.deterministicSafetyEvidence; capture.savedProfile = req.diagnosticVehicleProfile; capture.savedPatterns = req.diagnosticPatternEvidence; capture.savedConflict = req.diagnosticSymptomConflict; }); next(); });
   app.use('/api/diagnose', router);
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve, reject) => {
@@ -68,7 +69,7 @@ function stubs(capture) {
     // No live NHTSA calls: the VIN decode fails open to the entered vehicle.
     stubModule('../src/services/vin', { decodeVinNhtsa: async () => null, clearVinDecodeCache() {}, normalizeVin: v => String(v || '').trim().toUpperCase() }),
     stubModule('../src/services/vehicle.evidence', {
-      collectVehicleEvidence: async () => ({
+      collectVehicleEvidence: async () => { capture.evidenceStarted = true; if (capture.evidenceDelayMs) await new Promise(resolve => setTimeout(resolve, capture.evidenceDelayMs)); return ({
         available: true,
         oem: { references: [] },
         tsbs: { references: [{
@@ -80,15 +81,15 @@ function stubs(capture) {
           bodyText: 'P0300 diagnostic evidence from manufacturer communication.'
         }] },
         sources: ['NHTSA_BULK']
-      }),
+      }); },
       selectRelevantTsbs: evidence => evidence.tsbs.references
     }),
     stubModule('../src/services/pipeline.engine', {
       runDiagnosticPipeline: input => {
         capture.pipelineInput = input;
         return {
-          type: 'diagnostic_plan', steps: [], profile: null, vinBuildProfile: null,
-          localSafetyTriggered: false, safetyNotes: '', matchedPatterns: [], assemblyData: null,
+          type: 'diagnostic_plan', steps: [], profile: capture.riskLookup?.(input.vehicle, input.vin) || null, vinBuildProfile: null,
+          localSafetyTriggered: !!capture.localSafetyNotes, safetyNotes: capture.localSafetyNotes || '', matchedPatterns: capture.matchedPatterns || [], assemblyData: null,
           confidence: { percentage: 30, rating: 'LOW' },
           symptomTelemetry: { hasMismatchedSignals: false, categories: {}, overlappingClassesCount: 0 }
         };
@@ -268,6 +269,7 @@ test('F150 coolant leak: incompatible engine excluded; matching pattern remains 
         const {result} = await response.json();
         assert.ok(capture.payload, 'must reach AI instead of returning a pattern');
         const packet = JSON.parse(capture.payload.messages[1].content.split('\n').slice(1).join('\n'));
+        assert.equal(packet.deterministic.vehicleProfile?.vehicleId || null, engine === '5.0L' ? null : 'FORD_3.5_ECOBOOST_V1');
         const hits = packet.deterministic.knownPatternHypotheses;
         assert.equal(hits.length, engine === '5.0L' ? 0 : 1);
         assert.equal(result.safetyRisk, false);
@@ -566,3 +568,109 @@ test('classifyProviderFailure leaves a plain 500 without a provider marker uncla
   assert.equal(classifyProviderFailure(Object.assign(new Error('x'), {status:500, provider:'gemini'})), 'upstream');
   assert.equal(classifyProviderFailure(null), null);
 });
+
+ test('safety fallback retains completed TAG and local evidence on deadline and provider failure', async () => {
+  const profile = {vehicleId: 'TEST_PROFILE'};
+  const matchedPatterns = [{patternId: 'test_match'}];
+  const capture = {localSafetyNotes: 'Local hydraulic safety finding', riskLookup: () => profile, matchedPatterns, patternLookup: () => [{patternId: 'test_hypothesis', patternName: 'Test hypothesis', primaryCause: 'Unverified cause'}]};
+  const restores = stubs(capture);
+  const tag = require('../src/core/orchestrator/tag.overlay');
+  restores.push(stubModule('../src/core/orchestrator/tag.overlay', {...tag, evaluateTag: async (...args) => { capture.tagStarted = true; if (capture.tagDelayMs) await new Promise(resolve => setTimeout(resolve, capture.tagDelayMs)); return tag.evaluateTag(...args); }}));
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  const route = require(routePath);
+  const original = route.criticalDiagnosisLimits.deadlineMs;
+  route.criticalDiagnosisLimits.deadlineMs = 100;
+  try {
+    await withServer(route, async base => {
+      const request = brakeRequest();
+      request.vehicle.componentData = {brakes: {padThicknessMm: 1.5}};
+      for (const mode of ['provider-deadline', 'quota', 'evidence-deadline', 'tag-deadline']) {
+        capture.providerDelayMs = mode === 'provider-deadline' ? 400 : 0;
+        capture.evidenceDelayMs = mode === 'evidence-deadline' ? 400 : 0;
+        capture.quotaError = mode === 'quota';
+        capture.tagDelayMs = mode === 'tag-deadline' ? 400 : 0;
+        capture.tagStarted = false;
+        capture.evidenceStarted = false;
+        capture.aiCalls = 0;
+        const {status, body} = await postDiagnose(base, request);
+        assert.equal(status, 200);
+        assertSafetyOnly(body, /sinking brake pedal/i);
+        assert.equal(body.result.repairAuthorized, false);
+        assert.equal(body.result.tagStatus, mode === 'tag-deadline' ? 'NOT_CHECKED' : 'CHECKED');
+        if (mode === 'tag-deadline') assert.equal(body.result.tagOverrides, undefined);
+        else assert.equal(body.result.tagOverrides[0].value, 1.5);
+        assert.match(body.result.notes, /Local hydraulic safety finding/);
+        assert.deepEqual(capture.savedProfile, profile);
+        assert.deepEqual(capture.savedPatterns, {matchedPatterns, knownPatternHypotheses: [{source: 'KNOWN_PATTERN_HYPOTHESIS', patternId: 'test_hypothesis', patternName: 'Test hypothesis', possibleCause: 'Unverified cause'}]});
+        assert.equal(capture.savedConflict, false);
+        assert.equal(capture.tagStarted, true);
+        assert.equal(capture.evidenceStarted, mode !== 'tag-deadline');
+        assert.equal(capture.aiCalls, ['evidence-deadline', 'tag-deadline'].includes(mode) ? 0 : 1);
+        assert.equal(capture.savedSafety.triggered, true);
+        if (mode === 'tag-deadline') assert.doesNotMatch(capture.savedSafety.notes, /brakes\.padThickness/);
+        else assert.match(capture.savedSafety.notes, /brakes\.padThickness/);
+        assert.match(capture.savedSafety.notes, /Local hydraulic safety finding/);
+        await new Promise(resolve => setTimeout(resolve, 450));
+      }
+    }, capture);
+  } finally {
+    route.criticalDiagnosisLimits.deadlineMs = original;
+    delete require.cache[routePath]; restores.reverse().forEach(restore => restore());
+  }
+});
+
+for (const window of ['identity', 'profile']) {
+  test(`VIN ${window} deadline stops unfinished diagnosis without fabricating evidence`, async () => {
+    const capture = { riskLookup: () => ({vehicleId: 'UNREACHED_PROFILE'}) };
+    const restores = stubs(capture);
+    const identity = require('../src/services/vehicle.identity');
+    const warmup = require('../src/services/vehicle.warmup');
+    const tag = require('../src/core/orchestrator/tag.overlay');
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    restores.push(stubModule('../src/services/vehicle.identity', {...identity, resolveVehicleIdentity: async (...args) => {
+      capture.identityStarted = true;
+      if (window === 'identity') await pending;
+      return identity.resolveVehicleIdentity(...args);
+    }}));
+    restores.push(stubModule('../src/services/vehicle.warmup', {...warmup, resolveVehicleProfile: async (...args) => {
+      capture.profileStarted = true;
+      if (window === 'profile') await pending;
+      return warmup.resolveVehicleProfile(...args);
+    }}));
+    restores.push(stubModule('../src/core/orchestrator/tag.overlay', {...tag, evaluateTag: async (...args) => { capture.tagStarted = true; return tag.evaluateTag(...args); }}));
+    const routePath = require.resolve('../src/routes/diagnose');
+    delete require.cache[routePath];
+    const route = require(routePath);
+    const original = route.criticalDiagnosisLimits.deadlineMs;
+    route.criticalDiagnosisLimits.deadlineMs = 100;
+    try {
+      await withServer(route, async base => {
+        const {status, body} = await postDiagnose(base, brakeRequest());
+        assert.equal(status, 200);
+        assertSafetyOnly(body, /sinking brake pedal/i);
+        assert.equal(body.result.repairAuthorized, false);
+        assert.equal(body.result.tagStatus, 'NOT_CHECKED');
+        assert.equal(capture.identityStarted, true);
+        assert.equal(!!capture.profileStarted, window === 'profile');
+        assert.equal(capture.savedProfile, undefined);
+        assert.equal(capture.savedPatterns, undefined);
+        assert.equal(capture.savedConflict, undefined);
+        assert.equal(capture.savedSafety.triggered, true);
+        release();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(!!capture.profileStarted, window === 'profile');
+        assert.equal(capture.pipelineInput, undefined);
+        assert.equal(capture.tagStarted, undefined);
+        assert.equal(capture.evidenceStarted, undefined);
+        assert.equal(capture.aiCalls, undefined);
+      }, capture);
+    } finally {
+      release();
+      route.criticalDiagnosisLimits.deadlineMs = original;
+      delete require.cache[routePath];
+      restores.reverse().forEach(restore => restore());
+    }
+  });
+}

@@ -23,11 +23,11 @@ function runDiagnosticPipeline(input = {}) {
     safetyNotes: '',
     matchedPatterns: [],
     assemblyData: null,
-    confidence: { percentage: 30, rating: 'LOW' },
+    confidence: { percentage: null, rating: 'UNKNOWN' },
     symptomTelemetry: {
-      hasMismatchedSignals: false,
+      hasMismatchedSignals: null,
       categories: {},
-      overlappingClassesCount: 0
+      overlappingClassesCount: null
     }
   };
 }

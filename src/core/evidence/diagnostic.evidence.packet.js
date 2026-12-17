@@ -144,7 +144,7 @@ function buildDiagnosticEvidencePacket(input = {}) {
   const tsbReferences = (input.tsbReferences || []).slice(0, MAX_TSB_REFERENCES).map(compactEvidenceReference);
   const sources = boundedList(input.sources || [], 12, 80)
     .filter(source => source !== 'NHTSA_ODI' && source !== 'NHTSA ODI');
-  const resolvedDeterministicProfile = input.deterministicProfile || getVehicleRiskProfile(vehicle, input.vin || '') || null;
+  const resolvedDeterministicProfile = input.deterministicProfile === undefined ? (getVehicleRiskProfile(vehicle, input.vin || '') || null) : input.deterministicProfile;
 
   const deterministic = {
     vehicleProfile: compactDeterministicProfile(resolvedDeterministicProfile),
@@ -160,7 +160,7 @@ function buildDiagnosticEvidencePacket(input = {}) {
   };
 
   const contradictions = [];
-  if (input.symptomTelemetry?.hasMismatchedSignals) {
+  if (input.symptomTelemetry?.hasMismatchedSignals === true) {
     contradictions.push({ code: 'MULTIPLE_SYMPTOM_CLASSES', detail: 'Observed symptoms span multiple classes; verify whether one fault or multiple faults are present.' });
   }
 
@@ -210,6 +210,7 @@ function buildDiagnosticEvidencePacket(input = {}) {
           authorizesRepair: false
         }))
     },
+    symptomConflictAssessment: input.symptomTelemetry?.hasMismatchedSignals === true ? 'DETECTED' : input.symptomTelemetry?.hasMismatchedSignals === false ? 'NOT_DETECTED' : 'NOT_EVALUATED',
     contradictions
   };
 }

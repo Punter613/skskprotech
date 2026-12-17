@@ -24,11 +24,11 @@ test('Diagnose pipeline resolves common F-150 model spellings and returns explic
     assert.deepEqual(result.matchedPatterns, [], model);
     assert.equal(result.assemblyData, null, model);
     assert.equal(Object.prototype.hasOwnProperty.call(result, 'dynamicRisk'), false, model);
-    assert.deepEqual(result.confidence, { percentage: 30, rating: 'LOW' }, model);
+    assert.deepEqual(result.confidence, { percentage: null, rating: 'UNKNOWN' }, model);
     assert.deepEqual(result.symptomTelemetry, {
-      hasMismatchedSignals: false,
+      hasMismatchedSignals: null,
       categories: {},
-      overlappingClassesCount: 0
+      overlappingClassesCount: null
     }, model);
   }
 });
@@ -66,4 +66,23 @@ test('incompatible or unspecified F150 engine never inherits EcoBoost profile', 
     assert.equal(getVehicleRiskProfile({year:2012,make:'Ford',model:'F-150',engine}), null);
   }
   assert.equal(getVehicleRiskProfile({year:2012,make:'Ford',model:'F-150',engine:'3.5L EcoBoost'}).vehicleId, 'FORD_3.5_ECOBOOST_V1');
+});
+
+const { calibrateProbabilityArray } = require('../src/core/metrics.engine');
+test('multiple verified codes do not manufacture diagnostic candidates', () => {
+  const candidates = [{cause: 'Testable hypothesis', likelihood: 90}];
+  assert.deepEqual(calibrateProbabilityArray(candidates, 2, false), candidates);
+  assert.deepEqual(calibrateProbabilityArray([], 3, false), []);
+  assert.deepEqual(calibrateProbabilityArray(candidates, 2, true), [{cause: 'Testable hypothesis', likelihood: 65}]);
+  assert.equal(candidates[0].likelihood, 90);
+});
+
+
+test('confidence normalization distinguishes unknown from genuine numeric zero', () => {
+  const { normalizeConfidence } = require('../src/core/evidence/confidence');
+  for (const percentage of [null, undefined, '', ' ', false, true, [], {}, NaN, Infinity]) {
+    assert.deepEqual(normalizeConfidence({ percentage, rating: 'HIGH' }), { percentage: null, rating: 'UNKNOWN' });
+  }
+  assert.deepEqual(normalizeConfidence({ percentage: 0 }), { percentage: 0, rating: 'LOW' });
+  assert.deepEqual(normalizeConfidence({ percentage: 75, rating: 'MEDIUM' }), { percentage: 75, rating: 'MODERATE' });
 });

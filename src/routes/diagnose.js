@@ -6,7 +6,6 @@ router.use(citationSanitizerMiddleware);
 const { runDiagnosticPipeline } = require('../services/pipeline.engine');
 const { aiChat } = require('../services/ai/aiClient');
 const { calibrateProbabilityArray } = require('../core/metrics/index');
-const { getVehicleRiskProfile } = require('../knowledge/vehicle.risk.table');
 const { findKnownPatterns } = require('../knowledge/failure.patterns');
 const { applyCompletedWorkGuard } = require('../core/orchestrator/completed.work.guard');
 const { applyDiagnosticStageGuard } = require('../core/orchestrator/diagnostic.stage.guard');
@@ -74,7 +73,7 @@ function safeResult(overrides = {}) {
   return {
     urgency: 'soon', safetyRisk: false, primaryCause: 'Manual inspection required', secondaryCauses: [],
     codeExplanations: {}, probability: [], knownIssues: [], repairSteps: [], proTips: [], recommendedTests: [],
-    additionalChecks: [], estimatedRepairTime: 'N/A', notes: '', diagnosticConfidence: { percentage: 30, rating: 'LOW' },
+    additionalChecks: [], estimatedRepairTime: 'N/A', notes: '', diagnosticConfidence: { percentage: null, rating: 'UNKNOWN' },
     localVehicleTelemetry: null, injectedFieldProtocols: [], calculatedLaborBreakdown: [], partsRiskAnalysis: [], vinManufacturingTelemetry: null,
     dtcProvenance: null,
     ...overrides
@@ -142,16 +141,25 @@ router.post('/', async (req, res) => {
   let flashingMil = false;
   let sinkingBrake = false;
   let criticalSafety = null;
+  let tagResult = null;
+  let localSafetyEvidence = '';
+  let localSafetyActive = false;
+  const updateSafetyEvidence = () => {
+    const criticalTags = tagResult?.status === 'CHECKED' ? tagResult.overrides.filter(override => override.severity === 'CRITICAL') : [];
+    const tagNotes = criticalTags.map(override => `${override.component}.${override.metric}: ${override.detail || override.action}`).join('; ');
+    req.deterministicSafetyEvidence = { triggered: localSafetyActive || !!criticalSafety || criticalTags.length > 0, notes: [localSafetyEvidence, criticalSafety?.safetyWarning || '', tagNotes].filter(Boolean).join(' ') };
+  };
   let responded = false;
   let criticalDeadline = null;
   const sendSafetyOnly = reason => {
     if (responded) return;
     responded = true;
+    updateSafetyEvidence();
     executionTrace.log('REPORTED_SAFETY', `Diagnosis unavailable (${reason}); returning deterministic safety-only result.`);
-    return res.json({ success: true, result: { ...criticalSafety, safetyTriage: 'DETERMINISTIC', diagnosisGenerated: false }, traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
+    return res.json({ success: true, result: { ...applyTagOverlay({ ...criticalSafety, notes: [criticalSafety.notes, localSafetyEvidence].filter(Boolean).join(' ') }, tagResult || { status: 'NOT_CHECKED', overrides: [] }), safetyTriage: 'DETERMINISTIC', diagnosisGenerated: false }, traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
   };
   try {
-    const { vin = '', mileage = 0, symptoms = [], customerStates = [], mechanicNotices = [], notes = [], keywords = [], vehicle = {}, laborRate = 65, axleCode = '' } = req.body;
+    const { vin = '', mileage = req.body.vehicle?.mileage, symptoms = [], customerStates = [], mechanicNotices = [], notes = [], keywords = [], vehicle = {}, laborRate = 65, axleCode = '' } = req.body;
     const normalizedDtcEvidence = resolveRequestDtcEvidence(req.body || {});
     const targetCodes = trustedDtcCodes(normalizedDtcEvidence);
     const dtcProvenance = summarizeDtcProvenance(normalizedDtcEvidence);
@@ -179,6 +187,7 @@ router.post('/', async (req, res) => {
     let resolvedVehicle = vehicle;
     // VIN decode + reconciliation is bounded (~4s) and fails open; the VIN is never logged.
     const identity = await resolveVehicleIdentity(vin, vehicle);
+    if (responded) return;
     if (identity.resolvedVehicle) {
       resolvedVehicle = identity.resolvedVehicle;
       executionTrace.log('VIN_PROFILE', `${resolvedVehicle.year} ${resolvedVehicle.make} ${resolvedVehicle.model} ${resolvedVehicle.driveType || ''}`.trim());
@@ -191,17 +200,18 @@ router.post('/', async (req, res) => {
     }
     if (identity.vehicleIdentity.checkDigitValid === false) executionTrace.log('VIN_CHECK_DIGIT', 'VIN check digit is invalid; VIN may be mistyped.');
 
-    let compiledData = { profile: null, vinBuildProfile: null, localSafetyTriggered: false, safetyNotes: '', matchedPatterns: [], assemblyData: null, confidence: { percentage: 30, rating: 'LOW' }, symptomTelemetry: { hasMismatchedSignals: false, categories: {}, overlappingClassesCount: 0 } };
+    if (responded) return;
+    let compiledData = { profile: null, vinBuildProfile: null, localSafetyTriggered: false, safetyNotes: '', matchedPatterns: [], assemblyData: null, confidence: { percentage: null, rating: 'UNKNOWN' }, symptomTelemetry: { hasMismatchedSignals: null, categories: {}, overlappingClassesCount: null } };
     try { compiledData = runDiagnosticPipeline({ vehicle: resolvedVehicle, vin, axleCode, symptoms: targetSymptoms, codes: targetCodes, notes, laborRate, mileage }, executionTrace); }
     catch (pipelineErr) { executionTrace.log('PIPELINE_WARN', `Pipeline skipped: ${pipelineErr.message}`); }
     const { profile, vinBuildProfile, localSafetyTriggered, safetyNotes, matchedPatterns, assemblyData, dynamicRisk, confidence, symptomTelemetry } = compiledData;
 
     const tagVehicle = { ...resolvedVehicle, componentData: vehicle?.componentData };
-    const tagResult = await evaluateTag(tagVehicle, [...targetSymptoms, ...targetCodes].join('. '));
-    if (tagResult.status === 'ERROR') executionTrace.log('TAG_ERROR', tagResult.error);
-    else if (tagResult.overrides.length) executionTrace.log('TAG_OVERRIDE', `${tagResult.overrides.length} safety rule(s) triggered`);
-
-    const localProfile = getVehicleRiskProfile(resolvedVehicle, vin);
+    if (responded) return;
+    localSafetyActive = localSafetyTriggered === true;
+    localSafetyEvidence = localSafetyActive ? safetyNotes : '';
+    updateSafetyEvidence();
+    const localProfile = profile || null;
     const knownPatternHypotheses = findKnownPatterns(localProfile, targetSymptoms, targetCodes).map(hit => ({
       source: 'KNOWN_PATTERN_HYPOTHESIS',
       patternId: hit.patternId,
@@ -209,12 +219,17 @@ router.post('/', async (req, res) => {
       possibleCause: hit.primaryCause
     }));
     if (knownPatternHypotheses.length) executionTrace.log('LOCAL_HYPOTHESES', 'Known patterns supplied as unverified candidates.');
+    req.diagnosticSymptomConflict = typeof symptomTelemetry?.hasMismatchedSignals === 'boolean' ? symptomTelemetry.hasMismatchedSignals : null;
+    req.diagnosticVehicleProfile = localProfile;
+    req.diagnosticPatternEvidence = { matchedPatterns, knownPatternHypotheses };
 
-    const inputMake = (resolvedVehicle.make || '').toLowerCase(); const inputModel = (resolvedVehicle.model || '').toLowerCase(); const profileId = profile ? profile.vehicleId : '';
-    let isProfileValidContext = false;
-    if (profileId === 'FORD_F150_3V_TRITON' && inputMake.includes('ford') && (inputModel.includes('150') || inputModel.includes('f-150'))) isProfileValidContext = true;
-    else if (profileId === 'GM_SILVERADO_AFM_5.3' && (inputMake.includes('chev') || inputMake.includes('gm')) && (inputModel.includes('silverado') || inputModel.includes('sierra'))) isProfileValidContext = true;
-    else if (profileId === 'FORD_3.5_ECOBOOST_V1' && inputMake.includes('ford') && (inputModel.includes('150') || inputModel.includes('f-150'))) isProfileValidContext = true;
+    const evaluatedTag = await evaluateTag(tagVehicle, [...targetSymptoms, ...targetCodes].join('. '));
+    if (responded) return;
+    tagResult = evaluatedTag;
+    updateSafetyEvidence();
+    if (tagResult.status === 'ERROR') executionTrace.log('TAG_ERROR', tagResult.error);
+    else if (tagResult.overrides.length) executionTrace.log('TAG_OVERRIDE', `${tagResult.overrides.length} safety rule(s) triggered`);
+
 
     const evidenceContext = { symptoms: customerSymptomContext.join(' '), mechanicNotices: mechanicContext, obdCodes: targetCodes, keywords };
     let vehicleEvidence = { available: false, oem: { references: [] }, tsbs: { references: [] }, sources: [], errors: [], sourceHealth: null, sourceStatusMessage: '' }; let warmupStatus = { status: 'NOT_STARTED' };
@@ -244,6 +259,7 @@ router.post('/', async (req, res) => {
         priorConfirmedCases = history.priorConfirmedCases || [];
       } catch { executionTrace.log('HISTORY_WARN', 'Optional historical repair advisory unavailable.'); }
     }
+    if (responded) return;
     const evidencePacket = buildDiagnosticEvidencePacket({
       priorConfirmedCases,
       vin,
@@ -252,9 +268,9 @@ router.post('/', async (req, res) => {
       customerObservations: customerSymptomContext,
       mechanicObservations: mechanicContext,
       dtcEvidence: normalizedDtcEvidence,
-      deterministicProfile: isProfileValidContext ? profile : null,
-      localSafetyTriggered: localSafetyTriggered || !!criticalSafety,
-      safetyNotes: [safetyNotes, criticalSafety ? criticalSafety.safetyWarning : ''].filter(Boolean).join(' '),
+      deterministicProfile: req.diagnosticVehicleProfile,
+      localSafetyTriggered: req.deterministicSafetyEvidence.triggered,
+      safetyNotes: req.deterministicSafetyEvidence.notes,
       matchedPatterns,
       knownPatternHypotheses,
       symptomTelemetry,
@@ -353,8 +369,8 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
       sourceHealth: publicSourceHealth(vehicleEvidence.sourceHealth || {}),
       sourceStatusMessage: vehicleEvidence.sourceStatusMessage || ''
     };
-    finalResult.probability = calibrateProbabilityArray(Array.isArray(finalResult.probability) ? finalResult.probability : [], confidence);
-    finalResult.diagnosticConfidence = insufficientEvidence ? { ...INSUFFICIENT_EVIDENCE_CONFIDENCE } : (confidence || { percentage: 30, rating: 'LOW' });
+    finalResult.probability = calibrateProbabilityArray(Array.isArray(finalResult.probability) ? finalResult.probability : [], evidencePacket.dtcs.length, symptomTelemetry?.hasMismatchedSignals === true);
+    finalResult.diagnosticConfidence = insufficientEvidence ? { ...INSUFFICIENT_EVIDENCE_CONFIDENCE } : (confidence || { percentage: null, rating: 'UNKNOWN' });
     finalResult.localVehicleTelemetry = withDynamicRisk(localProfile, dynamicRisk);
     finalResult.vinManufacturingTelemetry = vinBuildProfile || null;
     finalResult.injectedFieldProtocols = knownPatternHypotheses;
@@ -365,7 +381,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
       finalResult.notes = `${finalResult.notes || ''} ${dtcProvenance.excludedCount} entered DTC record${dtcProvenance.excludedCount === 1 ? ' was' : 's were'} excluded from diagnostic ranking because the source was not verified scan-tool evidence.`.trim();
     }
     if (localSafetyTriggered) { finalResult.safetyRisk = true; finalResult.urgency = 'immediate'; finalResult.notes = `${finalResult.notes || ''} ${safetyNotes || ''}`.trim(); }
-    if (symptomTelemetry?.hasMismatchedSignals) finalResult.notes = `${finalResult.notes || ''} Multiple symptom classes detected; verify whether one fault or multiple faults are present.`.trim();
+    if (symptomTelemetry?.hasMismatchedSignals === true) finalResult.notes = `${finalResult.notes || ''} Multiple symptom classes detected; verify whether one fault or multiple faults are present.`.trim();
     const boundary = buildVehicleConfigurationBoundary({vin, suppliedVehicle: identity.suppliedForBoundary, resolvedVehicle, vinDecoded: identity.vinDecoded});
     const applicability = applyComponentApplicabilityGuard(finalResult, boundary, {mechanicObservations: []});
     const guarded = applicability.output;

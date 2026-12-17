@@ -83,7 +83,7 @@ function buildInsufficientEvidenceDiagnosis(observations = []) {
   };
 }
 
-const INSUFFICIENT_EVIDENCE_CONFIDENCE = Object.freeze({ percentage: 20, rating: 'LOW', basis: INSUFFICIENT_EVIDENCE_STATUS });
+const INSUFFICIENT_EVIDENCE_CONFIDENCE = Object.freeze({ percentage: null, rating: 'UNKNOWN', basis: INSUFFICIENT_EVIDENCE_STATUS });
 
 module.exports = {
   INSUFFICIENT_EVIDENCE_NOTES,

@@ -49,16 +49,7 @@ function computeDynamicRiskScore(baseRisk = 50, mileage = 0, rustMultiplier = 1.
 function calibrateProbabilityArray(incomingProbs = [], codeCount = 0, hasMismatchedSignals = false) {
   let normalizedList = [...incomingProbs];
 
-  // 1. Force a minimum of 3 tracking hypotheses if multiple trouble codes exist
-  if (codeCount >= 2 && normalizedList.length < 3) {
-    while (normalizedList.length < 3) {
-      normalizedList.push({
-        cause: `Secondary auxiliary system fault check - Physical shop inspection required`,
-        likelihood: 15
-      });
-    }
-  }
-
+  // DTC count alone cannot establish additional fault candidates.
   // 2. Prevent single 80%+ certainty claims if mixed signal classes cross boundaries
   if (hasMismatchedSignals) {
     normalizedList = normalizedList.map(item => {

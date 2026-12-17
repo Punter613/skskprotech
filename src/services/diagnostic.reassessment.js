@@ -149,19 +149,8 @@ function normalizeProbability(values = []) {
   return [...byCause.values()].sort((a, b) => (b.likelihood ?? 0) - (a.likelihood ?? 0)).slice(0, 8);
 }
 
-function normalizeConfidence(value = {}, fallback = {}) {
-  const rawPercentage = Number(value?.percentage);
-  const fallbackPercentage = Number(fallback?.percentage);
-  const percentage = Number.isFinite(rawPercentage)
-    ? Math.max(0, Math.min(100, Math.round(rawPercentage)))
-    : Number.isFinite(fallbackPercentage)
-      ? Math.max(0, Math.min(100, Math.round(fallbackPercentage)))
-      : 30;
-  const supplied = clean(value?.rating || fallback?.rating, 20).toUpperCase();
-  const rating = ['LOW', 'MODERATE', 'MEDIUM', 'HIGH'].includes(supplied)
-    ? (supplied === 'MEDIUM' ? 'MODERATE' : supplied)
-    : percentage >= 80 ? 'HIGH' : percentage >= 50 ? 'MODERATE' : 'LOW';
-  return { percentage, rating };
+function normalizeConfidence(value = {}) {
+  return require('../core/evidence/confidence').normalizeConfidence(value);
 }
 
 function sanitizeNotes(notes, dtcs = []) {
@@ -244,7 +233,7 @@ function sanitizeReassessment(job = {}, previous = {}, candidate = {}, reason = 
     probability,
     recommendedTests,
     notes: sanitizeNotes(candidate.notes ?? previous.notes, trustedJobDtcs(job)),
-    diagnosticConfidence: normalizeConfidence(candidate.diagnosticConfidence, previous.diagnosticConfidence),
+    diagnosticConfidence: normalizeConfidence(candidate.diagnosticConfidence),
     reassessment: {
       applied: true,
       reason,

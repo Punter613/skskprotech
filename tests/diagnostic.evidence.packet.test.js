@@ -165,10 +165,11 @@ test('packet boundary resolves deterministic registry profiles beyond route-spec
   const packet = build({
     vin: '',
     vehicle: { year: 2015, make: 'Ram', model: '1500', engine: '5.7L Hemi' },
-    deterministicProfile: null
+    deterministicProfile: undefined
   });
 
   assert.equal(packet.deterministic.vehicleProfile?.vehicleId, 'RAM_5.7_HEMI');
+  assert.equal(build({vehicle: {year:2015,make:'Ram',model:'1500',engine:'5.7L Hemi'}, deterministicProfile:null}).deterministic.vehicleProfile, null);
 });
 
 test('missing or placeholder zero mileage stays unknown while measurement zero remains valid', () => {
@@ -191,4 +192,55 @@ test('historical advisory survives packet rebuild but never enters AI reasoning'
   }
   assert.deepEqual(build({priorConfirmedCases: packet.advisory.priorConfirmedCases}).advisory, packet.advisory);
   assert.equal(compactDiagnosticEvidencePacket(packet), compactDiagnosticEvidencePacket(build()));
+});
+
+ test('symptom conflict assessment distinguishes unknown from evaluated negative and positive', () => {
+  for (const [flag, status] of [[undefined, 'NOT_EVALUATED'], [null, 'NOT_EVALUATED'], ['true', 'NOT_EVALUATED'], [1, 'NOT_EVALUATED'], [{}, 'NOT_EVALUATED'], [false, 'NOT_DETECTED'], [true, 'DETECTED']]) {
+    const packet = build({symptomTelemetry: {hasMismatchedSignals: flag}});
+    assert.equal(packet.symptomConflictAssessment, status);
+    assert.equal(packet.contradictions.length, flag === true ? 1 : 0);
+    assert.equal(JSON.parse(compactDiagnosticEvidencePacket(packet)).symptomConflictAssessment, status);
+  }
+});
+
+test('lifecycle packet preserves only server-side boolean conflict assessment', () => {
+  const { packetFromDiagnosisRequest } = require('../src/middleware/job.lifecycle.middleware');
+  for (const [flag, expected] of [[true, 'DETECTED'], [false, 'NOT_DETECTED'], [null, 'NOT_EVALUATED'], [undefined, 'NOT_EVALUATED'], ['true', 'NOT_EVALUATED']]) {
+    const packet = packetFromDiagnosisRequest({body: {diagnosticSymptomConflict: true}, diagnosticSymptomConflict: flag}, {result: {symptomTelemetry: {hasMismatchedSignals: true}}});
+    assert.equal(packet.symptomConflictAssessment, expected);
+    assert.equal(packet.contradictions.length, flag === true ? 1 : 0);
+  }
+});
+
+ test('lifecycle deterministic safety evidence excludes AI and client assertions', () => {
+  const { packetFromDiagnosisRequest } = require('../src/middleware/job.lifecycle.middleware');
+  for (const flag of [undefined, null, false, 'true', 1, true]) {
+    const packet = packetFromDiagnosisRequest({body: {deterministicSafetyEvidence: {triggered: true, notes: 'client'}}, deterministicSafetyEvidence: {triggered: flag, notes: 'server warning'}}, {result: {safetyRisk: true, notes: 'AI warning'}});
+    assert.equal(packet.deterministic.safetyTriggered, flag === true);
+    assert.equal(packet.deterministic.safetyNotes, flag === true ? 'server warning' : '');
+  }
+});
+
+test('lifecycle preserves known pattern hypotheses without promoting them to matches', () => {
+  const { packetFromDiagnosisRequest } = require('../src/middleware/job.lifecycle.middleware');
+  const hypothesis = {patternId: 'P1', patternName: 'Example', possibleCause: 'Unverified cause'};
+  const body = {diagnosticPatternEvidence: {matchedPatterns: ['client'], knownPatternHypotheses: [hypothesis]}};
+  const payload = {result: {injectedFieldProtocols: [hypothesis]}};
+  const packet = packetFromDiagnosisRequest({body, diagnosticPatternEvidence: {matchedPatterns: [], knownPatternHypotheses: [hypothesis]}}, payload);
+  assert.deepEqual(packet.deterministic.matchedPatterns, []);
+  assert.deepEqual(packet.deterministic.knownPatternHypotheses, [{source: 'KNOWN_PATTERN_HYPOTHESIS', ...hypothesis}]);
+  const absent = packetFromDiagnosisRequest({body}, payload);
+  assert.deepEqual(absent.deterministic.matchedPatterns, []);
+  assert.deepEqual(absent.deterministic.knownPatternHypotheses, []);
+});
+
+test('lifecycle profile is sourced only from the server planner, never response telemetry', () => {
+  const { packetFromDiagnosisRequest } = require('../src/middleware/job.lifecycle.middleware');
+  const profile = {vehicleId: 'SERVER_PROFILE', baseRiskScore: 0};
+  const body = {vehicle: {year:2015, make:'Ram', model:'1500', engine:'5.7L Hemi'}, diagnosticVehicleProfile: {vehicleId:'CLIENT'}};
+  const payload = {result: {localVehicleTelemetry: {vehicleId:'RESPONSE', baseRiskScore:99}}};
+  for (const value of [undefined, null, profile]) {
+    const packet = packetFromDiagnosisRequest({body, diagnosticVehicleProfile:value}, payload);
+    assert.deepEqual(packet.deterministic.vehicleProfile, build({deterministicProfile:value ?? null}).deterministic.vehicleProfile);
+  }
 });

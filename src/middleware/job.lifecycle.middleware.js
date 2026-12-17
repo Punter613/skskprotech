@@ -111,7 +111,7 @@ function packetFromDiagnosisRequest(req, payload) {
   const dtcEvidence = resolveRequestDtcEvidence(body);
   const packet = buildDiagnosticEvidencePacket({
     vin: body.vin || vehicle.vin || '',
-    mileage: body.mileage || vehicle.mileage,
+    mileage: body.mileage ?? vehicle.mileage,
     vehicle,
     customerObservations: [
       ...(Array.isArray(body.symptoms) ? body.symptoms : []),
@@ -119,10 +119,12 @@ function packetFromDiagnosisRequest(req, payload) {
     ],
     mechanicObservations: diagnosisMechanicObservations(body),
     dtcEvidence,
-    deterministicProfile: payload?.result?.localVehicleTelemetry || null,
-    localSafetyTriggered: payload?.result?.safetyRisk === true,
-    safetyNotes: payload?.result?.notes || '',
-    matchedPatterns: payload?.result?.injectedFieldProtocols || [],
+    symptomTelemetry: { hasMismatchedSignals: req.diagnosticSymptomConflict },
+    deterministicProfile: req.diagnosticVehicleProfile ?? null,
+    localSafetyTriggered: req.deterministicSafetyEvidence?.triggered === true,
+    safetyNotes: req.deterministicSafetyEvidence?.triggered === true ? req.deterministicSafetyEvidence.notes : '',
+    matchedPatterns: req.diagnosticPatternEvidence?.matchedPatterns || [],
+    knownPatternHypotheses: req.diagnosticPatternEvidence?.knownPatternHypotheses || [],
     priorConfirmedCases: evidence.priorConfirmedCases || [],
     oemReferences: evidence.oem || [],
     tsbReferences: evidence.tsbs || [],
@@ -201,7 +203,7 @@ async function diagnosisLifecycle(req, res, next) {
         dtcEvidence: publicDtcEvidence(dtcEvidence),
         obdCodes: trustedDtcCodes(dtcEvidence)
       }
-    }, req.shopId);
+    }, req.shopId, { expectedRevision: Number(job?.revision) || 0 });
 
     req.jobLifecycle = job;
     req.body = { ...(req.body || {}), jobId: job.jobId };
@@ -219,7 +221,7 @@ async function diagnosisLifecycle(req, res, next) {
             obdCodes: trustedDtcCodes(dtcEvidence)
           },
           diagnosis: { ...(persisted?.diagnosis || {}), evidencePacket }
-        }, req.shopId);
+        }, req.shopId, { expectedRevision: Number(persisted?.revision) || 0 });
         return { ...payload, jobId: job.jobId, invoiceNumber: job.jobId };
       }
       await recordDiagnosisFailure(job.jobId, payload?.details || payload?.error || 'Diagnosis failed', req.shopId);

@@ -213,3 +213,62 @@ test('memory-only development mode enforces the same revision rule', async () =>
     assert.equal(current.revision, 2);
   } finally { ctx.restore(); }
 });
+
+test('derived patch cannot adopt a newer cached revision and overwrite the winner', async () => {
+  for (const db of [null, statefulSupabase()]) {
+    const ctx = loadLifecycle(db);
+    try {
+      const job = await ctx.lifecycle.createJob(intake, 'shop_a');
+      const snapshot = await ctx.lifecycle.getJob(job.jobId, 'shop_a');
+      const winner = await ctx.lifecycle.patchJob(job.jobId, { tests: [{ id: 'winner' }] }, 'shop_a', { expectedRevision: snapshot.revision });
+      await assert.rejects(ctx.lifecycle.patchJob(job.jobId, { tests: [{ id: 'loser' }] }, 'shop_a', { expectedRevision: snapshot.revision }), err => err.code === 'JOB_REVISION_CONFLICT' && err.statusCode === 409);
+      assert.deepEqual(await ctx.lifecycle.getJob(job.jobId, 'shop_a'), winner);
+      if (db) assert.deepEqual(db.rows.get(job.jobId).payload, winner);
+      assert.equal(await ctx.lifecycle.patchJob(job.jobId, { tests: [] }, 'shop_b', { expectedRevision: snapshot.revision }), null);
+    } finally { ctx.restore(); }
+  }
+});
+
+test('return visit database lookup scopes every page before fetching and checks ownership again', async () => {
+  const row = (id, shopId, parent = 'parent', type = 'RETURN_VISIT') => ({
+    job_id: id, payload: { jobId: id, shopId, createdAt: id, relationship: { type, priorLifecycleNumber: parent } }
+  });
+  const rows = Array.from({length: 1051}, (_, i) => row('A'+String(i).padStart(4,'0'), 'shop-a'));
+  rows.push(row('B1','shop-b'), row('B2','shop-a','other'), row('B3','shop-a','parent','OTHER'), row('U1',''), row('U2',null));
+  const calls = [];
+  const db = { from(table) {
+    assert.equal(table,'service_jobs');
+    return { select(columns) {
+      assert.equal(columns,'job_id,payload');
+      const filters = {};
+      let after = '';
+      const chain = {
+        eq(k,v) { filters[k]=v; return chain; },
+        or(v) { assert.equal(v,'payload->>shopId.eq.,payload->>shopId.is.null'); filters.unscoped=true; return chain; },
+        gt(k,v) { assert.equal(k,'job_id'); after=v; return chain; },
+        order(k,v) { assert.equal(k,'job_id'); assert.equal(v.ascending,true); return chain; },
+        async limit(n) {
+          assert.equal(n,100);
+          assert.equal(filters['payload->relationship->>type'],'RETURN_VISIT');
+          assert.equal(filters['payload->relationship->>priorLifecycleNumber'],'parent');
+          assert.ok(filters.unscoped || filters['payload->>shopId']);
+          calls.push({filters,after});
+          const data = rows.filter(r=>r.job_id>after && r.payload.relationship.type==='RETURN_VISIT' && r.payload.relationship.priorLifecycleNumber==='parent' && (filters.unscoped ? !r.payload.shopId : r.payload.shopId===filters['payload->>shopId'])).sort((a,b)=>a.job_id.localeCompare(b.job_id)).slice(0,n);
+          return {data,error:null};
+        }
+      };
+      return chain;
+    }};
+  }};
+  const ctx = loadLifecycle(db);
+  try {
+    const a = await ctx.lifecycle.findReturnVisits('parent','shop-a');
+    assert.equal(a.length,1051);
+    assert.equal(new Set(a.map(j=>j.jobId)).size,1051);
+    assert.ok(a.every(j=>j.shopId==='shop-a'));
+    assert.equal(calls.length,12);
+    assert.deepEqual((await ctx.lifecycle.findReturnVisits('parent','shop-b')).map(j=>j.jobId),['B1']);
+    assert.deepEqual((await ctx.lifecycle.findReturnVisits('parent')).map(j=>j.jobId),['U1','U2']);
+    assert.ok(calls.slice(0,12).every(c=>c.filters['payload->>shopId']==='shop-a'));
+  } finally { ctx.restore(); }
+});
