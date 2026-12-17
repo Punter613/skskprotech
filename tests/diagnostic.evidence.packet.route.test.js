@@ -293,6 +293,8 @@ function assertSafetyOnly(body, warningPattern) {
   assert.equal(body.result.diagnosticStatus, 'SAFETY_TRIAGE_ONLY');
   assert.equal(body.result.safetyTriage, 'DETERMINISTIC');
   assert.equal(body.result.diagnosisGenerated, false);
+  assert.equal(body.result.primaryCause, '');
+  assert.deepEqual(body.result.probability, []);
   assert.equal(body.result.driveDisposition, 'DO_NOT_DRIVE');
   assert.equal(body.result.safetyRisk, true);
   assert.equal(body.result.urgency, 'immediate');
@@ -329,7 +331,7 @@ async function postDiagnose(base, body) {
   return {status: response.status, body: await response.json()};
 }
 
-test('sinking brake: deterministic safety is locked and the AI diagnosis is still returned under it', async () => {
+test('sinking brake: deterministic safety is locked and the AI diagnosis is withheld', async () => {
   const capture = {providerText: JSON.stringify(brakeDiagnosis)};
   const restores = stubs(capture);
   const routePath = require.resolve('../src/routes/diagnose');
@@ -341,20 +343,22 @@ test('sinking brake: deterministic safety is locked and the AI diagnosis is stil
       assert.equal(capture.aiCalls, 1, 'critical case must still attempt diagnosis');
       assert.match(capture.payload.messages[1].content, /sinking brake pedal/i, 'model packet carries the reported safety context');
       const {result} = body;
-      assert.match(result.primaryCause, /master cylinder/i);
+      assert.equal(result.primaryCause, '');
       assert.equal(result.safetyRisk, true);
       assert.equal(result.urgency, 'immediate');
       assert.match(result.safetyWarning, /sinking brake pedal: DO NOT DRIVE/i);
       assert.equal(result.driveDisposition, 'DO_NOT_DRIVE');
       assert.equal(result.repairAuthorized, false);
       assert.equal(result.safetyTriage, 'DETERMINISTIC');
-      assert.equal(result.diagnosisGenerated, true);
-      assert.equal(result.diagnosticStatus, 'SAFETY_FIRST_DIAGNOSIS');
+      assert.equal(result.diagnosisGenerated, false);
+      assert.equal(result.diagnosticStatus, 'SAFETY_TRIAGE_ONLY');
       assert.ok(result.notes.startsWith(result.safetyWarning), 'warning leads the notes');
       assert.match(result.recommendedTests[0], /sinking brake pedal/i);
-      assert.ok(result.recommendedTests.some(t => /engine off and vehicle stationary/i.test(t)), 'stationary test remains');
-      assert.ok(result.recommendedTests.some(t => /reservoir level/i.test(t)));
-      assert.ok(result.probability.length > 0);
+      assert.match(result.recommendedTests.at(-1), /stationary professional inspection/i);
+      assert.deepEqual(result.probability, []);
+      assert.deepEqual(result.repairSteps, []);
+      assert.deepEqual(result.proTips, []);
+      assert.equal(result.safetyAuthority, 'DETERMINISTIC_REPORTED_HOLD');
     });
   } finally { delete require.cache[routePath]; restores.reverse().forEach(restore => restore()); }
 });
@@ -373,7 +377,7 @@ test('critical safety: AI cannot downgrade safetyRisk/urgency, remove the warnin
       assert.match(result.safetyWarning, /DO NOT DRIVE/);
       assert.equal(result.driveDisposition, 'DO_NOT_DRIVE');
       assert.equal(result.repairAuthorized, false);
-      assert.equal(result.diagnosticStatus, 'SAFETY_FIRST_DIAGNOSIS');
+      assert.equal(result.diagnosticStatus, 'SAFETY_TRIAGE_ONLY');
       const all = JSON.stringify(result);
       assert.doesNotMatch(all, /Road test to verify/i, 'road-test step removed');
       assert.doesNotMatch(all, /Drive it gently/i);
@@ -383,7 +387,7 @@ test('critical safety: AI cannot downgrade safetyRisk/urgency, remove the warnin
   } finally { delete require.cache[routePath]; restores.reverse().forEach(restore => restore()); }
 });
 
-test('flashing MIL with verified P0304 keeps cylinder-specific guidance under the locked safety warning', async () => {
+test('flashing MIL with verified P0304 retains server-authored cylinder context but no operating instructions', async () => {
   const capture = {providerText: JSON.stringify({...JSON.parse(diagnosticPayload), codeExplanations: {P0304: 'Cylinder 4 misfire detected'}, primaryCause: 'Cylinder 4 ignition coil or plug fault', notes: 'drive home', proTips: ['drive home'], recommendedTests: ['road test', 'Swap cylinder 4 coil with cylinder 2 and recheck misfire counts at idle in park']})};
   const restores = stubs(capture);
   const routePath = require.resolve('../src/routes/diagnose');
@@ -395,11 +399,12 @@ test('flashing MIL with verified P0304 keeps cylinder-specific guidance under th
       assert.equal(result.urgency, 'immediate');
       assert.equal(result.safetyRisk, true);
       assert.match(result.safetyWarning, /stop driving/);
-      assert.equal(result.diagnosisGenerated, true);
-      assert.match(result.primaryCause, /cylinder 4/i);
-      assert.deepEqual(result.codeExplanations, {P0304: 'Cylinder 4 misfire detected'});
-      assert.ok(result.recommendedTests.some(t => /verify cylinder 4 misfire counts/i.test(t)));
-      assert.ok(result.recommendedTests.some(t => /swap cylinder 4 coil/i.test(t)));
+      assert.equal(result.diagnosisGenerated, false);
+      assert.equal(result.primaryCause, '');
+      assert.deepEqual(result.codeExplanations, {P0304: 'Verified scan-tool cylinder 4 misfire code; underlying cause not confirmed.'});
+      assert.deepEqual(result.dtcProvenance.records, [{code:'P0304',source:'SCAN_TOOL',verified:true}]);
+      assert.match(result.recommendedTests.at(-1), /stationary professional inspection/i);
+      assert.doesNotMatch(JSON.stringify(result), /swap cylinder 4 coil|recheck misfire counts at idle/i);
       assert.doesNotMatch(JSON.stringify(result), /drive home/);
       assert.ok(!result.recommendedTests.includes('road test'));
     });
@@ -674,3 +679,73 @@ for (const window of ['identity', 'profile']) {
     }
   });
 }
+
+test('SAF-001A: reported brake lock excludes all model instructions, paraphrases and nested advice', async () => {
+  const phrases = ['Take the vehicle out for a short spin', 'It should be fine for a short trip home', 'Bring the vehicle in under its own power', 'Proceed to the garage at a crawl'];
+  const capture = {providerText: JSON.stringify({...brakeDiagnosis,
+    recommendedTests: [phrases[0]], notes: phrases[1], additionalChecks: [phrases[2]],
+    nested: {items:[{detail:phrases[3]}]}, customInstructions: [phrases[1]],
+    probability:[{cause:'Hydraulic leak',likelihood:100,extra:phrases[0]}]
+  })};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  try {
+    await withServer(require(routePath), async base => {
+      const {status,body} = await postDiagnose(base,brakeRequest());
+      assert.equal(status,200);
+      assert.equal(body.result.driveDisposition,'DO_NOT_DRIVE');
+      for(const phrase of phrases) assert.ok(!JSON.stringify(body).includes(phrase),phrase);
+      assert.equal(body.result.nested,undefined);
+      assert.equal(body.result.customInstructions,undefined);
+    });
+  } finally { delete require.cache[routePath]; restores.reverse().forEach(restore => restore()); }
+});
+
+test('SAF-001A: verified DTC explanations cannot carry instructions through flashing MIL lock', async () => {
+  const instruction='Test drive after swapping coils to confirm the fix, then drive it home if counts clear';
+  const capture={providerText:JSON.stringify({...brakeDiagnosis,codeExplanations:{P0304:instruction}})};
+  const restores=stubs(capture);
+  const routePath=require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  try {
+    await withServer(require(routePath),async base=>{
+      const {status,body}=await postDiagnose(base,baseRequest({vin:'',vehicle:{year:2010,make:'Ford',model:'F-150'},customerStates:['flashing CEL'],mechanicNotices:[],dtcEvidence:[{code:'P0304',source:'SCAN_TOOL',verified:true}]}));
+      assert.equal(status,200);
+      assert.equal(body.result.driveDisposition,'DO_NOT_DRIVE');
+      assert.ok(!JSON.stringify(body).includes(instruction));
+      assert.equal(body.result.dtcProvenance.verifiedCount,1);
+    });
+  } finally {delete require.cache[routePath];restores.reverse().forEach(restore=>restore());}
+});
+
+
+test('SAF-001A: full locked route payload is invariant across valid hostile and failed provider results', async () => {
+  const capture = {};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  try {
+    await withServer(require(routePath), async base => {
+      const request=brakeRequest();
+      let expected;
+      const marker='UNTRUSTED_PROVIDER_SENTINEL';
+      const model={...brakeDiagnosis};
+      for(const key of ['primaryCause','notes','estimatedRepairTime','diagnosis','explanation','instructions']) model[key]=marker+' '+key;
+      for(const key of ['secondaryCauses','recommendedTests','repairSteps','additionalChecks','proTips','knownIssues','unknownList']) model[key]=[marker+' '+key,{value:marker}];
+      model.probability=[{cause:marker,likelihood:100,unknown:{instruction:marker}}];
+      for(const key of ['evidence','codeExplanations','localVehicleTelemetry','vehicleIdentity','vehicleConfiguration','unknownObject','traceLog']) model[key]={child:{text:marker}};
+      model.repairAuthorized=true;model.driveDisposition='OK_TO_DRIVE';
+      for(const providerText of [JSON.stringify(brakeDiagnosis),JSON.stringify(model),'malformed JSON',JSON.stringify({primaryCause:''})]){
+        capture.providerText=providerText;capture.aiCalls=0;
+        const {status,body}=await postDiagnose(base,request);
+        assert.equal(status,200);assert.equal(capture.aiCalls,1);
+        assertSafetyOnly(body,/sinking brake pedal/i);
+        assert.doesNotMatch(JSON.stringify(body),/UNTRUSTED_PROVIDER_SENTINEL|OK_TO_DRIVE/);
+        assert.deepEqual(body.traceLog.logs,['[SAFETY_AUTHORITY] Deterministic safety-only restriction retained.']);
+        if(!expected)expected=body.result;
+        else assert.deepEqual(body.result,expected);
+      }
+    });
+  } finally {delete require.cache[routePath];restores.reverse().forEach(restore => restore());}
+});

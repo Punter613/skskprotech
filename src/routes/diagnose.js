@@ -9,7 +9,7 @@ const { calibrateProbabilityArray } = require('../core/metrics/index');
 const { findKnownPatterns } = require('../knowledge/failure.patterns');
 const { applyCompletedWorkGuard } = require('../core/orchestrator/completed.work.guard');
 const { applyDiagnosticStageGuard } = require('../core/orchestrator/diagnostic.stage.guard');
-const { detectCriticalSafety, applyReportedSafety, criticalSafetyResult, mergeCriticalSafetyDiagnosis } = require('../core/orchestrator/reported.safety');
+const { detectCriticalSafety, applyReportedSafety, criticalSafetyResult } = require('../core/orchestrator/reported.safety');
 const { evaluateTag, applyTagOverlay } = require('../core/orchestrator/tag.overlay');
 const { hasDeterministicSafetyHold, deterministicSafetyHoldResult } = require('../core/orchestrator/safety.authority');
 const { recordGuardCatch } = require('../core/learning/guard.catch.recorder');
@@ -160,13 +160,24 @@ router.post('/', async (req, res) => {
     responded = true;
     updateSafetyEvidence();
     executionTrace.log('SAFETY_AUTHORITY', `Returning deterministic safety-only result (${reason}).`);
-    let hold = criticalSafety || deterministicSafetyHoldResult(safetyDtcProvenance);
-    if (evidenceHold()) {
-      // Even combined reported + TAG/local holds have no generated candidate.
-      hold = { ...hold, primaryCause: '', safetyAuthority: 'DETERMINISTIC_PROVISIONAL_HOLD' };
+    const hold = {
+      ...(criticalSafety || deterministicSafetyHoldResult(safetyDtcProvenance)),
+      primaryCause: '',
+      safetyAuthority: evidenceHold() ? 'DETERMINISTIC_PROVISIONAL_HOLD' : 'DETERMINISTIC_REPORTED_HOLD'
+    };
+    // Verified scan-tool codes may yield fixed, server-authored context.
+    // A code is not a confirmed cause, and this is not an instruction to
+    // start the engine or operate the vehicle.
+    const codeExplanations = {};
+    for (const code of trustedDtcCodes(safetyDtcProvenance?.records || [])) {
+      if (/^P03(?:0[1-9]|1[0-2])$/.test(code)) {
+        codeExplanations[code] = `Verified scan-tool cylinder ${Number(code.slice(3))} misfire code; underlying cause not confirmed.`;
+      }
     }
-    const result = applyTagOverlay({ ...hold, notes: [hold.notes, localSafetyEvidence].filter(Boolean).join(' ') }, tagResult || { status: 'NOT_CHECKED', overrides: [] });
-    return res.json({ success: true, result: { ...result, safetyTriage: 'DETERMINISTIC', diagnosisGenerated: false }, traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
+    const result = applyTagOverlay({ ...hold, codeExplanations, notes: [hold.notes, localSafetyEvidence].filter(Boolean).join(' ') }, tagResult || { status: 'NOT_CHECKED', overrides: [] });
+    // No provider/stage-guard prose or source-controlled trace messages
+    // may reintroduce instructions outside the result object.
+    return res.json({ success: true, result: { ...result, safetyTriage: 'DETERMINISTIC', diagnosisGenerated: false }, traceLog: { traceId: executionTrace.traceId, logs: ['[SAFETY_AUTHORITY] Deterministic safety-only restriction retained.'] } });
   };
   const armSafetyDeadline = () => {
     if (!criticalDeadline && (criticalSafety || evidenceHold())) {
@@ -358,9 +369,9 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     if (responded) return;
     // Retain the existing evidence-packet dispatch contract, but do not release
     // model-generated driving or repair advice under the newly established
-    // provisional hold. The reviewed promotion/enforcement design will govern
-    // any later release of diagnostic content (SAF-001A/B).
-    if (evidenceHold()) return sendSafetyOnly('deterministic evidence hold');
+    // hold. Release only deterministic safety evidence; unbounded natural-
+    // language diagnosis cannot be proven safe by a denylist.
+    if (criticalSafety || evidenceHold()) return sendSafetyOnly('deterministic evidence hold');
 
     const stageGuard = applyDiagnosticStageGuard(parsed);
     if (stageGuard.changed) {
@@ -381,6 +392,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     parsed = guardResult.output;
 
     const finalResult = { ...safeResult(), ...parsed };
+    delete finalResult.safetyAuthority;
     finalResult.codeExplanations = filterCodeExplanations(parsed.codeExplanations, targetCodes);
     finalResult.knownIssues = formatKnownIssues(relevantTsbs, 3);
     finalResult.evidence = {
@@ -429,7 +441,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     responded = true;
     executionTrace.log('COMPLETE', criticalSafety ? 'Diagnostic result assembled under locked deterministic safety triage.' : 'Diagnostic result assembled.');
     const overlaid = applyTagOverlay(guarded, tagResult);
-    const responseResult = criticalSafety ? mergeCriticalSafetyDiagnosis(overlaid, criticalSafety) : applyReportedSafety(overlaid, flashingMil);
+    const responseResult = applyReportedSafety(overlaid, flashingMil);
     responseResult.vehicleIdentity = identity.vehicleIdentity;
     const identityNote = identityWarning(identity.vehicleIdentity);
     if (identityNote) responseResult.notes = `${identityNote} ${responseResult.notes || ''}`.trim();

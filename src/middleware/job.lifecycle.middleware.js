@@ -71,6 +71,12 @@ function diagnosisMechanicObservations(body = {}) {
 
 async function applyDiagnosisConfigurationBoundary(req, payload) {
   if (!payload?.success || !payload?.result) return payload;
+  // The locked route has already constructed the closed deterministic
+  // packet. Do not append configuration prose from request-derived fields.
+  if (req.deterministicSafetyEvidence?.triggered === true &&
+      payload.result.diagnosticStatus === 'SAFETY_TRIAGE_ONLY' &&
+      payload.result.driveDisposition === 'DO_NOT_DRIVE' &&
+      payload.result.diagnosisGenerated === false) return payload;
   const body = req.body || {};
   const suppliedVehicle = body.vehicle || {};
   const vin = body.vin || suppliedVehicle.vin || '';

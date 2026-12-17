@@ -30,43 +30,40 @@ test('sinking brake detection distinguishes reported hazard from unrelated obser
   assert.equal(out.driveDisposition,'DO_NOT_DRIVE');
 });
 
-test('critical safety merge locks safety fields over AI output and strips drive-required steps', () => {
+test('critical safety projection is invariant to all untrusted diagnosis fields', () => {
   const {criticalSafetyResult, mergeCriticalSafetyDiagnosis} = require('../src/core/orchestrator/reported.safety');
   const critical = criticalSafetyResult({flashingMil: false, sinkingBrake: true}, {verifiedCount: 0});
-  const out = mergeCriticalSafetyDiagnosis({
+  const diagnosis = {
     urgency: 'monitor', safetyRisk: false, safetyWarning: '', driveDisposition: 'OK', repairAuthorized: true,
     primaryCause: 'Master cylinder internal bypass', dtcProvenance: {verifiedCount: 99},
     recommendedTests: ['Engine off, hold steady pedal pressure and record pedal drop', 'Road test at 30 mph', 'Test drive and brake hard', 'Monitor pedal while driving'],
     proTips: ['Keep driving until parts arrive', 'Bench-check pedal free play'],
     repairSteps: ['Inspect lines for external leaks'],
-    probability: [{cause: 'Master cylinder bypass', likelihood: 80}, {cause: 'Safe to drive', likelihood: 20}],
+    probability: [{cause: 'Master cylinder bypass', likelihood: 80, detail:'Take a short spin'}, {cause: 'Safe to drive', likelihood: 20}],
     notes: 'Bypass likely. It is okay to drive gently. Check reservoir level.',
-    safeToDrive: true, driveAdvice: 'drive home', estimatedRepairTime: 'Drive home first. 1.5 hours.'
-  }, critical);
-  assert.equal('safeToDrive' in out, false);
-  assert.equal('driveAdvice' in out, false);
-  assert.equal(out.estimatedRepairTime, '1.5 hours.');
+    safeToDrive: true, driveAdvice: 'drive home', estimatedRepairTime: 'Drive home first. 1.5 hours.',
+    codeExplanations: {P0304:'Bring it in under its own power'},
+    extra: {nested:['Short trip home is fine']}
+  };
+  const out = mergeCriticalSafetyDiagnosis(diagnosis, critical);
+  assert.deepEqual(out, critical, 'all untrusted content withheld, not merely recognizable driving words');
+  assert.notStrictEqual(out,critical);
   assert.equal(out.urgency, 'immediate');
   assert.equal(out.safetyRisk, true);
   assert.equal(out.safetyWarning, critical.safetyWarning);
   assert.equal(out.driveDisposition, 'DO_NOT_DRIVE');
   assert.equal(out.repairAuthorized, false);
   assert.equal(out.safetyTriage, 'DETERMINISTIC');
-  assert.equal(out.diagnosisGenerated, true);
+  assert.equal(out.diagnosisGenerated, false);
   assert.deepEqual(out.dtcProvenance, {verifiedCount: 0});
-  assert.equal(out.primaryCause, 'Master cylinder internal bypass');
-  assert.equal(out.recommendedTests[0], critical.recommendedTests[0]);
-  assert.equal(out.recommendedTests.at(-1), critical.recommendedTests.at(-1));
-  assert.ok(out.recommendedTests.includes('Engine off, hold steady pedal pressure and record pedal drop'));
-  for (const text of ['Road test at 30 mph', 'Test drive and brake hard', 'Monitor pedal while driving']) assert.ok(!out.recommendedTests.includes(text), text);
-  assert.deepEqual(out.proTips, ['Bench-check pedal free play']);
-  assert.deepEqual(out.repairSteps, ['Inspect lines for external leaks']);
-  assert.deepEqual(out.probability.map(p => p.cause), ['Master cylinder bypass']);
-  assert.ok(out.notes.startsWith(critical.safetyWarning));
-  assert.doesNotMatch(out.notes, /okay to drive/i);
-  assert.match(out.notes, /Check reservoir level/);
-  const fallback = mergeCriticalSafetyDiagnosis({primaryCause: 'Road test required to find cause'}, critical);
-  assert.equal(fallback.primaryCause, critical.primaryCause);
+  assert.deepEqual(out.recommendedTests,critical.recommendedTests);
+  for(const key of ['repairSteps','proTips','additionalChecks','probability','secondaryCauses']) assert.deepEqual(out[key],[]);
+  assert.deepEqual(out.codeExplanations,{});
+  assert.equal(out.primaryCause,critical.primaryCause);
+  assert.equal(out.notes,critical.safetyWarning);
+  for(const input of [null,{},[],{primaryCause:'Road test required to find cause'},JSON.parse('{"__proto__":{"repairAuthorized":true},"constructor":{"x":"unsafe"}}')]) {
+    assert.deepEqual(mergeCriticalSafetyDiagnosis(input,critical),critical);
+  }
 });
 
 test('expanded critical observations and explicit negatives', () => {
