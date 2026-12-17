@@ -11,6 +11,7 @@ const { applyCompletedWorkGuard } = require('../core/orchestrator/completed.work
 const { applyDiagnosticStageGuard } = require('../core/orchestrator/diagnostic.stage.guard');
 const { detectCriticalSafety, applyReportedSafety, criticalSafetyResult, mergeCriticalSafetyDiagnosis } = require('../core/orchestrator/reported.safety');
 const { evaluateTag, applyTagOverlay } = require('../core/orchestrator/tag.overlay');
+const { hasDeterministicSafetyHold, deterministicSafetyHoldResult } = require('../core/orchestrator/safety.authority');
 const { recordGuardCatch } = require('../core/learning/guard.catch.recorder');
 const { buildDiagnosticEvidencePacket, compactDiagnosticEvidencePacket } = require('../core/evidence/diagnostic.evidence.packet');
 const { buildVehicleConfigurationBoundary, applyComponentApplicabilityGuard } = require('../core/evidence/component.applicability');
@@ -144,25 +145,40 @@ router.post('/', async (req, res) => {
   let tagResult = null;
   let localSafetyEvidence = '';
   let localSafetyActive = false;
+  let safetyDtcProvenance = null;
+  const evidenceHold = () => hasDeterministicSafetyHold({ localSafetyTriggered: localSafetyActive, tag: tagResult });
   const updateSafetyEvidence = () => {
-    const criticalTags = tagResult?.status === 'CHECKED' ? tagResult.overrides.filter(override => override.severity === 'CRITICAL') : [];
+    const criticalTags = tagResult?.status === 'CHECKED' && Array.isArray(tagResult.overrides) ? tagResult.overrides.filter(override => override?.severity === 'CRITICAL') : [];
     const tagNotes = criticalTags.map(override => `${override.component}.${override.metric}: ${override.detail || override.action}`).join('; ');
-    req.deterministicSafetyEvidence = { triggered: localSafetyActive || !!criticalSafety || criticalTags.length > 0, notes: [localSafetyEvidence, criticalSafety?.safetyWarning || '', tagNotes].filter(Boolean).join(' ') };
+    req.deterministicSafetyEvidence = { triggered: !!criticalSafety || evidenceHold(), notes: [localSafetyEvidence, criticalSafety?.safetyWarning || '', tagNotes].filter(Boolean).join(' ') };
   };
   let responded = false;
+  const requestStarted = Date.now();
   let criticalDeadline = null;
   const sendSafetyOnly = reason => {
     if (responded) return;
     responded = true;
     updateSafetyEvidence();
-    executionTrace.log('REPORTED_SAFETY', `Diagnosis unavailable (${reason}); returning deterministic safety-only result.`);
-    return res.json({ success: true, result: { ...applyTagOverlay({ ...criticalSafety, notes: [criticalSafety.notes, localSafetyEvidence].filter(Boolean).join(' ') }, tagResult || { status: 'NOT_CHECKED', overrides: [] }), safetyTriage: 'DETERMINISTIC', diagnosisGenerated: false }, traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
+    executionTrace.log('SAFETY_AUTHORITY', `Returning deterministic safety-only result (${reason}).`);
+    let hold = criticalSafety || deterministicSafetyHoldResult(safetyDtcProvenance);
+    if (evidenceHold()) {
+      // Even combined reported + TAG/local holds have no generated candidate.
+      hold = { ...hold, primaryCause: '', safetyAuthority: 'DETERMINISTIC_PROVISIONAL_HOLD' };
+    }
+    const result = applyTagOverlay({ ...hold, notes: [hold.notes, localSafetyEvidence].filter(Boolean).join(' ') }, tagResult || { status: 'NOT_CHECKED', overrides: [] });
+    return res.json({ success: true, result: { ...result, safetyTriage: 'DETERMINISTIC', diagnosisGenerated: false }, traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
+  };
+  const armSafetyDeadline = () => {
+    if (!criticalDeadline && (criticalSafety || evidenceHold())) {
+      criticalDeadline = setTimeout(() => sendSafetyOnly('deadline exceeded'), Math.max(0, criticalDiagnosisLimits.deadlineMs - (Date.now() - requestStarted)));
+    }
   };
   try {
     const { vin = '', mileage = req.body.vehicle?.mileage, symptoms = [], customerStates = [], mechanicNotices = [], notes = [], keywords = [], vehicle = {}, laborRate = 65, axleCode = '' } = req.body;
     const normalizedDtcEvidence = resolveRequestDtcEvidence(req.body || {});
     const targetCodes = trustedDtcCodes(normalizedDtcEvidence);
     const dtcProvenance = summarizeDtcProvenance(normalizedDtcEvidence);
+    safetyDtcProvenance = {...dtcProvenance, records: publicDtcEvidence(normalizedDtcEvidence)};
     if (dtcProvenance.excludedCount > 0) {
       executionTrace.log('DTC_PROVENANCE', `${dtcProvenance.excludedCount} entered DTC record(s) excluded from diagnostic reasoning because they were not verified scan-tool evidence.`);
     }
@@ -182,7 +198,7 @@ router.post('/', async (req, res) => {
       criticalSafety = criticalSafetyResult(detected, {...dtcProvenance, records: publicDtcEvidence(normalizedDtcEvidence)});
       executionTrace.log('REPORTED_SAFETY', 'Critical reported symptom; deterministic safety triage locked, attempting diagnosis under it.');
       if (detected.hazards.length) return sendSafetyOnly('critical hazard');
-      criticalDeadline = setTimeout(() => sendSafetyOnly('deadline exceeded'), criticalDiagnosisLimits.deadlineMs);
+      armSafetyDeadline();
     }
     let resolvedVehicle = vehicle;
     // VIN decode + reconciliation is bounded (~4s) and fails open; the VIN is never logged.
@@ -211,6 +227,7 @@ router.post('/', async (req, res) => {
     localSafetyActive = localSafetyTriggered === true;
     localSafetyEvidence = localSafetyActive ? safetyNotes : '';
     updateSafetyEvidence();
+    armSafetyDeadline();
     const localProfile = profile || null;
     const knownPatternHypotheses = findKnownPatterns(localProfile, targetSymptoms, targetCodes).map(hit => ({
       source: 'KNOWN_PATTERN_HYPOTHESIS',
@@ -227,6 +244,7 @@ router.post('/', async (req, res) => {
     if (responded) return;
     tagResult = evaluatedTag;
     updateSafetyEvidence();
+    armSafetyDeadline();
     if (tagResult.status === 'ERROR') executionTrace.log('TAG_ERROR', tagResult.error);
     else if (tagResult.overrides.length) executionTrace.log('TAG_OVERRIDE', `${tagResult.overrides.length} safety rule(s) triggered`);
 
@@ -322,7 +340,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
       // Capacity, timeout, parse and empty failures keep their existing outcome, and
       // reported/pipeline safety paths are never retried or softened (a critical
       // safety case falls back to its locked deterministic result instead).
-      if (firstErr?.code !== 'DIAG_NO_VALID_CANDIDATE' || localSafetyTriggered || flashingMil || criticalSafety) throw firstErr;
+      if (firstErr?.code !== 'DIAG_NO_VALID_CANDIDATE' || evidenceHold() || flashingMil || criticalSafety) throw firstErr;
       executionTrace.log('AI_RETRY', 'No valid diagnostic candidate; retrying once with a stricter candidate instruction.');
       try {
         ({ aiRes, parsed } = await requestDiagnosticCandidate([
@@ -336,6 +354,13 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
         parsed = buildInsufficientEvidenceDiagnosis([...customerSymptomContext, ...mechanicContext]);
       }
     }
+
+    if (responded) return;
+    // Retain the existing evidence-packet dispatch contract, but do not release
+    // model-generated driving or repair advice under the newly established
+    // provisional hold. The reviewed promotion/enforcement design will govern
+    // any later release of diagnostic content (SAF-001A/B).
+    if (evidenceHold()) return sendSafetyOnly('deterministic evidence hold');
 
     const stageGuard = applyDiagnosticStageGuard(parsed);
     if (stageGuard.changed) {
@@ -415,8 +440,8 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     console.error('[Diagnose] Error:', { category: quota ? 'PROVIDER_CAPACITY' : 'DIAGNOSIS_FAILED', reason: providerReason, code: typeof err?.code === 'string' ? err.code.slice(0, 64) : null });
     if (responded) return;
     // A critical safety case never becomes a 500/503: fall back to the deterministic result.
-    if (criticalSafety || flashingMil || sinkingBrake) {
-      if (!criticalSafety) criticalSafety = criticalSafetyResult({flashingMil, sinkingBrake});
+    if (criticalSafety || evidenceHold() || flashingMil || sinkingBrake) {
+      if (!criticalSafety && (flashingMil || sinkingBrake)) criticalSafety = criticalSafetyResult({flashingMil, sinkingBrake}, safetyDtcProvenance);
       return sendSafetyOnly(quota ? 'provider capacity' : 'diagnosis failed');
     }
     responded = true;
