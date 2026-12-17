@@ -5,7 +5,7 @@ const {
   assertVerifiedEstimateSnapshot
 } = require('../core/evidence/verified.estimate.snapshot');
 const { buildUnverifiedDiagnosis } = require('../core/evidence/unverified.diagnosis');
-const { assertValidDiagnosticResult, isInsufficientEvidenceResult, isDeterministicSafetyOnlyResult } = require('../core/evidence/diagnostic.candidate');
+const { assertValidDiagnosticResult, isInsufficientEvidenceResult, isSafetyOnlyHoldResult } = require('../core/evidence/diagnostic.candidate');
 
 const VALID_STATES = new Set([
   'DIAGNOSING', 'TESTING', 'VERIFIED', 'ESTIMATED', 'INVOICED', 'DIAG_FAILED',
@@ -420,9 +420,9 @@ async function patchJob(jobId, patch = {}, shopId = '', { expectedRevision } = {
 
 async function recordDiagnosis(jobId, diagnosis, traceLog = null, shopId = '') {
   // An explicit insufficient-evidence result (no candidate, not repair-authorized)
-  // may be persisted for testing; an explicit deterministic safety hold may
+  // may be persisted for testing; an explicit safety-only hold may
   // also be retained without a cause. VERIFY and Estimate still require a candidate.
-  if (!isInsufficientEvidenceResult(diagnosis) && !isDeterministicSafetyOnlyResult(diagnosis)) {
+  if (!isInsufficientEvidenceResult(diagnosis) && !isSafetyOnlyHoldResult(diagnosis)) {
     assertValidDiagnosticResult(diagnosis, 'Diagnosis persistence requires a valid diagnostic candidate');
   }
   return patchJob(jobId, {

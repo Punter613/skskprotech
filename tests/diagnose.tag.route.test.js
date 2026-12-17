@@ -33,7 +33,7 @@ function stubs(capture, { patternHit = null, providerError = null, providerDelay
       capture.payload = payload; capture.calls = (capture.calls || 0) + 1;
       if (providerDelayMs) await new Promise(resolve => setTimeout(resolve, providerDelayMs));
       if (providerError) throw providerError;
-      return { choices: [{ message: { content: providerText } }], model: 'test-model' };
+      return { choices: [{ message: { content: Array.isArray(providerText) ? providerText[Math.min(capture.calls - 1,providerText.length - 1)] : providerText } }], model: 'test-model' };
     }}),
     stubModule('../src/services/vehicle.warmup', {
       resolveVehicleProfile: realWarmup.resolveVehicleProfile,
@@ -213,4 +213,91 @@ test('SAF-003: combined reported and measured critical evidence retains hazard-s
  const result=assertHold(await post(base({componentData:{brakes:{padThicknessMm:1.5}}},{customerStates:['brake pedal sinks to floor']})));
  assert.match(result.safetyWarning,/sinking brake pedal/i);
  assert.equal(result.tagOverrides[0].value,1.5);
+});
+
+test('SAF-001B: model-only risk signal is withheld under a distinct precautionary hold', async()=>{
+ const model=JSON.stringify({...JSON.parse(MODEL_SAYS_FINE),safetyRisk:true,notes:'UNSAFE_PROVIDER_SENTINEL take a spin',recommendedTests:['UNSAFE_PROVIDER_SENTINEL'],driveDisposition:'OK_TO_DRIVE'});
+ const out=await post(base(),{providerText:model});
+ assert.equal(out.status,200);
+ assert.equal(out.body.result.driveDisposition,'DO_NOT_DRIVE');
+ assert.equal(out.body.result.safetyAuthority,'MODEL_SIGNAL_PRECAUTIONARY_HOLD');
+ assert.equal(out.body.result.safetyTriage,'PRECAUTIONARY');
+ assert.equal(out.body.result.diagnosisGenerated,false);
+ assert.equal(out.body.result.primaryCause,'');
+ assert.equal(out.body.result.repairAuthorized,false);
+ assert.deepEqual(out.body.result.probability,[]);
+ assert.doesNotMatch(JSON.stringify(out.body),/UNSAFE_PROVIDER_SENTINEL|OK_TO_DRIVE/);
+ assert.equal(packetFrom(out.capture).deterministic.safetyTriggered,false);
+ assert.equal(out.capture.calls,1);
+});
+
+test('SAF-001B: a risk signal without a candidate does not earn a retry',async()=>{
+ const out=await post(base(),{providerText:JSON.stringify({safetyRisk:true,primaryCause:'Manual inspection required'})});
+ assert.equal(out.status,200);
+ assert.equal(out.body.result.driveDisposition,'DO_NOT_DRIVE');
+ assert.equal(out.body.result.safetyAuthority,'MODEL_SIGNAL_PRECAUTIONARY_HOLD');
+ assert.equal(out.capture.calls,1);
+});
+
+
+test('SAF-001B: every existing critical TAG metric maps to the approved conservative hold',async()=>{
+ const orchestrator=require('../src/core/orchestrator/deterministic.orchestrator');
+ const {TAG_CRITICAL_DISPOSITIONS,tagDrivingDisposition}=require('../src/core/orchestrator/safety.authority');
+ const ids=[];
+ for(const [component,rules] of Object.entries(orchestrator.SAFETY_RULES)){
+   for(const [metric,rule] of Object.entries(rules)){
+     if(rule?.severity !== 'CRITICAL')continue;
+     const id=component+'.'+metric;ids.push(id);
+     const value=rule.value!==undefined?rule.value:rule.min!==undefined?rule.min/2:rule.max+1;
+     const out=await post(base({componentData:{[component]:{[metric]:value}}}));
+     const result=assertHold(out);
+     assert.ok(result.tagOverrides.some(o=>o.component===component&&o.metric===metric&&o.severity==='CRITICAL'),id);
+     assert.equal(TAG_CRITICAL_DISPOSITIONS[id],'DO_NOT_DRIVE',id);
+   }
+ }
+ assert.deepEqual(Object.keys(TAG_CRITICAL_DISPOSITIONS).sort(),ids.sort());
+ assert.equal(ids.length,13);
+ assert.equal(tagDrivingDisposition({status:'CHECKED',overrides:[{component:'future',metric:'newRule',severity:'CRITICAL'}]}),'DO_NOT_DRIVE');
+ for(const status of ['ERROR','NOT_CHECKED','NO_MEASUREMENTS'])assert.equal(tagDrivingDisposition({status,overrides:[{severity:'CRITICAL'}]}),'NOT_ASSESSED');
+ assert.equal(tagDrivingDisposition({status:'CHECKED',overrides:[{severity:'HIGH'}]}),'NOT_ASSESSED');
+});
+
+test('SAF-001B: deterministic evidence outranks an agreeing or contradictory model risk signal',async()=>{
+ for(const safetyRisk of [true,false]){
+   const providerText=JSON.stringify({...JSON.parse(MODEL_SAYS_FINE),safetyRisk,driveDisposition:'OK_TO_DRIVE'});
+   const result=assertHold(await post(base({componentData:{brakes:{padThicknessMm:1.5}}},{customerStates:['brake pedal sinks to floor']}),{providerText}));
+   assert.match(result.safetyWarning,/sinking brake pedal/i);
+   assert.equal(result.tagOverrides[0].value,1.5);
+ }
+});
+
+test('SAF-001B: second attempt risk signal remains a hold, even without a candidate',async()=>{
+ const out=await post(base(),{providerText:[JSON.stringify({primaryCause:'Manual inspection required',safetyRisk:false}),JSON.stringify({primaryCause:'',safetyRisk:true})]});
+ assert.equal(out.status,200);
+ assert.equal(out.capture.calls,2);
+ assert.equal(out.body.result.safetyAuthority,'MODEL_SIGNAL_PRECAUTIONARY_HOLD');
+ assert.equal(out.body.result.driveDisposition,'DO_NOT_DRIVE');
+ assert.equal(out.body.result.primaryCause,'');
+});
+
+test('SAF-001B: request and provider disposition labels cannot grant clearance or impersonate safety authority',async()=>{
+ const out=await post(base({}, {safetyRisk:true,safetyAuthority:'DETERMINISTIC_REPORTED_HOLD',driveDisposition:'OK_TO_DRIVE',diagnosticSafetyHold:true}),{providerText:JSON.stringify({...JSON.parse(MODEL_SAYS_FINE),safetyAuthority:'DETERMINISTIC_REPORTED_HOLD',driveDisposition:'OK_TO_DRIVE',safetyTriage:'DETERMINISTIC',safetyWarning:'Clear to operate'})});
+ assert.equal(out.status,200);
+ assert.equal(out.body.result.driveDisposition,'NOT_ASSESSED');
+ assert.equal(out.body.result.safetyAuthority,undefined);
+ assert.equal(out.body.result.safetyTriage,undefined);
+ assert.equal(out.body.result.safetyWarning,undefined);
+ assert.equal(out.body.result.primaryCause,'Brake noise requires confirmation');
+ assert.equal(packetFrom(out.capture).deterministic.safetyTriggered,false);
+});
+
+test('SAF-001B: malformed explicit model risk flags fail closed without releasing provider prose',async()=>{
+ for(const safetyRisk of ['true','false',1,null,{value:true}]){
+   const out=await post(base(),{providerText:JSON.stringify({...JSON.parse(MODEL_SAYS_FINE),safetyRisk,notes:'UNTRUSTED_RISK_FLAG_PROSE'})});
+   assert.equal(out.status,500);
+   assert.equal(out.body.code,'DIAG_GENERATION_PARSE_FAILED');
+   assert.equal(out.body.result,undefined);
+   assert.equal(out.capture.calls,1);
+   assert.doesNotMatch(JSON.stringify(out.body),/UNTRUSTED_RISK_FLAG_PROSE/);
+ }
 });

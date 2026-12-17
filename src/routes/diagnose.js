@@ -11,7 +11,7 @@ const { applyCompletedWorkGuard } = require('../core/orchestrator/completed.work
 const { applyDiagnosticStageGuard } = require('../core/orchestrator/diagnostic.stage.guard');
 const { detectCriticalSafety, applyReportedSafety, criticalSafetyResult } = require('../core/orchestrator/reported.safety');
 const { evaluateTag, applyTagOverlay } = require('../core/orchestrator/tag.overlay');
-const { hasDeterministicSafetyHold, deterministicSafetyHoldResult } = require('../core/orchestrator/safety.authority');
+const { hasDeterministicSafetyHold, deterministicSafetyHoldResult, hasModelSafetySignal, modelSafetyHoldResult } = require('../core/orchestrator/safety.authority');
 const { recordGuardCatch } = require('../core/learning/guard.catch.recorder');
 const { buildDiagnosticEvidencePacket, compactDiagnosticEvidencePacket } = require('../core/evidence/diagnostic.evidence.packet');
 const { buildVehicleConfigurationBoundary, applyComponentApplicabilityGuard } = require('../core/evidence/component.applicability');
@@ -111,6 +111,12 @@ async function requestDiagnosticCandidate(messages) {
     parseError.code = 'DIAG_GENERATION_PARSE_FAILED';
     throw parseError;
   }
+  // Recognize a strict risk flag before validating the candidate. A missing
+  // cause must never trigger a second attempt that could erase the signal.
+  if (hasModelSafetySignal(parsed)) return { aiRes, parsed };
+  if (Object.hasOwn(parsed, 'safetyRisk') && typeof parsed.safetyRisk !== 'boolean') {
+    throw Object.assign(new Error('Invalid model safety flag'), { code: 'DIAG_GENERATION_PARSE_FAILED' });
+  }
   try { assertValidDiagnosticResult(parsed, 'AI response did not contain a valid diagnostic candidate'); }
   catch (candidateErr) { candidateErr.code = 'DIAG_NO_VALID_CANDIDATE'; throw candidateErr; }
   return { aiRes, parsed };
@@ -145,6 +151,7 @@ router.post('/', async (req, res) => {
   let tagResult = null;
   let localSafetyEvidence = '';
   let localSafetyActive = false;
+  let modelSafetyActive = false;
   let safetyDtcProvenance = null;
   const evidenceHold = () => hasDeterministicSafetyHold({ localSafetyTriggered: localSafetyActive, tag: tagResult });
   const updateSafetyEvidence = () => {
@@ -160,11 +167,15 @@ router.post('/', async (req, res) => {
     responded = true;
     updateSafetyEvidence();
     executionTrace.log('SAFETY_AUTHORITY', `Returning deterministic safety-only result (${reason}).`);
-    const hold = {
+    const deterministic = !!criticalSafety || evidenceHold();
+    const hold = deterministic ? {
       ...(criticalSafety || deterministicSafetyHoldResult(safetyDtcProvenance)),
       primaryCause: '',
       safetyAuthority: evidenceHold() ? 'DETERMINISTIC_PROVISIONAL_HOLD' : 'DETERMINISTIC_REPORTED_HOLD'
-    };
+    } : modelSafetyHoldResult(safetyDtcProvenance);
+    // Internal route marker, not a request flag. Model concern does not
+    // contaminate deterministic evidence or become a verified fault.
+    req.diagnosticSafetyHold = true;
     // Verified scan-tool codes may yield fixed, server-authored context.
     // A code is not a confirmed cause, and this is not an instruction to
     // start the engine or operate the vehicle.
@@ -174,10 +185,15 @@ router.post('/', async (req, res) => {
         codeExplanations[code] = `Verified scan-tool cylinder ${Number(code.slice(3))} misfire code; underlying cause not confirmed.`;
       }
     }
-    const result = applyTagOverlay({ ...hold, codeExplanations, notes: [hold.notes, localSafetyEvidence].filter(Boolean).join(' ') }, tagResult || { status: 'NOT_CHECKED', overrides: [] });
+    const lockedTag = tagResult?.status === 'CHECKED' ? tagResult : {
+      status: tagResult?.status || 'NOT_CHECKED',
+      overrides: [],
+      ...(tagResult?.status === 'ERROR' ? {error:'Measurement safety check unavailable.'} : {})
+    };
+    const result = applyTagOverlay({ ...hold, codeExplanations, notes: [hold.notes, localSafetyEvidence].filter(Boolean).join(' ') }, lockedTag);
     // No provider/stage-guard prose or source-controlled trace messages
     // may reintroduce instructions outside the result object.
-    return res.json({ success: true, result: { ...result, safetyTriage: 'DETERMINISTIC', diagnosisGenerated: false }, traceLog: { traceId: executionTrace.traceId, logs: ['[SAFETY_AUTHORITY] Deterministic safety-only restriction retained.'] } });
+    return res.json({ success: true, result: { ...result, safetyTriage: hold.safetyTriage, diagnosisGenerated: false }, traceLog: { traceId: executionTrace.traceId, logs: [deterministic ? '[SAFETY_AUTHORITY] Deterministic safety-only restriction retained.' : '[SAFETY_AUTHORITY] Unverified model concern; precautionary restriction retained.'] } });
   };
   const armSafetyDeadline = () => {
     if (!criticalDeadline && (criticalSafety || evidenceHold())) {
@@ -371,7 +387,8 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     // model-generated driving or repair advice under the newly established
     // hold. Release only deterministic safety evidence; unbounded natural-
     // language diagnosis cannot be proven safe by a denylist.
-    if (criticalSafety || evidenceHold()) return sendSafetyOnly('deterministic evidence hold');
+    modelSafetyActive = hasModelSafetySignal(parsed);
+    if (criticalSafety || evidenceHold() || modelSafetyActive) return sendSafetyOnly('safety evidence hold');
 
     const stageGuard = applyDiagnosticStageGuard(parsed);
     if (stageGuard.changed) {
@@ -392,7 +409,11 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     parsed = guardResult.output;
 
     const finalResult = { ...safeResult(), ...parsed };
+    // Model fields cannot manufacture a server disposition or clearance.
     delete finalResult.safetyAuthority;
+    delete finalResult.safetyTriage;
+    delete finalResult.safetyWarning;
+    finalResult.driveDisposition = 'NOT_ASSESSED';
     finalResult.codeExplanations = filterCodeExplanations(parsed.codeExplanations, targetCodes);
     finalResult.knownIssues = formatKnownIssues(relevantTsbs, 3);
     finalResult.evidence = {
@@ -452,7 +473,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     console.error('[Diagnose] Error:', { category: quota ? 'PROVIDER_CAPACITY' : 'DIAGNOSIS_FAILED', reason: providerReason, code: typeof err?.code === 'string' ? err.code.slice(0, 64) : null });
     if (responded) return;
     // A critical safety case never becomes a 500/503: fall back to the deterministic result.
-    if (criticalSafety || evidenceHold() || flashingMil || sinkingBrake) {
+    if (criticalSafety || evidenceHold() || modelSafetyActive || flashingMil || sinkingBrake) {
       if (!criticalSafety && (flashingMil || sinkingBrake)) criticalSafety = criticalSafetyResult({flashingMil, sinkingBrake}, safetyDtcProvenance);
       return sendSafetyOnly(quota ? 'provider capacity' : 'diagnosis failed');
     }

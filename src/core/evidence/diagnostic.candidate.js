@@ -53,11 +53,12 @@ function isInsufficientEvidenceResult(result = {}) {
 
 // A server-established safety-only hold is persistable evidence,
 // never a diagnostic candidate or permission to proceed to commercial work.
-function isDeterministicSafetyOnlyResult(result = {}) {
+function isSafetyOnlyHoldResult(result = {}) {
   return !!result && typeof result === 'object' && !Array.isArray(result) &&
-    ['DETERMINISTIC_PROVISIONAL_HOLD', 'DETERMINISTIC_REPORTED_HOLD'].includes(result.safetyAuthority) &&
+    ((['DETERMINISTIC_PROVISIONAL_HOLD', 'DETERMINISTIC_REPORTED_HOLD'].includes(result.safetyAuthority) &&
+      result.safetyTriage === 'DETERMINISTIC') ||
+     (result.safetyAuthority === 'MODEL_SIGNAL_PRECAUTIONARY_HOLD' && result.safetyTriage === 'PRECAUTIONARY')) &&
     result.diagnosticStatus === 'SAFETY_TRIAGE_ONLY' &&
-    result.safetyTriage === 'DETERMINISTIC' &&
     result.diagnosisGenerated === false &&
     result.driveDisposition === 'DO_NOT_DRIVE' &&
     result.safetyRisk === true && result.urgency === 'immediate' &&
@@ -69,7 +70,7 @@ function isDeterministicSafetyOnlyResult(result = {}) {
 module.exports = {
   INSUFFICIENT_EVIDENCE_STATUS,
   isInsufficientEvidenceResult,
-  isDeterministicSafetyOnlyResult,
+  isSafetyOnlyHoldResult,
   INVALID_CANDIDATE_PATTERNS,
   candidateFromResult,
   isValidDiagnosticCandidate,
