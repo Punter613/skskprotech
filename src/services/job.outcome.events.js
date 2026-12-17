@@ -51,46 +51,99 @@ function assertLegalTransition(currentStatus, eventType) {
 // "wiped on redeploy" bug that feedback_examples had before it moved to
 // Supabase. If Supabase is configured, the write must actually land there
 // or the caller needs to know it didn't.
-async function recordOutcomeEvent(event, shopId = '') {
-  const ownedJob = await getJob(event?.jobId, shopId);
-  if (!ownedJob) throw new Error(`Job ${event?.jobId} not found`);
+// Keep the revision of the exact snapshot used to build the event. Do not
+// infer it from a later read or from a caller-controlled request body.
+function outcomeRevision(job) {
+  const revision = job?.revision ?? 0;
+  if (!Number.isSafeInteger(revision) || revision < 0 || revision >= Number.MAX_SAFE_INTEGER) {
+    throw revisionConflict();
+  }
+  return revision;
+}
+
+function revisionConflict() {
+  return Object.assign(new Error('Job was changed by another request; reload the job and try again'), {
+    code: 'JOB_REVISION_CONFLICT', statusCode: 409
+  });
+}
+
+function jobNotFound() {
+  return Object.assign(new Error('Job not found'), { statusCode: 404 });
+}
+
+function persistenceFailure() {
+  return Object.assign(new Error('Persistent outcome storage is unavailable'), {
+    code: 'PERSISTENCE_WRITE_FAILED', statusCode: 503
+  });
+}
+
+async function recordOutcomeEvent(event, shopId = '', expectedRevision) {
+  if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= Number.MAX_SAFE_INTEGER) {
+    throw revisionConflict();
+  }
+  // Unscoped memory-only fixtures are still supported. Durable writes require
+  // an authenticated tenant; there is no fallback to the old RPC.
+  const shop = String(shopId || '').trim();
+  if (supabase && (!/^[a-zA-Z0-9_-]{3,128}$/.test(shop) || shop !== shopId)) throw jobNotFound();
+  const ownedJob = await getJob(event?.jobId, shop);
+  if (!ownedJob) throw jobNotFound();
+  if (outcomeRevision(ownedJob) !== expectedRevision) {
+    invalidateJobCache(event.jobId, shop);
+    throw revisionConflict();
+  }
   if (supabase) {
-    const { data, error } = await supabase.rpc('record_job_outcome_event', {
-      p_job_id: event.jobId,
-      p_event_type: event.eventType,
-      p_verified_case_fingerprint: event.verifiedCaseFingerprint,
-      p_repair_resolution_fingerprint: event.repairResolutionFingerprint,
-      p_estimate_fingerprint: event.estimateFingerprint,
-      p_invoiced_estimate_fingerprint: event.invoicedEstimateFingerprint,
-      p_performed_repair: event.performedRepair,
-      p_completion_event_fingerprint: event.completionEventFingerprint,
-      p_outcome: event.outcome,
-      p_supersedes_event_fingerprint: event.supersedesEventFingerprint || null,
-      p_recorded_by: event.recordedBy || event.performedRepair?.completedBy || event.outcome?.recordedBy || null,
-      p_schema_version: event.schemaVersion,
-      p_fingerprint: event.fingerprint
-    });
-    if (error) throw new Error(`record_job_outcome_event failed: ${error.message}`);
-    // The RPC already updated service_jobs (both the status column and the
-    // embedded payload.status) atomically. Drop any stale local cache so
-    // the next getJob() call re-reads the now-correct row instead of
-    // returning what it cached before this write.
-    invalidateJobCache(event.jobId, shopId);
+    let result;
+    try {
+      result = await supabase.rpc('record_job_outcome_event_v2', {
+        p_job_id: event.jobId,
+        p_shop_id: shop,
+        p_expected_revision: expectedRevision,
+        p_event_type: event.eventType,
+        p_verified_case_fingerprint: event.verifiedCaseFingerprint,
+        p_repair_resolution_fingerprint: event.repairResolutionFingerprint,
+        p_estimate_fingerprint: event.estimateFingerprint,
+        p_invoiced_estimate_fingerprint: event.invoicedEstimateFingerprint,
+        p_performed_repair: event.performedRepair,
+        p_completion_event_fingerprint: event.completionEventFingerprint,
+        p_outcome: event.outcome,
+        p_supersedes_event_fingerprint: event.supersedesEventFingerprint || null,
+        p_recorded_by: event.recordedBy || event.performedRepair?.completedBy || event.outcome?.recordedBy || null,
+        p_schema_version: event.schemaVersion,
+        p_fingerprint: event.fingerprint
+      });
+    } catch {
+      invalidateJobCache(event.jobId, shop);
+      throw persistenceFailure();
+    }
+    // Both success and failure invalidate stale reads. Never expose raw RPC
+    // errors or fall back to memory / the retired unscoped signature.
+    invalidateJobCache(event.jobId, shop);
+    const { data, error } = result || {};
+    if (error?.code === 'PT404' && error.message === 'JOB_NOT_FOUND') throw jobNotFound();
+    if (error?.code === 'PT409') {
+      if (error.message === 'JOB_REVISION_CONFLICT') throw revisionConflict();
+      if (error.message === 'ILLEGAL_OUTCOME_TRANSITION') throw new Error('Illegal outcome transition');
+      if (error.message === 'OUTCOME_LINEAGE_CONFLICT') throw new Error('Outcome lineage conflict');
+    }
+    if (error || !data) throw persistenceFailure();
     return { row: data, event };
   }
 
   const jobs = memoryJobs();
   const job = jobs[memoryKey(event.jobId, shopId)];
-  if (!job) throw new Error(`Job ${event.jobId} not found`);
+  if (!job || String(job.shopId || '').trim() !== shop) throw jobNotFound();
+  // Re-read the actual store after the await, so concurrent memory writes do
+  // not both win using the same snapshot. Do not await between check and write.
+  if (outcomeRevision(job) !== expectedRevision) throw revisionConflict();
   assertLegalTransition(job.status, event.eventType);
+  const nextStatus = nextStatusFor(event.eventType);
 
   const events = memoryStore();
   const eventKey = memoryKey(event.jobId, shopId);
   events[eventKey] = events[eventKey] || [];
   events[eventKey].push(event);
-  job.status = nextStatusFor(event.eventType);
-  const revision = Number(job.revision);
-  job.revision = (Number.isInteger(revision) && revision > 0 ? revision : 0) + 1;
+  job.status = nextStatus;
+  job.revision = expectedRevision + 1;
   job.updatedAt = new Date().toISOString();
 
   return { row: event, event };
@@ -128,4 +181,4 @@ function fromRow(row) {
   };
 }
 
-module.exports = { recordOutcomeEvent, getJobOutcomeEvents };
+module.exports = { recordOutcomeEvent, getJobOutcomeEvents, outcomeRevision };

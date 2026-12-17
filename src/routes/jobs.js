@@ -17,7 +17,7 @@ const {
   buildConfirmedRepairCase,
   deriveActiveOutcomeEvent
 } = require('../core/evidence/confirmed.repair.case');
-const { recordOutcomeEvent, getJobOutcomeEvents } = require('../services/job.outcome.events');
+const { recordOutcomeEvent, getJobOutcomeEvents, outcomeRevision } = require('../services/job.outcome.events');
 
 router.get('/:id', async (req, res) => {
   const job = await getJob(req.params.id, req.shopId);
@@ -160,10 +160,8 @@ router.post('/:id/verify', async (req, res) => {
 });
 
 // completedBy/recordedBy below are self-reported request-body values, not
-// authenticated server identity - there is no auth middleware wired into
-// this API yet (see AGENTS.md landmines). They're recorded honestly as
-// claimed provenance, not treated or labeled as verified identity. Wire
-// this to real auth context once it exists instead of trusting the body.
+// authenticated actor identity. The authenticated server-side shop scope
+// is separate; these values remain claimed provenance, not verified identity.
 
 router.post('/:id/repair-completed', async (req, res) => {
   try {
@@ -172,7 +170,7 @@ router.post('/:id/repair-completed', async (req, res) => {
 
     const { operationIds, completedBy, notes } = req.body || {};
     const event = buildRepairCompletedEvent({ job, operationIds, completedBy, notes });
-    await recordOutcomeEvent(event, req.shopId);
+    await recordOutcomeEvent(event, req.shopId, outcomeRevision(job));
     const updated = await getJob(req.params.id, req.shopId);
 
     return res.status(201).json({
@@ -182,7 +180,7 @@ router.post('/:id/repair-completed', async (req, res) => {
       event
     });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message, jobId: req.params.id });
+    return res.status(err.statusCode || 409).json({ success: false, error: err.message, jobId: req.params.id, ...(err.code ? { code: err.code } : {}) });
   }
 });
 
@@ -205,7 +203,7 @@ router.post('/:id/outcome', async (req, res) => {
       recordedBy,
       supersedesEventFingerprint
     });
-    await recordOutcomeEvent(event, req.shopId);
+    await recordOutcomeEvent(event, req.shopId, outcomeRevision(job));
     const updated = await getJob(req.params.id, req.shopId);
 
     let learningIngested = false;
@@ -239,7 +237,7 @@ router.post('/:id/outcome', async (req, res) => {
       ...(learningError ? { learningError } : {})
     });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message, jobId: req.params.id });
+    return res.status(err.statusCode || 409).json({ success: false, error: err.message, jobId: req.params.id, ...(err.code ? { code: err.code } : {}) });
   }
 });
 
