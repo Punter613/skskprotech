@@ -18,6 +18,7 @@ test('independent safety triage returns bounded non-persistent results', async (
   try {
     for (const observations of [
       ...['engine light flashing','SES flashing','no brakes','brakes went out','pedal goes to floor','car on fire','fuel leaking','steam from hood','zero oil pressure','lost steering'].map(text=>({symptoms:[text]})),
+      ...['check engine light flickering','brake pedal slowly drops','smoke pouring from under the hood','gas pouring from tank','engine is overheating','steam from under the hood','temp gauge in the red','oil light is on','oil pressure dropped','steering wheel locked, cannot turn it'].map(text=>({symptoms:[text]})),
       {symptoms:['Check engine light flashing']},
       {notes:['Brake pedal sinks to the floor']},
       {symptoms:['Flashing CEL'], mechanicNotices:['Brake pedal sinking']}
