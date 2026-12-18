@@ -196,3 +196,24 @@ test('SAF-002.2 throttle: mixed independent hazards and explicit recurrence',()=
   ['throttle stuck last year and repaired, oil light is on',['oilPressure']]
  ]) assert.deepEqual(classes(phrase).classes.sort(),expected.sort(),phrase);
 });
+
+test('SAF-002.2 severe transmission and wheel synthetic matrix',()=>{
+ for(const [key, phrases] of [
+  ['transmissionLoss',['transmission locked up','gearbox seized','transmission has lost all drive','lost propulsion while driving','lost all drive in traffic','transmission slipping severely that the car cannot move']],
+  ['wheelLoss',['wheel coming off','wheel fell off','tire locked up','wheel about to fall off','wheel wobbling violently','missing several lug nuts','loose multiple lug nuts']]
+ ]) for(const phrase of phrases){
+  const {result,classes:actual}=classes(phrase);
+  assert.deepEqual(actual,[key],phrase);
+  const packet=criticalSafetyResult(result);
+  assert.equal(packet.driveDisposition,'DO_NOT_DRIVE');
+  assert.equal(packet.repairAuthorized,false);
+  assert.equal(packet.diagnosisGenerated,false);
+  assert.deepEqual(packet.repairSteps,[]);
+  assert.match(packet.safetyWarning,/tow/i);
+ }
+ for(const phrase of ['transmission slipping a little when cold','hard shift into second','P0700','wheel bearing noise','slight wheel vibration','no wheel coming off','never had transmission locked up','wheel is not coming off','transmission locked up last year and repaired','wheel coming off ruled out','checked for wheel wobbling violently','tire pressure low']){
+  assert.equal(classes(phrase).result.triggered,false,phrase);
+ }
+ assert.deepEqual(classes('no wheel coming off, transmission locked up').classes,['transmissionLoss']);
+ assert.deepEqual(classes('wheel fell off, transmission locked up').classes.sort(),['transmissionLoss','wheelLoss']);
+});

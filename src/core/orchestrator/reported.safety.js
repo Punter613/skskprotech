@@ -124,6 +124,27 @@ function reportedThrottleLoss(observations = []) {
 }
 const throttleWarning = 'Reported stuck throttle or unintended acceleration: DO NOT DRIVE. If the vehicle is moving with uncontrolled acceleration, apply firm, steady brake pressure, shift to neutral if possible and steer to a safe stop. Do not pump the brakes. Once stopped, switch off the engine. If you cannot stop safely, contact emergency services hands-free if possible. Do not restart or road-test; arrange towing and professional inspection.';
 
+// Explicit severe mechanical symptoms, not routine shift quality or vibration.
+const mechanicalHazards = [
+  ['transmissionLoss', /\b(?:transmission|gearbox)\s+(?:(?:has|is|was)\s+)?(?:locked up|seized|lost all drive)|\b(?:lost all drive|lost propulsion)\s+(?:while driving|in traffic)|\btransmission\s+(?:slips|slipping)\s+(?:so badly|severely)\s+(?:that\s+)?(?:the car|vehicle|truck)\s+(?:cannot|can't|won't)\s+move\b/gi,
+    'Reported severe transmission failure: DO NOT DRIVE. If moving, steer to a safe stop, activate hazard lights when safe and arrange towing. Do not attempt to reproduce the fault on the road.'],
+  ['wheelLoss', /\b(?:wheel|tire|tyre)\s+(?:(?:is|has|was)\s+)?(?:coming off|falling off|came off|fell off|about to fall off|locked up)|\b(?:wheel|tire|tyre)\s+(?:wobbles|wobbling)\s+(?:violently|severely)|\b(?:loose|missing)\s+(?:all|multiple|several)\s+lug nuts\b/gi,
+    'Reported severe wheel or tire hazard: DO NOT DRIVE. If moving, avoid abrupt steering or braking and stop safely. Arrange towing and professional inspection; do not road-test.']
+];
+function reportedMechanicalHazard(observations, pattern) {
+  return observations.some(value => String(value).replace(/[\u2018\u2019]/g, "'").split(/[,;.!?\n]|\b(?:but|however|yet)\b/i).some(clause => {
+    if (/\b(?:last year|years ago|previous vehicle|prior vehicle)\b/i.test(clause) &&
+        /\b(?:fixed|repaired|resolved)\b/i.test(clause) &&
+        !/\b(?:again|now|today|recurring)\b/i.test(clause)) return false;
+    return [...clause.matchAll(pattern)].some(match => {
+      const before = clause.slice(0, match.index);
+      const after = clause.slice(match.index + match[0].length);
+      return !/\b(?:no|not|never|without|denies|denied|checked for|checking for|what if|if)\s+(?:(?:had|have|having|a|an|the|any|evidence of|signs? of|my)\s+)*$/i.test(before) &&
+        !/^\s+(?:(?:was|is|has been)\s+)?(?:ruled out|not present|not observed|not reproduced)\b/i.test(after);
+    });
+  }));
+}
+
 const additionalHazards = [
   ['fire', /\b(?:vehicle|car|truck|engine|underhood|under hood)\s+(?:is\s+)?(?:on fire|burning)|\b(?:flames|fire)\s+(?:under|from)\s+(?:the\s+)?hood\b/i, 'Reported vehicle fire or under-hood smoke: stop safely, switch off if safe, evacuate everyone, move away and call emergency services. Do not open the hood or restart. Arrange towing only after emergency responders declare the scene safe.'],
   ['fuelLeak', /\b(?:fuel|gasoline|diesel|petrol)\s+(?:is\s+)?(?:leak(?:s|ing)?|dripping|pouring)|\b(?:leaking|dripping)\s+(?:fuel|gasoline|diesel|petrol)\b/i, 'Reported fuel leak: stop safely, shut off the engine, avoid ignition sources and arrange towing. If fire or immediate danger, evacuate and call emergency services.'],
@@ -150,11 +171,12 @@ function detectCriticalSafety(observations = []) {
     return true;
   }) || clauses.some(clause => matchesCoveredClassExpansion(key, clause))).map(([key]) => key);
   if (reportedThrottleLoss(observations)) hazards.push('throttleLoss');
+  for (const [key, pattern] of mechanicalHazards) if (reportedMechanicalHazard(observations, pattern)) hazards.push(key);
   const flashingMil = reportedFlashingMil(observations), sinkingBrake = reportedSinkingBrake(observations);
   return {flashingMil, sinkingBrake, hazards, triggered: flashingMil || sinkingBrake || hazards.length > 0};
 }
 function criticalSafetyResult({flashingMil, sinkingBrake, hazards = []}, dtcProvenance) {
-  const warnings = [flashingMil && warning, sinkingBrake && brakeWarning, ...additionalHazards.filter(([key]) => hazards.includes(key)).map(([, , message]) => message), hazards.includes('throttleLoss') && throttleWarning].filter(Boolean);
+  const warnings = [flashingMil && warning, sinkingBrake && brakeWarning, ...additionalHazards.filter(([key]) => hazards.includes(key)).map(([, , message]) => message), hazards.includes('throttleLoss') && throttleWarning, ...mechanicalHazards.filter(([key]) => hazards.includes(key)).map(([, , message]) => message)].filter(Boolean);
   const result = applyReportedSafety({dtcProvenance}, true);
   return {...result, repairAuthorized:false, diagnosisGenerated:false, safetyTriage:'DETERMINISTIC', driveDisposition: 'DO_NOT_DRIVE', safetyWarning: warnings.join(' '), notes: warnings.join(' '),
     primaryCause: 'Critical reported symptom; underlying fault not confirmed',

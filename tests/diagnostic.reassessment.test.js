@@ -248,3 +248,14 @@ test('SAF-002.2: new throttle observations in recorded tests establish reassessm
  assert.match(result.safetyWarning,/neutral/i);
  assert.doesNotMatch(JSON.stringify(result),/Road test at speed|UNTRUSTED_THROTTLE_ADVICE/);
 });
+
+test('SAF-002.2 mechanical hazards establish reassessment lock',()=>{
+ for(const text of ['transmission locked up','wheel coming off']){
+  const job=sorentoJob();job.tests.push({result:text});
+  const result=sanitizeReassessment(job,job.diagnosis.result,{primaryCause:'Possible mechanical fault',repairAuthorized:true,recommendedTests:['Road test at speed'],notes:'UNTRUSTED_MECHANICAL_ADVICE'});
+  assert.equal(result.driveDisposition,'DO_NOT_DRIVE',text);
+  assert.equal(result.repairAuthorized,false);assert.equal(result.diagnosisGenerated,false);
+  assert.match(result.safetyWarning,/tow/i);
+  assert.doesNotMatch(JSON.stringify(result),/Road test at speed|UNTRUSTED_MECHANICAL_ADVICE/);
+ }
+});

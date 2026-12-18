@@ -13,6 +13,9 @@ test('offline assistance is bounded and independent', async () => {
   for(const text of ['check engine light flickering','brake pedal slowly drops','smoke pouring from under the hood','gas pouring from tank','engine is overheating','steam from under the hood','temp gauge in the red','oil light is on','oil pressure dropped','steering wheel locked, cannot turn it']){
    const [status,d]=await post({symptoms:[text]});assert.equal(status,200,text);assert.equal(d.driveDisposition,'DO_NOT_DRIVE',text);assert.equal(d.diagnosisGenerated,false);assert.equal(d.repairAuthorized,false);assert.deepEqual(d.recommendedTests,[]);assert.match(d.safety.safetyWarning,/tow/i);
   }
+  for(const text of ['transmission locked up','lost propulsion while driving','wheel coming off','missing several lug nuts']){
+   const [status,d]=await post({symptoms:[text]});assert.equal(status,200,text);assert.equal(d.driveDisposition,'DO_NOT_DRIVE',text);assert.equal(d.diagnosisGenerated,false);assert.equal(d.repairAuthorized,false);assert.deepEqual(d.recommendedTests,[]);assert.match(d.safety.safetyWarning,/tow/i);
+  }
   for(const text of ['stuck throttle','gas pedal stuck down','car accelerates on its own','accelerator pedal will not return']){
    const [status,d]=await post({symptoms:[text]});assert.equal(status,200,text);assert.equal(d.driveDisposition,'DO_NOT_DRIVE',text);assert.equal(d.diagnosisGenerated,false);assert.equal(d.repairAuthorized,false);assert.deepEqual(d.recommendedTests,[]);assert.match(d.safety.safetyWarning,/unintended acceleration/i);assert.match(d.safety.safetyWarning,/neutral/i);
   }
