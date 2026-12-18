@@ -8,8 +8,9 @@ const roots = ['api', 'src', 'scripts', 'tests', 'public/js'];
 const files = [];
 
 function walk(target) {
-  if (!fs.existsSync(target)) return;
-  const stat = fs.statSync(target);
+  let stat;
+  try { stat = fs.lstatSync(target); } catch (error) { if (error.code === "ENOENT") return; throw error; }
+  if (stat.isSymbolicLink()) throw new Error("Symbolic link: " + target);
   if (stat.isFile()) {
     if (target.endsWith('.js')) files.push(target);
     return;
