@@ -20,6 +20,7 @@ function clean(value, max = 1200) {
 
 function list(values, maxItems = 20, maxLen = 800) {
   return (Array.isArray(values) ? values : [])
+    .filter(value => typeof value === 'string')
     .map(value => clean(value, maxLen))
     .filter(Boolean)
     .slice(0, maxItems);
@@ -226,8 +227,11 @@ function sanitizeReassessment(job = {}, previous = {}, candidate = {}, reason = 
   if (symptomRequiresVehicleMotion(job)) recommendedTests = recommendedTests.filter(test => !isStationaryOnlyTest(test));
 
   const normalizedResult = {
-    ...previous,
-    ...candidate,
+    ...Object.fromEntries(['urgency','estimatedRepairTime'].filter(k => typeof previous[k] === 'string').map(k => [k, previous[k]])),
+    ...Object.fromEntries(['repairSteps','proTips','additionalChecks'].filter(k => Array.isArray(previous[k])).map(k => [k, list(previous[k])])),
+    repairAuthorized: false,
+    diagnosticStatus: 'UNVERIFIED',
+    diagnosisGenerated: true,
     primaryCause,
     secondaryCauses,
     probability,

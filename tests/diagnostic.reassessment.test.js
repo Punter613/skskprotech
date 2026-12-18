@@ -259,3 +259,15 @@ test('SAF-002.2 mechanical hazards establish reassessment lock',()=>{
   assert.doesNotMatch(JSON.stringify(result),/Road test at speed|UNTRUSTED_MECHANICAL_ADVICE/);
  }
 });
+
+test('HK01 reassessment projects model and prior authority fields',()=>{
+ const job=sorentoJob();
+ const previous={...job.diagnosis.result,repairAuthorized:true,diagnosticStatus:'VERIFIED',oldUnknown:true};
+ const r=sanitizeReassessment(job,previous,{primaryCause:'Wheel bearing',repairAuthorized:true,diagnosticStatus:'VERIFIED',invented:true,recommendedTests:['Inspect bearing',{}]});
+ assert.equal(r.primaryCause,'Wheel bearing');
+ assert.equal(r.repairAuthorized,false);
+ assert.equal(r.diagnosticStatus,'UNVERIFIED');
+ assert.equal(Object.hasOwn(r,'invented'),false);
+ assert.equal(Object.hasOwn(r,'oldUnknown'),false);
+ assert.deepEqual(r.recommendedTests,['Inspect bearing']);
+});
