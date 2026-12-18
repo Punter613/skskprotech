@@ -132,7 +132,7 @@ function filterCodeExplanations(value, trustedCodes = []) {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   const output = {};
   for (const code of trustedCodes) {
-    const explanation = String(source[code] ?? '').replace(/\s+/g, ' ').trim();
+    const explanation = (typeof source[code] === 'string' ? source[code] : '').replace(/\s+/g, ' ').trim();
     if (explanation) output[code] = explanation.slice(0, 800);
   }
   return output;
@@ -408,7 +408,22 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     }
     parsed = guardResult.output;
 
-    const finalResult = { ...safeResult(), ...parsed };
+    const finalResult = safeResult();
+    for (const key of ['primaryCause', 'urgency', 'estimatedRepairTime', 'notes']) {
+      if (typeof parsed[key] === 'string') finalResult[key] = parsed[key];
+    }
+    for (const key of ['secondaryCauses', 'repairSteps', 'proTips', 'recommendedTests', 'additionalChecks']) {
+      if (Array.isArray(parsed[key])) finalResult[key] = parsed[key].filter(value => typeof value === 'string');
+    }
+    if (typeof parsed.safetyRisk === 'boolean') finalResult.safetyRisk = parsed.safetyRisk;
+    if (Array.isArray(parsed.probability)) {
+      finalResult.probability = parsed.probability
+        .filter(value => value && typeof value.cause === 'string' && Number.isFinite(value.likelihood))
+        .map(({ cause, likelihood }) => ({ cause, likelihood }));
+    }
+    finalResult.repairAuthorized = false;
+    finalResult.diagnosisGenerated = !insufficientEvidence;
+    finalResult.diagnosticStatus = insufficientEvidence ? 'INSUFFICIENT_EVIDENCE' : 'UNVERIFIED';
     // Model fields cannot manufacture a server disposition or clearance.
     delete finalResult.safetyAuthority;
     delete finalResult.safetyTriage;

@@ -425,9 +425,34 @@ async function recordDiagnosis(jobId, diagnosis, traceLog = null, shopId = '') {
   if (!isInsufficientEvidenceResult(diagnosis) && !isSafetyOnlyHoldResult(diagnosis)) {
     assertValidDiagnosticResult(diagnosis, 'Diagnosis persistence requires a valid diagnostic candidate');
   }
+  // Only the server result contract may enter the initial diagnosis record.
+  // Server-derived evidence objects are produced by the route, not the model.
+  const allowed = [
+    'urgency', 'safetyRisk', 'primaryCause', 'secondaryCauses', 'codeExplanations',
+    'probability', 'knownIssues', 'repairSteps', 'proTips', 'recommendedTests',
+    'additionalChecks', 'estimatedRepairTime', 'notes', 'diagnosticConfidence',
+    'localVehicleTelemetry', 'injectedFieldProtocols', 'calculatedLaborBreakdown',
+    'partsRiskAnalysis', 'vinManufacturingTelemetry', 'dtcProvenance', 'evidence',
+    'vehicleConfiguration', 'vehicleIdentity', 'tagStatus', 'tagOverrides', 'tagError',
+    'primaryCauseFlaggedForReview', 'safetyAuthority', 'safetyTriage', 'safetyWarning',
+    'driveDisposition', 'diagnosticStatus', 'diagnosisGenerated'
+  ];
+  const result = Object.fromEntries(allowed.filter(key => Object.hasOwn(diagnosis, key))
+    .map(key => [key, diagnosis[key]]));
+  if (Array.isArray(result.probability)) {
+    result.probability = result.probability
+      .filter(value => value && typeof value.cause === 'string' && Number.isFinite(value.likelihood))
+      .map(({ cause, likelihood }) => ({ cause, likelihood }));
+  }
+  result.repairAuthorized = false;
+  if (!isInsufficientEvidenceResult(diagnosis) && !isSafetyOnlyHoldResult(diagnosis)) {
+    result.diagnosticStatus = 'UNVERIFIED';
+    result.diagnosisGenerated = true;
+    assertValidDiagnosticResult(result, 'Diagnosis persistence requires a valid diagnostic candidate');
+  }
   return patchJob(jobId, {
     status: 'TESTING',
-    diagnosis: { result: diagnosis, traceLog, revision: 1, recordedAt: nowIso() }
+    diagnosis: { result, traceLog, revision: 1, recordedAt: nowIso() }
   }, shopId);
 }
 
