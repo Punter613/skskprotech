@@ -14,12 +14,15 @@ jobs:
     timeout-minutes: 5
     env:
       BASE_URL: https://p613-backend.onrender.com
+      SKSK_MONITOR_API_KEY: ${{ secrets.SKSK_MONITOR_API_KEY }}
       SKSK_TEST_API_KEY: ${{ secrets.SKSK_TEST_API_KEY }}
     steps:
       - name: Public health and persistence
         run: |
           code="$(curl --connect-timeout 10 --max-time 45 -sS -o /tmp/health.json -w '%{http_code}' "$BASE_URL/health")"
-          cat /tmp/health.json
+          test "$code" = "200"
+          test -n "$SKSK_MONITOR_API_KEY"
+          code="$(curl --connect-timeout 10 --max-time 45 -sS -H "X-SKSK-API-Key: $SKSK_MONITOR_API_KEY" -o /tmp/health.json -w '%{http_code}' "$BASE_URL/health/details")"
           test "$code" = "200"
           node - <<'NODE'
           const h=require('/tmp/health.json');

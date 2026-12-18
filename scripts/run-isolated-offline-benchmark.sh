@@ -21,8 +21,11 @@ key=$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')
 (cd "$current" && exec env PORT=13002 NODE_ENV=test SKSK_API_KEYS="$key" SKSK_SHOP_KEY_BINDINGS="{\"$key\":\"benchmark_shop\"}" AI_RATE_LIMIT_MAX=1000 node api/server.js) > /dev/null 2>&1 &
 pids+=("$!")
 for port in 13001 13002; do
+  health_path=/health
+  headers=()
+  if [[ "$port" == 13002 ]]; then health_path=/health/details; headers=(-H "X-SKSK-API-Key: $key"); fi
   for attempt in $(seq 1 30); do
-    if curl --noproxy '*' -fsS "http://127.0.0.1:$port/health" > "$results/health-$port.json"; then break; fi
+    if curl --noproxy '*' -fsS "${headers[@]}" "http://127.0.0.1:$port$health_path" > "$results/health-$port.json"; then break; fi
     sleep 1
   done
   node -e 'const h=require(process.argv[1]); if(h.ok!==true||h.db!=="not configured"||h.groq!=="not configured")process.exit(1)' "$results/health-$port.json"

@@ -61,3 +61,55 @@ test('free text scrubs credentials and identifiers before truncation', () => {
   }
   assert.match(value.error.message, /\[redacted\]/);
 });
+
+test('health HTTP boundary exposes only liveness and protects operational detail', async () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const express = require('express');
+  const { requireApiAccess, requireTestAccess } = require('../src/middleware/api.access');
+  const app = express();
+  const env = { NODE_ENV: 'production', SKSK_API_KEYS: 'synthetic-shop-key',
+    SKSK_SHOP_KEY_BINDINGS: '{"synthetic-shop-key":"shop_test"}',
+    SKSK_TEST_API_KEYS: 'synthetic-test-key', SKSK_ALLOW_TEST_KEYS: 'true',
+    IS_PULL_REQUEST: 'true', RENDER_GIT_COMMIT: 'synthetic-head' };
+  const saved = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  let probes = 0, fail = false;
+  const source = fs.readFileSync(require('node:path').join(__dirname, '../api/server.js'), 'utf8');
+  const start = source.indexOf("app.get('/health/auth-test'");
+  const end = source.indexOf('// Render PR previews', start);
+  let server;
+  try {
+    vm.runInNewContext(source.slice(start, end), { app, requireApiAccess, requireTestAccess,
+      process: { env }, evidenceRetrievalProfile: () => ({ budget: 123 }),
+      require: () => ({ persistenceRequired: () => true, probeDatabase: async () => {
+        probes++; if (fail) throw new Error('synthetic failure');
+        return { ok: true, configured: true, latencyMs: 5 };
+      } }) });
+    server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+    const base = 'http://127.0.0.1:' + server.address().port;
+    const get = (path, key) => fetch(base + path, { headers: key ? {'X-SKSK-API-Key': key} : {} });
+    const live = await get('/health');
+    assert.equal(live.status, 200);
+    assert.deepEqual(await live.json(), { ok: true });
+    for (const key of [undefined, 'wrong-key', 'synthetic-test-key']) {
+      const denied = await get('/health/details', key);
+      assert.equal(denied.status, 401);
+      assert.equal((await denied.json()).database, undefined);
+    }
+    assert.equal(probes, 0);
+    const allowed = await get('/health/details', 'synthetic-shop-key');
+    assert.equal(allowed.status, 200);
+    assert.equal(allowed.headers.get('cache-control'), 'no-store');
+    const detail = await allowed.json();
+    assert.equal(detail.database.ok, true);
+    assert.equal(detail.preview.commit, 'synthetic-head');
+    assert.equal(probes, 1);
+    fail = true;
+    assert.equal((await (await get('/health/details', 'synthetic-shop-key')).json()).ok, false);
+    assert.deepEqual(await (await get('/health')).json(), { ok: true });
+  } finally {
+    if (server) await new Promise(resolve => server.close(resolve));
+    for (const [k,v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});

@@ -5,7 +5,7 @@ test('production smoke is non-destructive and checks health database auth bounda
  for(const term of ['/health','database.ok','/api/diagnose','/api/full-estimate','401','404','estimate-shaped success']) assert.ok(smoke.includes(term),term);
  assert.ok(smoke.includes("secrets.SKSK_TEST_API_KEY"),'test credential must come from GitHub Secrets');
  assert.ok(smoke.includes("X-SKSK-API-Key: $SKSK_TEST_API_KEY"),'authenticated smoke must send the secret only at runtime');
- assert.equal(/X-SKSK-API-Key:(?!\s*\$SKSK_TEST_API_KEY)\s*\S/.test(smoke),false,'no literal API credential may be committed');
+ assert.equal(/X-SKSK-API-Key:(?!\s*\$(?:SKSK_TEST_API_KEY|SKSK_MONITOR_API_KEY))\s*\S/.test(smoke),false,'no literal API credential may be committed');
 });
 test('recovery runbook preserves auth and data safety',()=>{
  const doc=fs.readFileSync(path.join(__dirname,'../docs/PRODUCTION_RECOVERY.md'),'utf8');

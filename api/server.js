@@ -148,7 +148,12 @@ function evidenceRetrievalProfile() {
 
 // 6. HEALTH & SYSTEM MONITORING TELEMETRY
 app.get('/health/auth-test', requireTestAccess, (req, res) => res.json({ ok: true, principal: req.auth?.type || null }));
-app.get('/health', async (req, res) => {
+app.get('/health', (req, res) => res.json({ ok: true }));
+app.get('/health/details', requireApiAccess, (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!req.auth) return res.status(401).json({ ok: false });
+  next();
+}, async (req, res) => {
   const health = { ok: true, timestamp: new Date().toISOString() };
   try {
     const db = require('../src/db');
@@ -158,6 +163,7 @@ app.get('/health', async (req, res) => {
     if (db.persistenceRequired() && !database.ok) health.ok = false;
   } catch {
     health.db = 'error';
+    health.ok = false;
   }
   health.stripe = process.env.STRIPE_SECRET_KEY ? 'configured' : 'not configured';
   health.groq = process.env.GROQ_API_KEY ? 'configured' : 'not configured';
