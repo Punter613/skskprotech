@@ -273,11 +273,58 @@ async function persist(job, shopId = '', { create = false } = {}) {
   return saved;
 }
 
+// Diagnostic hypotheses never confer repair authority; mechanic verification is
+// stored separately on the job and is not modified by this read projection.
+function projectStoredDiagnosis(diagnosis) {
+  // Only the server result contract may enter the initial diagnosis record.
+  // Server-derived evidence objects are produced by the route, not the model.
+  const allowed = [
+    'urgency', 'safetyRisk', 'primaryCause', 'secondaryCauses', 'codeExplanations',
+    'probability', 'knownIssues', 'repairSteps', 'proTips', 'recommendedTests',
+    'additionalChecks', 'estimatedRepairTime', 'notes', 'diagnosticConfidence',
+    'localVehicleTelemetry', 'injectedFieldProtocols', 'calculatedLaborBreakdown',
+    'partsRiskAnalysis', 'vinManufacturingTelemetry', 'dtcProvenance', 'evidence',
+    'vehicleConfiguration', 'vehicleIdentity', 'tagStatus', 'tagOverrides', 'tagError',
+    'primaryCauseFlaggedForReview', 'safetyAuthority', 'safetyTriage', 'safetyWarning',
+    'driveDisposition', 'diagnosticStatus', 'diagnosisGenerated', 'reassessment', 'diagnosis', 'generationFailed', 'parseFailed'
+  ];
+  const result = Object.fromEntries(allowed.filter(key => Object.hasOwn(diagnosis, key))
+    .map(key => [key, diagnosis[key]]));
+  if (Array.isArray(result.probability)) {
+    result.probability = result.probability
+      .filter(value => value && typeof value.cause === 'string' && Number.isFinite(value.likelihood))
+      .map(({ cause, likelihood }) => ({ cause, likelihood }));
+  }
+  for (const key of ['secondaryCauses','repairSteps','proTips','recommendedTests','additionalChecks']) {
+    if (Object.hasOwn(result,key)) result[key] = Array.isArray(result[key]) ? result[key].filter(v => typeof v === 'string') : [];
+  }
+  result.repairAuthorized = false;
+  if (diagnosis.driveDisposition === 'DO_NOT_DRIVE' && diagnosis.diagnosticStatus === 'SAFETY_TRIAGE_ONLY' && diagnosis.diagnosisGenerated === false) {
+    result.diagnosticStatus = 'SAFETY_TRIAGE_ONLY';
+    result.diagnosisGenerated = false;
+  } else if (!isInsufficientEvidenceResult(result) && !isSafetyOnlyHoldResult(result)) {
+    result.diagnosticStatus = 'UNVERIFIED';
+    result.diagnosisGenerated = true;
+
+  }
+  return result;
+}
+
+function safeJobRead(job) {
+  const copy = clonePayload(job);
+  if (copy.diagnosis?.result) copy.diagnosis.result = projectStoredDiagnosis(copy.diagnosis.result);
+  if (copy.result && typeof copy.result === 'object') copy.result = projectStoredDiagnosis(copy.result);
+  if (Array.isArray(copy.diagnosisHistory)) {
+    for (const entry of copy.diagnosisHistory) if (entry?.result) entry.result = projectStoredDiagnosis(entry.result);
+  }
+  return copy;
+}
+
 async function getJob(jobId, shopId = '') {
   if (!jobId) return null;
   const ownerShopId = normalizeShopId(shopId);
   const memory = memoryStore()[cacheKey(jobId, ownerShopId)];
-  if (memory && jobBelongsToShop(memory, ownerShopId)) return clonePayload(memory);
+  if (memory && jobBelongsToShop(memory, ownerShopId)) return safeJobRead(memory);
   if (!supabase) return null;
 
   try {
@@ -290,7 +337,7 @@ async function getJob(jobId, shopId = '') {
     const job = data.payload;
     if (!jobBelongsToShop(job, ownerShopId)) return null;
     memoryStore()[cacheKey(jobId, ownerShopId || job.shopId)] = clonePayload(job);
-    return clonePayload(job);
+    return safeJobRead(job);
   } catch {
     return null;
   }
@@ -425,9 +472,13 @@ async function recordDiagnosis(jobId, diagnosis, traceLog = null, shopId = '') {
   if (!isInsufficientEvidenceResult(diagnosis) && !isSafetyOnlyHoldResult(diagnosis)) {
     assertValidDiagnosticResult(diagnosis, 'Diagnosis persistence requires a valid diagnostic candidate');
   }
+  const result = projectStoredDiagnosis(diagnosis);
+  if (!isInsufficientEvidenceResult(result) && !isSafetyOnlyHoldResult(result)) {
+    assertValidDiagnosticResult(result, 'Diagnosis persistence requires a valid diagnostic candidate');
+  }
   return patchJob(jobId, {
     status: 'TESTING',
-    diagnosis: { result: diagnosis, traceLog, revision: 1, recordedAt: nowIso() }
+    diagnosis: { result, traceLog, revision: 1, recordedAt: nowIso() }
   }, shopId);
 }
 

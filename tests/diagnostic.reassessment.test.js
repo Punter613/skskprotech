@@ -259,3 +259,35 @@ test('SAF-002.2 mechanical hazards establish reassessment lock',()=>{
   assert.doesNotMatch(JSON.stringify(result),/Road test at speed|UNTRUSTED_MECHANICAL_ADVICE/);
  }
 });
+
+test('HK01 reassessment projects model and prior authority fields',()=>{
+ const job=sorentoJob();
+ const previous={...job.diagnosis.result,repairAuthorized:true,diagnosticStatus:'VERIFIED',oldUnknown:true};
+ const r=sanitizeReassessment(job,previous,{primaryCause:'Wheel bearing',repairAuthorized:true,diagnosticStatus:'VERIFIED',invented:true,recommendedTests:['Inspect bearing',{}]});
+ assert.equal(r.primaryCause,'Wheel bearing');
+ assert.equal(r.repairAuthorized,false);
+ assert.equal(r.diagnosticStatus,'UNVERIFIED');
+ assert.equal(Object.hasOwn(r,'invented'),false);
+ assert.equal(Object.hasOwn(r,'oldUnknown'),false);
+ assert.deepEqual(r.recommendedTests,['Inspect bearing']);
+});
+
+test('HK01 reassessment preserves prior server context and rejects candidate replacements',()=>{
+ const job=sorentoJob();
+ const metadata={
+  evidence:{available:true},knownIssues:['Prior issue'],codeExplanations:{P0300:'Misfire'},
+  dtcProvenance:{policy:'VERIFIED_SCAN_TOOL_ONLY'},driveDisposition:'CAUTION',
+  safetyRisk:true,safetyWarning:'Inspect before operation',
+  localVehicleTelemetry:{source:'local'},vinManufacturingTelemetry:{source:'vin'},
+  calculatedLaborBreakdown:{hours:2},partsRiskAnalysis:{source:'server'},
+  injectedFieldProtocols:['Inspect'],vehicleIdentity:{source:'server'},
+  tagStatus:'READY',tagOverrides:[],tagError:null,primaryCauseFlaggedForReview:true
+ };
+ const previous={...job.diagnosis.result,...metadata};
+ const candidate={primaryCause:'Wheel bearing',...Object.fromEntries(Object.keys(metadata).map(k=>[k,'MODEL_REPLACEMENT']))};
+ const result=sanitizeReassessment(job,previous,candidate);
+ for(const [key,value] of Object.entries(metadata)) assert.deepEqual(result[key],value,key);
+ assert.equal(result.primaryCause,'Wheel bearing');
+ assert.equal(result.repairAuthorized,false);
+ assert.equal(result.diagnosticStatus,'UNVERIFIED');
+});
