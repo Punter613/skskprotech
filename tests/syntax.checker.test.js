@@ -40,3 +40,27 @@ for (const kind of ['missing', 'valid', 'invalid', 'directory-link', 'dangling-l
     }
   });
 }
+
+test('syntax checker: child timeout', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sksk-syntax-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'api'));
+  fs.writeFileSync(path.join(root, 'api', 'x.js'), 'const x = 1;');
+  const preload = path.join(root, 'preload.cjs');
+  fs.writeFileSync(preload, `
+    const assert = require('node:assert/strict');
+    require('node:child_process').spawnSync = (cmd, args, opts) => {
+      assert.equal(cmd, process.execPath);
+      assert.deepEqual(args, ['--check', 'api/x.js']);
+      assert.equal(opts.timeout, 10000);
+      return { status: null, signal: 'SIGTERM',
+        error: Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }) };
+    };
+  `);
+  const result = spawnSync(process.execPath, ['--require', preload, checker],
+    { cwd: root, encoding: 'utf8', timeout: 10000 });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Syntax check failed for 1 JavaScript/);
+});
