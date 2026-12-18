@@ -365,6 +365,13 @@ async function createWorkOrderUnlocked(jobId, input = {}, shopId = '') {
   if (priorRequest) {
     assertRequestIdCompatible(priorRequest, estimateId, revision);
     assertScopeIntegrity(priorRequest);
+    const target = findEstimateRevision(job, estimateId, revision);
+    if (!target || !sameAuthorizedScope(priorRequest, target, requestedItemIds(input, target))) {
+      throw fail(
+        'The Work Order requestId/idempotencyKey was already used for a different authorized item scope.',
+        'WORK_ORDER_IDEMPOTENCY_KEY_REUSED'
+      );
+    }
     return { created: false, workOrder: clone(priorRequest) };
   }
 

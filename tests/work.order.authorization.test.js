@@ -279,3 +279,24 @@ test('completion requires execution evidence and only completed authorized work 
   const persisted = await getJob(job.jobId);
   assert.equal(persisted.invoice, null, 'Work Order completion does not create an invoice in #131');
 });
+
+test('FIN-004 request key binds normalized authorized item scope', async () => {
+  const { job, estimate } = await makeEstimate();
+  await recordCustomerDecisions(job.jobId, estimate.estimateId, estimate.revision, [
+    { itemId: 'LI-001', decision: 'AUTHORIZED' },
+    { itemId: 'LI-002', decision: 'AUTHORIZED' },
+    { itemId: 'LI-003', decision: 'AUTHORIZED' }
+  ]);
+  const input = { estimateId: estimate.estimateId, revision: estimate.revision,
+    requestId: 'fin004-scope', itemIds: ['LI-001', 'LI-002'] };
+  const first = await createWorkOrder(job.jobId, input);
+  assert.equal(first.created, true);
+  const retry = await createWorkOrder(job.jobId, { ...input, itemIds: ['LI-002', 'LI-001', 'LI-001'] });
+  assert.equal(retry.created, false);
+  assert.equal(retry.workOrder.workOrderId, first.workOrder.workOrderId);
+  for (const itemIds of [['LI-001'], ['LI-001', 'LI-003'], undefined]) {
+    await assert.rejects(() => createWorkOrder(job.jobId, { ...input, itemIds }),
+      error => error.code === 'WORK_ORDER_IDEMPOTENCY_KEY_REUSED');
+  }
+  assert.equal((await listWorkOrders(job.jobId)).length, 1);
+});
