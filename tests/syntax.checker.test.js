@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const checker = path.resolve(__dirname, '../scripts/check-js-syntax.js');
-for (const kind of ['missing', 'valid', 'invalid', 'directory-link', 'dangling-link', 'file-link']) {
+for (const kind of ['missing', 'valid', 'invalid', 'directory-link', 'dangling-link', 'file-link', 'fifo']) {
   test('syntax checker: ' + kind, t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sksk-syntax-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -21,6 +21,11 @@ for (const kind of ['missing', 'valid', 'invalid', 'directory-link', 'dangling-l
     } else if (kind === 'file-link') {
       fs.writeFileSync(path.join(root, 'target.js'), 'const x = 1;');
       fs.symlinkSync('../target.js', path.join(api, 'link.js'));
+    } else if (kind === 'fifo') {
+      const fifo = spawnSync('mkfifo', [path.join(api, 'fifo')], { cwd: root, timeout: 5000 });
+      assert.ifError(fifo.error);
+      assert.equal(fifo.status, 0);
+      assert.ok(fs.lstatSync(path.join(api, 'fifo')).isFIFO());
     }
     const result = spawnSync(process.execPath, [checker], { cwd: root, encoding: 'utf8', timeout: 10000 });
     assert.ifError(result.error);
@@ -29,5 +34,9 @@ for (const kind of ['missing', 'valid', 'invalid', 'directory-link', 'dangling-l
     if (kind.endsWith('-link')) assert.ok(result.stderr.includes('Symbolic link: ' + path.join('api', kind === 'file-link' ? 'link.js' : 'link')), result.stderr);
     if (kind === 'missing' || kind === 'valid') assert.match(result.stdout, new RegExp('passed for ' + (kind === 'missing' ? 0 : 1) + ' JavaScript'));
     if (kind === 'invalid') assert.match(result.stderr, /Syntax check failed for 1 JavaScript/);
+    if (kind === 'fifo') {
+      assert.ok(result.stderr.includes('Unsupported filesystem entry: ' + path.join('api', 'fifo')), result.stderr);
+      assert.equal(result.status, 1);
+    }
   });
 }
