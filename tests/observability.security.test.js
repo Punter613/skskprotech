@@ -41,3 +41,23 @@ test('global client error handler redacts internal messages outside development'
   assert.match(handler[1], /error:\s*process\.env\.NODE_ENV\s*===\s*'development'\s*\?\s*\(err\.message\s*\|\|\s*'Request error'\)\s*:\s*'Request error'/);
   assert.doesNotMatch(handler[1], /:\s*err\.message\s*[,}]/, 'production must not expose err.message');
 });
+
+test('sensitive keys are anchored without losing diagnostic fields', () => {
+  const value = sanitize({ drivingNotes: 'normal', province: 'Ohio', tokenCount: 42,
+    customerEmail: 'private', access_token: 'private', vehicleVIN: 'private',
+    'X-API-Key': 'private', refreshToken: 'private', clientSecret: 'private' });
+  assert.deepEqual(value, { drivingNotes: 'normal', province: 'Ohio', tokenCount: 42,
+    customerEmail: '[redacted]', access_token: '[redacted]', vehicleVIN: '[redacted]',
+    'X-API-Key': '[redacted]', refreshToken: '[redacted]', clientSecret: '[redacted]' });
+});
+
+test('free text scrubs credentials and identifiers before truncation', () => {
+  const value = sanitize({ error: { message: 'Bearer synthetic-credential; email shop@example.com; VIN 1HGBH41JXMN109186; phone (330) 555-0123; api_key=synthetic-key' },
+    nested: ['password=synthetic-password', 'https://example.com/?token=synthetic-token'],
+    long: 'x'.repeat(480) + ' Bearer synthetic-long-credential' });
+  const serialized = JSON.stringify(value);
+  for (const secret of ['synthetic-credential', 'shop@example.com', '1HGBH41JXMN109186', '555-0123', 'synthetic-key', 'synthetic-password', 'synthetic-token', 'synthetic-long']) {
+    assert.ok(!serialized.includes(secret), 'leaked ' + secret);
+  }
+  assert.match(value.error.message, /\[redacted\]/);
+});
