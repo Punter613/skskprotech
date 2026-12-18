@@ -227,6 +227,15 @@ function sanitizeReassessment(job = {}, previous = {}, candidate = {}, reason = 
   if (symptomRequiresVehicleMotion(job)) recommendedTests = recommendedTests.filter(test => !isStationaryOnlyTest(test));
 
   const normalizedResult = {
+    // Preserve server-owned context from the prior diagnosis only. Model
+    // reassessment output cannot replace these fields or clear a safety lock.
+    ...Object.fromEntries([
+      'evidence', 'knownIssues', 'codeExplanations', 'dtcProvenance',
+      'driveDisposition', 'safetyRisk', 'safetyWarning', 'localVehicleTelemetry',
+      'vinManufacturingTelemetry', 'calculatedLaborBreakdown', 'partsRiskAnalysis',
+      'injectedFieldProtocols', 'vehicleIdentity', 'tagStatus', 'tagOverrides',
+      'tagError', 'primaryCauseFlaggedForReview', 'safetyAuthority', 'safetyTriage'
+    ].filter(key => Object.hasOwn(previous, key)).map(key => [key, previous[key]])),
     ...Object.fromEntries(['urgency','estimatedRepairTime'].filter(k => typeof previous[k] === 'string').map(k => [k, previous[k]])),
     ...Object.fromEntries(['repairSteps','proTips','additionalChecks'].filter(k => Array.isArray(previous[k])).map(k => [k, list(previous[k])])),
     repairAuthorized: false,
