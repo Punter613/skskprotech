@@ -217,3 +217,44 @@ test('SAF-002.2 severe transmission and wheel synthetic matrix',()=>{
  assert.deepEqual(classes('no wheel coming off, transmission locked up').classes,['transmissionLoss']);
  assert.deepEqual(classes('wheel fell off, transmission locked up').classes.sort(),['transmissionLoss','wheelLoss']);
 });
+
+test('SAF-002.3 natural-language mechanical hazard recall',()=>{
+ for(const [phrase,key] of [
+  ['wheel wobbling badly, lug nuts loose','wheelLoss'],
+  ['front wheel nearly came off','wheelLoss'],
+  ['transmission slipping, engine revs but car barely moves','transmissionLoss'],
+  ["car won't move in drive, just revs",'transmissionLoss'],
+  ["grinding and clunking, won't shift",'transmissionLoss']
+ ]){
+  const {result,classes:actual}=classes(phrase);
+  assert.deepEqual(actual,[key],phrase);
+  const packet=criticalSafetyResult(result);
+  assert.equal(packet.driveDisposition,'DO_NOT_DRIVE');
+  assert.equal(packet.repairAuthorized,false);
+  assert.deepEqual(packet.repairSteps,[]);
+ }
+ for(const phrase of [
+  'slight wheel wobble, lug nuts tight',
+  'no front wheel nearly came off',
+  'front wheel nearly came off last year and repaired',
+  'transmission slipping a little, car drives normally',
+  'engine revs normally in park',
+  'grinding noise when shifting but shifts normally',
+  "car won't move in park",
+  'checked for wheel wobbling badly'
+ ]) assert.equal(classes(phrase).result.triggered,false,phrase);
+});
+
+test('SAF-002.3 compound transmission scope',()=>{
+ for(const phrase of [
+  "no wheel coming off, car won't move in drive, just revs",
+  'no fuel leak, transmission slipping, engine revs but car barely moves',
+  "grinding and clunking, won't shift, no wheel wobble"
+ ]) assert.deepEqual(classes(phrase).classes,['transmissionLoss'],phrase);
+ for(const phrase of [
+  "checked for car won't move in drive, just revs",
+  "car won't move in drive, just revs ruled out",
+  "car won't move in drive, just revs last year and repaired",
+  'no transmission slipping, engine revs but car barely moves'
+ ]) assert.equal(classes(phrase).result.triggered,false,phrase);
+});

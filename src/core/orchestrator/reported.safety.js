@@ -128,10 +128,24 @@ const throttleWarning = 'Reported stuck throttle or unintended acceleration: DO 
 const mechanicalHazards = [
   ['transmissionLoss', /\b(?:transmission|gearbox)\s+(?:(?:has|is|was)\s+)?(?:locked up|seized|lost all drive)|\b(?:lost all drive|lost propulsion)\s+(?:while driving|in traffic)|\btransmission\s+(?:slips|slipping)\s+(?:so badly|severely)\s+(?:that\s+)?(?:the car|vehicle|truck)\s+(?:cannot|can't|won't)\s+move\b/gi,
     'Reported severe transmission failure: DO NOT DRIVE. If moving, steer to a safe stop, activate hazard lights when safe and arrange towing. Do not attempt to reproduce the fault on the road.'],
-  ['wheelLoss', /\b(?:wheel|tire|tyre)\s+(?:(?:is|has|was)\s+)?(?:coming off|falling off|came off|fell off|about to fall off|locked up)|\b(?:wheel|tire|tyre)\s+(?:wobbles|wobbling)\s+(?:violently|severely)|\b(?:loose|missing)\s+(?:all|multiple|several)\s+lug nuts\b/gi,
+  ['wheelLoss', /\b(?:wheel|tire|tyre)\s+(?:(?:is|has|was)\s+)?(?:coming off|falling off|nearly came off|came off|fell off|about to fall off|locked up)|\b(?:wheel|tire|tyre)\s+(?:wobbles|wobbling)\s+(?:violently|severely|badly)|\b(?:loose|missing)\s+(?:all|multiple|several)\s+lug nuts\b/gi,
     'Reported severe wheel or tire hazard: DO NOT DRIVE. If moving, avoid abrupt steering or braking and stop safely. Arrange towing and professional inspection; do not road-test.']
 ];
 function reportedMechanicalHazard(observations, pattern) {
+  if (pattern === mechanicalHazards[0][1] && observations.some(value => {
+    const report = String(value).replace(/[\u2018\u2019]/g, "'");
+    return report.split(/[;.!?\n]/).some(sentence => {
+      const compound = /\btransmission\s+(?:is\s+)?slipping,?\s+engine revs\s+but\s+(?:the\s+)?(?:car|vehicle|truck) barely moves\b|\b(?:car|vehicle|truck) won't move in drive,?\s+just revs\b|\bgrinding and clunking,?\s+won't shift\b/gi;
+      return [...sentence.matchAll(compound)].some(match => {
+        const before = sentence.slice(0, match.index).split(/[,]|\b(?:but|however|yet)\b/i).pop();
+        const after = sentence.slice(match.index + match[0].length).split(/[,]|\b(?:but|however|yet)\b/i)[0];
+        if (/\b(?:no|not|never|without|denies|denied|checked for|checking for|what if|if)\s+(?:(?:had|have|having|a|an|the|any|my)\s+)*$/i.test(before)) return false;
+        if (/^\s+(?:(?:was|is|has been)\s+)?(?:ruled out|not present|not observed|not reproduced)\b/i.test(after)) return false;
+        return !(/\b(?:last year|years ago|previous vehicle|prior vehicle)\b/i.test(before + after) && /\b(?:fixed|repaired|resolved)\b/i.test(before + after) && !/\b(?:again|now|today|recurring)\b/i.test(before + after));
+      });
+    });
+  })) return true;
+
   return observations.some(value => String(value).replace(/[\u2018\u2019]/g, "'").split(/[,;.!?\n]|\b(?:but|however|yet)\b/i).some(clause => {
     if (/\b(?:last year|years ago|previous vehicle|prior vehicle)\b/i.test(clause) &&
         /\b(?:fixed|repaired|resolved)\b/i.test(clause) &&
@@ -139,7 +153,7 @@ function reportedMechanicalHazard(observations, pattern) {
     return [...clause.matchAll(pattern)].some(match => {
       const before = clause.slice(0, match.index);
       const after = clause.slice(match.index + match[0].length);
-      return !/\b(?:no|not|never|without|denies|denied|checked for|checking for|what if|if)\s+(?:(?:had|have|having|a|an|the|any|evidence of|signs? of|my)\s+)*$/i.test(before) &&
+      return !/\b(?:no|not|never|without|denies|denied|checked for|checking for|what if|if)\s+(?:(?:had|have|having|a|an|the|any|evidence of|signs? of|my|front|rear|left|right)\s+)*$/i.test(before) &&
         !/^\s+(?:(?:was|is|has been)\s+)?(?:ruled out|not present|not observed|not reproduced)\b/i.test(after);
     });
   }));
