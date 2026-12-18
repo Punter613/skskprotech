@@ -68,6 +68,9 @@ function assertInvoiceIntegrity(invoice = {}) {
   if (invoice.type !== FINAL_INVOICE_TYPE) {
     throw fail('Stored invoice is not a completed-work final invoice.', 'FINAL_INVOICE_TYPE_MISMATCH');
   }
+  if (typeof invoice.documentNumber !== 'string' || !invoice.documentNumber.trim() || invoice.invoiceNumber !== invoice.documentNumber) {
+    throw fail('Final invoice identifier integrity check failed.', 'FINAL_INVOICE_INTEGRITY_FAILED');
+  }
   const actual = fingerprint(invoiceFingerprintPayload(invoice));
   if (!invoice.invoiceFingerprint || actual !== invoice.invoiceFingerprint) {
     throw fail('Final invoice integrity check failed.', 'FINAL_INVOICE_INTEGRITY_FAILED');
