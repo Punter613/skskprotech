@@ -224,3 +224,16 @@ test('request-body diagnostic claims cannot turn completed commercial work into 
   assert.equal(persisted.verification, null);
   assert.equal(persisted.verifiedCase, undefined);
 });
+
+test('final invoice rejects a tampered invoice number on read and replay', async () => {
+  resetJobs();
+  const { jobId, workOrder } = await seedCommercialLifecycle('NUMBER-INTEGRITY');
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-001', 'Brake service completed.');
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-002', 'Alignment completed.');
+  const { invoice } = await createFinalInvoice(jobId);
+  assert.equal(invoice.invoiceNumber, invoice.documentNumber);
+  await patchJob(jobId, { invoice: { ...invoice, invoiceNumber: 'INV-TAMPERED' } });
+  for (const operation of [getFinalInvoice, createFinalInvoice]) {
+    await assert.rejects(operation(jobId), error => error?.code === 'FINAL_INVOICE_INTEGRITY_FAILED');
+  }
+});
