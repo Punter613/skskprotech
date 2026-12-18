@@ -123,7 +123,7 @@ test('final invoice bills only completed authorized lines and preserves deferred
   assert.equal(persisted.verifiedCase, undefined);
   assert.equal(persisted.invoice.invoiceFingerprint, result.invoice.invoiceFingerprint);
   const persistedOrder = persisted.workOrderCenter.workOrders[0];
-  assert.equal(persistedOrder.workItems[0].billing.invoiceNumber, 'INV-001');
+  assert.equal(persistedOrder.workItems[0].billing.invoiceNumber, 'INV-' + jobId);
   assert.equal(persistedOrder.workItems[1].billing, undefined);
 
   const retry = await createFinalInvoice(jobId, { requestId: 'different-retry-id' });
@@ -236,4 +236,47 @@ test('final invoice rejects a tampered invoice number on read and replay', async
   for (const operation of [getFinalInvoice, createFinalInvoice]) {
     await assert.rejects(operation(jobId), error => error?.code === 'FINAL_INVOICE_INTEGRITY_FAILED');
   }
+});
+
+test('new final invoices have distinct lifecycle-derived identifiers and stable replay', async () => {
+  resetJobs();
+  const invoices = [];
+  for (const suffix of ['NUMBER-A', 'NUMBER-B']) {
+    const { jobId, workOrder } = await seedCommercialLifecycle(suffix);
+    await startAndComplete(jobId, workOrder.workOrderId, 'WOI-001', 'Brake service completed.');
+    await startAndComplete(jobId, workOrder.workOrderId, 'WOI-002', 'Alignment completed.');
+    const { invoice } = await createFinalInvoice(jobId);
+    invoices.push(invoice);
+    assert.equal(invoice.invoiceNumber, invoice.documentNumber);
+    assert.equal((await getFinalInvoice(jobId)).invoiceNumber, invoice.invoiceNumber);
+    assert.equal((await createFinalInvoice(jobId)).invoice.invoiceNumber, invoice.invoiceNumber);
+    const persisted = await getJob(jobId);
+    assert.equal(persisted.workOrderCenter.workOrders[0].workItems[0].billing.invoiceNumber, invoice.invoiceNumber);
+  }
+  assert.notEqual(invoices[0].invoiceNumber, invoices[1].invoiceNumber);
+  for (const invoice of invoices) assert.equal(invoice.invoiceNumber, 'INV-' + invoice.jobId);
+});
+
+test('legacy final invoice identifiers and billing markers survive retrieval and replay', async () => {
+  resetJobs();
+  const { jobId, workOrder } = await seedCommercialLifecycle('LEGACY-NUMBER');
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-001', 'Brake service completed.');
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-002', 'Alignment completed.');
+  const { invoice } = await createFinalInvoice(jobId);
+  const legacy = { ...invoice, invoiceNumber: 'INV-001', documentNumber: 'INV-001' };
+  const { invoiceFingerprintPayload } = require('../src/services/final.work.invoice');
+  const stable = value => Array.isArray(value) ? value.map(stable) :
+    value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])])) : value;
+  legacy.invoiceFingerprint = require('node:crypto').createHash('sha256')
+    .update(JSON.stringify(stable(invoiceFingerprintPayload(legacy)))).digest('hex');
+  const job = await getJob(jobId);
+  const marker = billing => ({ ...billing, invoiceNumber: legacy.invoiceNumber, invoiceFingerprint: legacy.invoiceFingerprint });
+  const orders = job.workOrderCenter.workOrders.map(order => ({
+    ...order, billing: marker(order.billing),
+    workItems: order.workItems.map(item => ({ ...item, billing: marker(item.billing) }))
+  }));
+  await patchJob(jobId, { invoice: legacy, workOrderCenter: { ...job.workOrderCenter, workOrders: orders } });
+  assert.deepEqual(await getFinalInvoice(jobId), legacy);
+  assert.deepEqual(await createFinalInvoice(jobId), { created: false, invoice: legacy });
+  assert.deepEqual((await getJob(jobId)).workOrderCenter.workOrders, orders);
 });

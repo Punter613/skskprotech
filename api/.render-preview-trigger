@@ -1,3 +1,3 @@
 Render preview trigger
-reason: FIN-004 enforce final invoice identifier integrity
-updated: 2026-12-18T04:49:57.977Z
+reason: FIN-004 unique lifecycle-derived invoice numbers
+updated: 2026-12-18T04:58:30.310Z
