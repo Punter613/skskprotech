@@ -217,14 +217,20 @@ router.post('/', async (req, res) => {
     const mechanicContext = [...(Array.isArray(mechanicNotices) ? mechanicNotices : []), ...(Array.isArray(notes) ? notes : [])].map(s => String(s).trim()).filter(Boolean);
     const targetSymptoms = [...customerSymptomContext, ...(Array.isArray(mechanicNotices) ? mechanicNotices : [])].map(s => String(s).toLowerCase().trim()).filter(Boolean);
 
-    const detected = detectCriticalSafety([...customerSymptomContext, ...mechanicContext]);
+    // Raw guest intake is validated and retained by middleware, not supplied
+    // as a client safety verdict. It is authoritative for matching before
+    // model-only line and character caps; legacy/shop intake is unchanged.
+    const safetyObservations = req.skskTesterMode && Array.isArray(req.guestSafetyObservations)
+      ? req.guestSafetyObservations
+      : [...customerSymptomContext, ...mechanicContext];
+    const detected = detectCriticalSafety(safetyObservations);
     ({flashingMil, sinkingBrake} = detected);
     if (detected.triggered) {
       // Safety first: the deterministic result is fixed before any provider call and is
       // what the client gets if the diagnosis below fails or misses the deadline.
       criticalSafety = criticalSafetyResult(detected, {...dtcProvenance, records: publicDtcEvidence(normalizedDtcEvidence)});
-      executionTrace.log('REPORTED_SAFETY', 'Critical reported symptom; deterministic safety triage locked, attempting diagnosis under it.');
-      if (detected.hazards.length) return sendSafetyOnly('critical hazard');
+      executionTrace.log('REPORTED_SAFETY', 'Critical reported symptom; deterministic safety triage locked.');
+      if (req.skskTesterMode || detected.hazards.length) return sendSafetyOnly('critical hazard');
       armSafetyDeadline();
     }
     let resolvedVehicle = vehicle;

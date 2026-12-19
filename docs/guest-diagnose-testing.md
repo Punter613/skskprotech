@@ -20,7 +20,7 @@ curl -sS -X POST 'https://skskprotech.pages.dev/api/test/diagnose' \
   -H 'X-SKSK-API-Key: YOUR_INVITE_KEY' \
   -d '{
     "vehicle": {"year": 2017, "make": "Kia", "model": "Sorento"},
-    "symptoms": ["Engine stumbles at idle"],
+    "rawObservations": {"symptoms": "Engine stumbles at idle", "mechanicNotices": ""},
     "obdCodes": ["P0300"],
     "mileage": 85000
   }'
@@ -31,6 +31,35 @@ means the invite key is missing or wrong; 503 means guest mode is off or not
 configured; 429 means a rate/concurrency/daily limit was reached. A 500 may
 indicate AI-provider exhaustion, unavailable evidence, or a diagnostic failure.
 Do not treat a 200 as a confirmed mechanical repair.
+
+### HK-03: full-text safety boundary
+
+- The page sends the two original observation textareas (up to 960 characters
+  each), preserving commas, whitespace, and all lines, to safety preflight and
+  to diagnosis. It sends the same original text to offline assistance.
+- `rawObservations` accepts only string keys `symptoms` and/or
+  `mechanicNotices`; mixed raw/legacy array intakes and oversized input return
+  400. Legacy callers may still send the original arrays (four items of up to
+  240 characters each). They are safety-checked as submitted; the server
+  cannot assess text that a legacy client never sends.
+- The server matches the full validated raw observations before VIN resolution,
+  diagnostic pipeline, or provider use. Only the **model** context is limited
+  to the first four non-empty newline-delimited lines, 240 characters each;
+  the page discloses that limit. Commas are not delimiters for observations.
+- A deterministic guest diagnosis lock returns a server-authored
+  `SAFETY_TRIAGE_ONLY` result with `diagnosisGenerated:false`,
+  `repairAuthorized:false`, and `DO_NOT_DRIVE`, without a provider call.
+  A preflight hit is terminal on the page, and a diagnosis-side lock also
+  hides all hypotheses, prior cases, tests and feedback, even when a
+  contradictory result claims a diagnosis was generated. A failed or malformed
+  preflight does not proceed to diagnosis.
+- This fixes transport and release of unsafe prose in the guest UI, not the
+  breadth of the underlying safety detector (HK-02 remains open). Legacy
+  cached Pages assets may still truncate input before making a request;
+  deploy updated backend and Pages together and verify refreshed assets before
+  inviting testers. No changes to shop diagnosis, quota settings, or guest
+  activation are included.
+
 
 ## Owner setup (Render backend service)
 

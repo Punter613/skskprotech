@@ -108,16 +108,13 @@
   };
   // Trace id of the diagnosis currently displayed; sent with feedback so each rating links to it.
   let displayedTraceId = '';
-  // Mirrors the server's drive-required filter (src/core/orchestrator/reported.safety.js).
-  // Defence in depth only: under a DO NOT DRIVE lock no step that needs the vehicle moving is shown.
-  const driveRequired = /\b(?:road[- ]?test(?:s|ed|ing)?|test[- ]?driv(?:e|es|ing|en)|drive[- ]?cycles?|driv(?:e|ing|en)\s+(?:it|the (?:vehicle|car|truck|suv)|home|normally|gently|carefully|slowly|to)|(?:while|when|during)\s+driving|continue\s+(?:to\s+)?driv|keep\s+driving|(?:safe|ok|okay|fine)\s+to\s+drive|can\s+(?:still\s+)?be\s+driven|driv(?:e)?able|on the road|highway|at speed|\d+\s*mph|under load|brake[- ]torque|power[- ]brake|stall[- ]test)\b/i;
-  const noDriveItems = values => (Array.isArray(values) ? values : []).filter(v => typeof v === 'string' && !driveRequired.test(v));
-  const noDriveText = value => String(value || '').split(/(?<=[.!?;])\s+/).filter(s => !driveRequired.test(s)).join(' ').trim();
-  const API_LIST_MAX = 4; // validateTestDiagnosis accepts at most 4 symptoms / mechanicNotices (240 chars each)
+  const API_LIST_MAX = 4; // model-only tester limits; full raw input is safety-checked
+  const API_LINE_MAX = 240;
+  const modelLines = value => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const UNAVAILABLE = 'Diagnosis unavailable right now; safety guidance above stands.';
   const lockSafety = (warning, note) => {
     $('safetyLockText').textContent = warning || 'Critical safety symptom reported. Do not drive this vehicle; arrange towing or a stationary professional inspection.';
-    $('safetyLockNote').textContent = note || 'Diagnosis below is a hypothesis for stationary inspection only. It does not make the vehicle safe to drive.';
+    $('safetyLockNote').textContent = note || UNAVAILABLE;
     $('safetyLock').hidden = false;
   };
   $('testerForm').addEventListener('submit', async event => {
@@ -129,11 +126,12 @@
     if ($('make').value.trim()) vehicle.make = $('make').value.trim();
     if ($('model').value.trim()) vehicle.model = $('model').value.trim();
     if ($('engine').value.trim()) vehicle.engine = $('engine').value.trim();
-    const allSymptoms = list('symptoms'), allNotes = list('notes');
+    const rawObservations = { symptoms: String($('symptoms').value || ''), mechanicNotices: String($('notes').value || '') };
+    const allSymptoms = modelLines(rawObservations.symptoms), allNotes = modelLines(rawObservations.mechanicNotices);
+    const observations = { symptoms: rawObservations.symptoms.trim() ? [rawObservations.symptoms] : [], mechanicNotices: rawObservations.mechanicNotices.trim() ? [rawObservations.mechanicNotices] : [] };
     const payload = {
       vin: $('vin').value.trim().toUpperCase(), vehicle,
-      symptoms: allSymptoms.slice(0, API_LIST_MAX),
-      mechanicNotices: allNotes.slice(0, API_LIST_MAX),
+      rawObservations,
       obdCodes: list('codes').map(c => c.toUpperCase()).slice(0, 5)
     };
     // Blank mileage is omitted, never sent as 0.
@@ -144,28 +142,28 @@
     const dropped = [];
     if (allSymptoms.length > API_LIST_MAX) dropped.push(`${allSymptoms.length - API_LIST_MAX} symptom line(s)`);
     if (allNotes.length > API_LIST_MAX) dropped.push(`${allNotes.length - API_LIST_MAX} observation line(s)`);
+    if ([...allSymptoms.slice(0, API_LIST_MAX), ...allNotes.slice(0, API_LIST_MAX)].some(line => line.length > API_LINE_MAX)) dropped.push('text after 240 characters on a line');
     $('inputNotice').hidden = !dropped.length;
-    $('inputNotice').textContent = dropped.length ? `Only the first ${API_LIST_MAX} lines of each field go to the diagnosis (tester limit); ${dropped.join(' and ')} not sent. All lines were still safety-checked. Commas and new lines both start a new line.` : '';
+    $('inputNotice').textContent = dropped.length ? `Only the first ${API_LIST_MAX} lines of each field (240 characters per line) go to the model; ${dropped.join(' and ')} omitted from model intake. Full original text is submitted for safety triage. Commas stay within a line.` : '';
     $('feedbackForm').hidden = true;
     $('safetyLock').hidden = true;
     $('run').disabled = true; $('result').style.display = 'none';
     $('status').className = 'status'; $('status').textContent = 'Diagnosing… this may take 10–40 seconds.';
     const start = performance.now();
-    let locked = false;
     try {
-      const observations = { symptoms: allSymptoms, mechanicNotices: allNotes };
       if (observations.symptoms.length || observations.mechanicNotices.length) {
         const check = await fetch('/api/test/safety-triage', {
           method: 'POST', headers: { 'Content-Type': 'application/json', 'X-SKSK-API-Key': key },
           body: JSON.stringify(observations), signal: AbortSignal.timeout(10000)
         });
         const triage = await check.json();
-        if (!check.ok || !triage.success) throw new Error(triage.error || 'Safety check unavailable');
+        if (!check.ok || !triage.success || typeof triage.triggered !== 'boolean') throw new Error(triage.error || 'Safety check unavailable');
         if (triage.triggered) {
-          // Safety first: the deterministic warning shows now, before any AI call, and stays.
-          locked = true;
-          lockSafety(triage.result?.safetyWarning, 'Diagnosis is still running; it will appear below this warning.');
-          $('status').textContent = 'DO NOT DRIVE. Safety warning shown; diagnosis still running…';
+          // A preflight lock is terminal. No diagnosis request or model prose.
+          lockSafety(triage.result?.safetyWarning, UNAVAILABLE);
+          $('status').className = 'status error';
+          $('status').textContent = 'DO NOT DRIVE. ' + UNAVAILABLE + ' No shop job was created.';
+          return;
         }
       }
       let data = null, failure = '';
@@ -175,12 +173,12 @@
           body: JSON.stringify(payload), signal: AbortSignal.timeout(90_000)
         });
         data = await response.json();
-         displayedTraceId = String(data.traceLog?.traceId || data.trace || '');
-        if (!locked && response.status === 503 && data.code === 'PROVIDER_CAPACITY') {
-          const offlineResponse = await fetch('/api/test/offline-assistance', {method:'POST',headers:{'Content-Type':'application/json','X-SKSK-API-Key':key},body:JSON.stringify({vehicle,symptoms:payload.symptoms,mechanicNotices:payload.mechanicNotices,obdCodes:payload.obdCodes}),signal:AbortSignal.timeout(10000)});
+        displayedTraceId = String(data.traceLog?.traceId || data.trace || '');
+        if (response.status === 503 && data.code === 'PROVIDER_CAPACITY') {
+          const offlineResponse = await fetch('/api/test/offline-assistance', {method:'POST',headers:{'Content-Type':'application/json','X-SKSK-API-Key':key},body:JSON.stringify({vehicle,symptoms:observations.symptoms,mechanicNotices:observations.mechanicNotices,obdCodes:payload.obdCodes}),signal:AbortSignal.timeout(10000)});
           const offline = await offlineResponse.json();
           if (!offlineResponse.ok || offline.mode !== 'OFFLINE_LIMITED_ASSISTANCE' || offline.diagnosisGenerated !== false || offline.persisted !== false || offline.repairAuthorized !== false) throw new Error('Offline assistance unavailable');
-          if (offline.driveDisposition === 'DO_NOT_DRIVE') { locked = true; lockSafety(offline.safety?.safetyWarning, UNAVAILABLE); $('status').textContent = 'DO NOT DRIVE. No shop job was created.'; return; }
+          if (offline.driveDisposition === 'DO_NOT_DRIVE') { lockSafety(offline.safety?.safetyWarning, UNAVAILABLE); $('status').textContent = 'DO NOT DRIVE. No shop job was created.'; return; }
           $('status').textContent = ['OFFLINE — LIMITED DIAGNOSTIC ASSISTANCE',offline.notice,...(offline.recommendedTests||[])].filter(Boolean).join(' • ');
           return;
         }
@@ -190,41 +188,29 @@
           data = null;
         }
       } catch (err) { failure = err.message; }
-      const result = data?.result || {};
-      if (data && (result.driveDisposition === 'DO_NOT_DRIVE' || result.safetyTriage === 'DETERMINISTIC')) {
-        locked = true;
-        if ($('safetyLock').hidden) lockSafety(result.safetyWarning);
-      }
-      if (!data) {
-        if (!locked) throw new Error(failure);
-        lockSafety($('safetyLockText').textContent, UNAVAILABLE);
-        $('status').className = 'status error';
-        $('status').textContent = `DO NOT DRIVE. ${UNAVAILABLE} (${failure})`;
-        return;
-      }
-      if (locked && result.diagnosisGenerated === false) {
-        lockSafety($('safetyLockText').textContent || result.safetyWarning, UNAVAILABLE);
+      if (!data) throw new Error(failure);
+      const result = data.result || {};
+      if (result.driveDisposition === 'DO_NOT_DRIVE' || result.safetyTriage === 'DETERMINISTIC') {
+        lockSafety(result.safetyWarning, UNAVAILABLE);
         $('status').className = 'status error';
         $('status').textContent = `DO NOT DRIVE. ${UNAVAILABLE} No shop job was created.`;
         return;
       }
-      if (locked) lockSafety($('safetyLockText').textContent, 'Diagnosis below is a hypothesis for stationary inspection only. It does not make the vehicle safe to drive.');
       const mismatches = Array.isArray(result.vehicleIdentity?.mismatches) ? result.vehicleIdentity.mismatches : [];
       $('identityWarning').textContent = mismatches.length ? `${mismatches.map(m => `Entered ${m.field} ${m.supplied} does not match VIN (${m.decoded}).`).join(' ')} Diagnosis uses the VIN-decoded configuration; confirm the vehicle.` : '';
       $('identityWarning').hidden = !mismatches.length;
-      const items = values => locked ? noDriveItems(values) : values;
-      $('cause').textContent = (locked ? noDriveText(result.primaryCause) : result.primaryCause) || 'No specific cause identified';
-      $('risk').textContent = locked ? 'DO NOT DRIVE' : result.safetyRisk ? (result.safetyWarning || 'Safety risk: verify immediately') : `Priority: ${result.urgency || 'unknown'}`;
-      showItems('tests', items(result.recommendedTests));
+      $('cause').textContent = result.primaryCause || 'No specific cause identified';
+      $('risk').textContent = result.safetyRisk ? (result.safetyWarning || 'Safety risk: verify immediately') : `Priority: ${result.urgency || 'unknown'}`;
+      showItems('tests', result.recommendedTests);
       const patterns = Array.isArray(result.injectedFieldProtocols) ? result.injectedFieldProtocols : [];
-      showItems('patterns', items(patterns.filter(p => p?.source === 'KNOWN_PATTERN_HYPOTHESIS').map(p => [p.patternName, p.possibleCause].filter(Boolean).join(' — '))));
+      showItems('patterns', patterns.filter(p => p?.source === 'KNOWN_PATTERN_HYPOTHESIS').map(p => [p.patternName, p.possibleCause].filter(Boolean).join(' — ')));
       const prior = (Array.isArray(result.evidence?.priorConfirmedCases) ? result.evidence.priorConfirmedCases : []).filter(c => c?.type === 'PRIOR_CONFIRMED_CASE').slice(0,3).map(c => c.cause);
       showItems('priorCases', prior.length ? prior : ['No shop-confirmed cases yet']);
       const records = Array.isArray(result.dtcProvenance?.records) ? result.dtcProvenance.records : [];
       showItems('excluded', records.filter(r => r?.verified !== true || r.source !== 'SCAN_TOOL').map(r => r.code + ' — excluded: not verified scan-tool evidence (' + r.source + ')'));
       showItems('admitted', records.filter(r => r?.verified === true && r.source === 'SCAN_TOOL').map(r => r.code));
-      showItems('alternatives', items(result.secondaryCauses));
-      $('notesOut').textContent = (locked ? noDriveText(result.notes) : result.notes) || 'Physical confirmation is required.';
+      showItems('alternatives', result.secondaryCauses);
+      $('notesOut').textContent = result.notes || 'Physical confirmation is required.';
       $('trace').textContent = `Elapsed ${(performance.now() - start).toFixed(0)} ms · Trace ${data.traceLog?.traceId || 'unknown'}`;
       $('result').style.display = 'block';
       $('feedbackForm').reset();
@@ -235,8 +221,8 @@
       // Require a fresh technical-only complaint; do not copy potentially private intake text.
       $('feedbackStatus').textContent = '';
       $('feedbackForm').hidden = false;
-      $('status').className = locked ? 'status error' : 'status ok';
-      $('status').textContent = locked ? 'DO NOT DRIVE. Diagnosis shown under the safety warning. No shop job was created.' : 'Diagnosis returned. No shop job was created.';
+      $('status').className = 'status ok';
+      $('status').textContent = 'Diagnosis returned. No shop job was created.';
     } catch (err) {
       $('status').className = 'status error';
       $('status').textContent = `Test could not complete: ${err.message}`;

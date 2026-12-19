@@ -9,7 +9,7 @@ test('tester separates evidence and hypotheses without substituting repair steps
   const get = id => {if(!elements.has(id))elements.set(id,make());return elements.get(id)};
   get('key').value='test'; get('symptoms').value='rough idle';
   const result={primaryCause:'candidate',repairSteps:['replace part'],injectedFieldProtocols:[{source:'KNOWN_PATTERN_HYPOTHESIS',patternName:'historical',possibleCause:'possible fault'}],dtcProvenance:{records:[{code:'P0300',source:'MANUAL_ENTRY',verified:false},{code:'P0171',source:'SCAN_TOOL',verified:true}]}};
-  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],{document:{getElementById:get,createElement:make},performance:{now:()=>0},AbortSignal,fetch:async()=>({ok:true,json:async()=>({success:true,result})})});
+  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],{document:{getElementById:get,createElement:make},performance:{now:()=>0},AbortSignal,fetch:async url=>({ok:true,json:async()=>url === '/api/test/safety-triage' ? {success:true,triggered:false,result:null} : {success:true,result}})});
   await get('testerForm').submit({preventDefault(){}});
   assert.match(html,/Primary hypothesis — not confirmed/);
   assert.match(get('patterns').children[0].textContent,/historical — possible fault/);
@@ -34,46 +34,59 @@ const warning = 'Stop driving and arrange towing';
 const triageHit = {ok:true,json:async()=>({success:true,triggered:true,result:{safetyRisk:true,safetyWarning:warning}})};
 const triageMiss = {ok:true,json:async()=>({success:true,triggered:false,result:null})};
 
-test('triggered safety triage shows a DO NOT DRIVE lock, then still renders the diagnosis under it', async () => {
-  const diagnosis = {safetyRisk:true,urgency:'immediate',driveDisposition:'DO_NOT_DRIVE',safetyTriage:'DETERMINISTIC',diagnosticStatus:'SAFETY_FIRST_DIAGNOSIS',diagnosisGenerated:true,safetyWarning:warning,
-    primaryCause:'Ignition coil misfire',recommendedTests:['Swap coil and read misfire counters at idle','Road test at 45 mph'],secondaryCauses:['Plug wear','Hesitates on the highway'],notes:'Check coil. Drive it home gently.'};
-  let lockedBeforeDiagnose = null;
-  const h = harness((url, calls) => {
-    if (url === '/api/test/safety-triage') return triageHit;
-    assert.equal(url, '/api/test/diagnose');
-    lockedBeforeDiagnose = h.get('safetyLock').hidden === false && h.get('safetyLockText').textContent === warning;
-    return {ok:true,json:async()=>({success:true,result:diagnosis,traceLog:{traceId:'TR-1'}})};
-  }, {symptoms:'check engine light flashing', year:'2017', make:'Kia', model:'Sorento'});
+test('triggered safety triage is terminal and never exposes any diagnosis or feedback', async () => {
+  const h = harness(url => {
+    assert.equal(url, '/api/test/safety-triage');
+    return triageHit;
+  }, {symptoms:'transmission is slipping, engine revs but the car barely moves', year:'2017', make:'Kia', model:'Sorento'});
   await h.submit();
-  assert.deepEqual(h.calls.map(c => c.url), ['/api/test/safety-triage','/api/test/diagnose'], 'triage no longer returns early');
-  assert.equal(lockedBeforeDiagnose, true, 'safety lock shows before the AI call');
-  assert.equal(h.get('safetyLock').hidden, false, 'lock persists after the diagnosis renders');
+  assert.deepEqual(h.calls.map(c => c.url), ['/api/test/safety-triage']);
+  assert.equal(h.calls[0].body.symptoms[0], 'transmission is slipping, engine revs but the car barely moves');
+  assert.equal(h.get('safetyLock').hidden, false);
   assert.equal(h.get('safetyLockText').textContent, warning);
-  assert.equal(h.get('risk').textContent, 'DO NOT DRIVE');
-  assert.equal(h.get('cause').textContent, 'Ignition coil misfire');
-  assert.deepEqual(h.get('tests').children.map(c => c.textContent), ['Swap coil and read misfire counters at idle']);
-  assert.deepEqual(h.get('alternatives').children.map(c => c.textContent), ['Plug wear']);
-  assert.equal(h.get('notesOut').textContent, 'Check coil.');
-  assert.equal(h.get('result').style.display, 'block');
-  assert.equal(h.get('feedbackForm').hidden, false);
+  assert.notEqual(h.get('result').style.display, 'block');
+  assert.equal(h.get('feedbackForm').hidden, true);
   assert.match(h.get('status').textContent, /DO NOT DRIVE/);
 });
 
-test('safety lock stays when the diagnosis is unavailable (diagnosisGenerated false or provider failure)', async () => {
-  for (const mode of ['safety-only', 'throw', 'http503']) {
+test('diagnose-side lock is terminal even if response contains provider prose or says diagnosis generated', async () => {
+  for (const mode of ['safety-only','conflicting-prose','model-hold']) {
     const h = harness(url => {
-      if (url === '/api/test/safety-triage') return triageHit;
-      if (mode === 'throw') throw new Error('Provider offline');
-      if (mode === 'http503') return {ok:false,status:503,json:async()=>({success:false,error:'Diagnosis temporarily unavailable'})};
-      return {ok:true,json:async()=>({success:true,result:{safetyRisk:true,driveDisposition:'DO_NOT_DRIVE',safetyTriage:'DETERMINISTIC',diagnosisGenerated:false,safetyWarning:warning}})};
-    }, {symptoms:'brake pedal sinks to the floor', year:'2017', make:'Kia', model:'Sorento'});
+      if (url === '/api/test/safety-triage') return triageMiss;
+      const result = { safetyRisk:true, driveDisposition:'DO_NOT_DRIVE',
+        safetyTriage: mode === 'model-hold' ? 'MODEL_REPORTED' : 'DETERMINISTIC',
+        diagnosisGenerated:mode !== 'safety-only', safetyWarning:warning,
+        primaryCause:'Drive it home gently', recommendedTests:['Road test at 45 mph'],
+        notes:'Drive it home gently', secondaryCauses:['Drive for two hours'],
+        evidence:{priorConfirmedCases:[{type:'PRIOR_CONFIRMED_CASE',cause:'Road test'}]} };
+      return {ok:true,json:async()=>({success:true,result})};
+    }, {symptoms:'rough idle', year:'2017', make:'Kia', model:'Sorento'});
     await h.submit();
     assert.equal(h.get('safetyLock').hidden, false, mode);
     assert.equal(h.get('safetyLockText').textContent, warning, mode);
     assert.equal(h.get('safetyLockNote').textContent, 'Diagnosis unavailable right now; safety guidance above stands.', mode);
     assert.notEqual(h.get('result').style.display, 'block', mode);
     assert.equal(h.get('feedbackForm').hidden, true, mode);
+    assert.equal(h.get('cause').textContent, '', mode);
+    assert.equal(h.get('tests').children.length, 0, mode);
+    assert.equal(h.get('priorCases').children.length, 0, mode);
     assert.match(h.get('status').textContent, /DO NOT DRIVE\. Diagnosis unavailable right now/, mode);
+  }
+});
+
+test('failed safety preflight never makes the diagnosis request', async () => {
+  for (const response of [
+    () => { throw new Error('Safety service unavailable'); },
+    () => ({ok:false,status:503,json:async()=>({success:false,error:'Safety service unavailable'})}),
+    () => ({ok:true,status:200,json:async()=>({success:true,error:'Safety service unavailable'})})
+  ]) {
+    const h = harness(url => { assert.equal(url, '/api/test/safety-triage'); return response(); },
+      {symptoms:'no brakes', year:'2017', make:'Kia', model:'Sorento'});
+    await h.submit();
+    assert.equal(h.calls.length, 1);
+    assert.notEqual(h.get('result').style.display, 'block');
+    assert.equal(h.get('feedbackForm').hidden, true);
+    assert.match(h.get('status').textContent,/Safety service unavailable/);
   }
 });
 
@@ -95,14 +108,33 @@ test('blank mileage is omitted, entered mileage is sent as a number', async () =
   assert.equal(h.calls[1].body.mileage, 85000);
 });
 
-test('extra symptom lines beyond the tester limit are reported, not silently dropped; all lines are safety-checked', async () => {
+test('every raw character and comma survives both safety preflight and diagnosis; model limits are disclosed', async () => {
   const ok = url => url === '/api/test/safety-triage' ? triageMiss : {ok:true,json:async()=>({success:true,result:{primaryCause:'x'}})};
-  const h = harness(ok, {symptoms:'a\nb\nc\nd\ne\nf', notes:'n1', year:'2017', make:'Kia', model:'Sorento'});
+  const raw = 'a,b\nb\nc\nd\ne\nf';
+  const notes = 'x'.repeat(250);
+  const h = harness(ok, {symptoms:raw, notes, year:'2017', make:'Kia', model:'Sorento'});
   await h.submit();
-  assert.equal(h.calls[0].body.symptoms.length, 6, 'safety triage sees every line');
-  assert.equal(h.calls[1].body.symptoms.length, 4);
+  assert.deepEqual(h.calls[0].body, {symptoms:[raw],mechanicNotices:[notes]});
+  assert.deepEqual(h.calls[1].body.rawObservations, {symptoms:raw,mechanicNotices:notes});
+  assert.equal('symptoms' in h.calls[1].body,false,'no conflicting or truncated symptom array');
   assert.equal(h.get('inputNotice').hidden, false);
-  assert.match(h.get('inputNotice').textContent, /2 symptom line\(s\).*not sent/);
+  assert.match(h.get('inputNotice').textContent, /2 symptom line\(s\).*omitted from model intake/);
+  assert.match(h.get('inputNotice').textContent, /after 240 characters/);
+});
+
+test('offline fallback receives the same original unsplit observations', async () => {
+  const raw = 'a,b\nb\nc\nd\ne\nf';
+  const h = harness(url => {
+    if (url === '/api/test/safety-triage') return triageMiss;
+    if (url === '/api/test/diagnose') return {ok:false,status:503,json:async()=>({success:false,code:'PROVIDER_CAPACITY'})};
+    assert.equal(url,'/api/test/offline-assistance');
+    return {ok:true,json:async()=>({mode:'OFFLINE_LIMITED_ASSISTANCE',diagnosisGenerated:false,persisted:false,repairAuthorized:false,driveDisposition:'DO_NOT_DRIVE',safety:{safetyWarning:warning}})};
+  }, {symptoms:raw, notes:'n1,n2', year:'2017', make:'Kia', model:'Sorento'});
+  await h.submit();
+  assert.deepEqual(h.calls[2].body.symptoms,[raw]);
+  assert.deepEqual(h.calls[2].body.mechanicNotices,['n1,n2']);
+  assert.equal(h.get('safetyLock').hidden,false);
+  assert.notEqual(h.get('result').style.display,'block');
 });
 
 test('API 400 validation errors are shown clearly', async () => {
