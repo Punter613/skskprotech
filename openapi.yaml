@@ -2215,11 +2215,21 @@ paths:
                 jobId:
                   type: string
                 laborRate:
-                  type: number
+                  description: Finite nonnegative decimal within the safe cent range. Explicit zero is accepted; omission defaults to 65.
+                  oneOf:
+                  - type: number
+                    minimum: 0
+                  - type: string
+                    pattern: '^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$'
                 laborHours:
                   type: number
                 partsCost:
-                  type: number
+                  description: Finite nonnegative decimal within the safe cent range. Explicit zero is accepted; omission defaults to 0.
+                  oneOf:
+                  - type: number
+                    minimum: 0
+                  - type: string
+                    pattern: '^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$'
                 parts:
                   type: array
                   items:
@@ -2251,6 +2261,8 @@ paths:
                 required:
                 - success
                 additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

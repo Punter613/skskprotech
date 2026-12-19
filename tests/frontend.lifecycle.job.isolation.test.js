@@ -40,6 +40,8 @@ function harness() {
   get('make').value = 'Ford';
   get('vin').value = '1FTFW1ET1EFA00001';
   get('symptoms').value = 'Customer reports no start';
+  get('labor').value = '65';
+  get('parts').value = '80';
   get('cause').value = 'Open circuit';
   get('conclusion').value = 'Continuity test confirms open circuit';
   context.window.SKSKEscape = require("../public/js/sksk-escape.js");
@@ -188,4 +190,39 @@ test('fallback evidence save: double click, partial batch and lost response reus
   assert.notEqual(h.requests[4].body.id,firstBody.id);
   h.respond({test:h.requests[4].body},201);
   await next;
+});
+
+test('verified estimate submits explicit zero labor and aggregate parts without defaulting', async () => {
+  const h = harness();
+  h.get('labor').value = '0';
+  h.get('parts').value = '0';
+  const pending = h.run("$('estimate').onclick()");
+  assert.deepEqual(h.requests[0].body, { jobId: 'job-A', laborRate: 0, partsCost: 0 });
+  h.respond({ estimate: { diagnosis: 'Open circuit', total: 0 } });
+  await pending;
+});
+
+test('verified estimate rejects missing or invalid pricing before dispatch', async () => {
+  for (const field of ['labor', 'parts']) {
+    for (const value of ['', '   ', '-1', 'NaN', 'Infinity', '0x10', '1e309', '1e20']) {
+      const h = harness();
+      h.get(field).value = value;
+      const pending = h.run("$('estimate').onclick()");
+      if (h.requests.length) h.respond({ estimate: { total: 100 } });
+      await pending;
+      assert.equal(h.requests.length, 0, field + ': ' + value);
+      assert.match(h.get('estimateStatus').textContent, /finite nonnegative/i);
+      assert.equal(h.run('lastEstimate'), null);
+    }
+  }
+});
+
+test('verified estimate submits finite fractional pricing unchanged', async () => {
+  const h = harness();
+  h.get('labor').value = '87.25';
+  h.get('parts').value = '12.34';
+  const pending = h.run("$('estimate').onclick()");
+  assert.deepEqual(h.requests[0].body, { jobId: 'job-A', laborRate: 87.25, partsCost: 12.34 });
+  h.respond({ estimate: { diagnosis: 'Open circuit', total: 99.59 } });
+  await pending;
 });
