@@ -2222,7 +2222,13 @@ paths:
                   - type: string
                     pattern: '^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$'
                 laborHours:
-                  type: number
+                  description: Mechanic-entered finite decimal from 0 through 40, rounded to the nearest quarter-hour (halfway rounds up). Explicit zero is valid; only omission selects model-advisory hours. Invalid explicit input returns 400.
+                  oneOf:
+                  - type: number
+                    minimum: 0
+                    maximum: 40
+                  - type: string
+                    pattern: '^\s*[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$'
                 partsCost:
                   description: Finite nonnegative decimal within the safe cent range. Explicit zero is accepted; omission defaults to 0.
                   oneOf:

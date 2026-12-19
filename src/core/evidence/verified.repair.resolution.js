@@ -20,11 +20,21 @@ function money(value) {
 }
 
 function hours(value) {
-  if (value == null || typeof value === 'boolean') return null;
-  if (typeof value === 'string' && value.trim() === '') return null;
-  const n = Number(value);
-  if (!Number.isFinite(n) || n < 0) return null;
-  return Math.min(40, Math.round(n * 4) / 4);
+  const valid = typeof value === 'number' || (typeof value === 'string' && DECIMAL_INPUT.test(value.trim()));
+  const n = valid ? Number(value) : NaN;
+  if (!Number.isFinite(n) || n < 0 || n > 40) return null;
+  return Math.round(n * 4) / 4;
+}
+
+// Explicit mechanic values must never silently fall back to model pricing.
+// Only omission selects advisory hours; retain the quarter-hour convention.
+function normalizeMechanicHours(value) {
+  if (value === undefined) return undefined;
+  const normalized = hours(value);
+  if (normalized === null) {
+    invalidPricing('laborHours must be a finite nonnegative decimal no greater than 40.');
+  }
+  return normalized;
 }
 
 function canonicalOperationId(scope = {}, index = 0) {
@@ -54,7 +64,7 @@ function assertOperationBinding(operationId, allowedIds, label) {
   return id;
 }
 
-const DECIMAL_PART_INPUT = /^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const DECIMAL_INPUT = /^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const MAX_SAFE_CENTS = BigInt(Number.MAX_SAFE_INTEGER);
 
 function invalidPricing(message) {
@@ -64,7 +74,7 @@ function invalidPricing(message) {
 }
 
 function partNumberInput(value, label) {
-  const valid = typeof value === 'number' || (typeof value === 'string' && DECIMAL_PART_INPUT.test(value.trim()));
+  const valid = typeof value === 'number' || (typeof value === 'string' && DECIMAL_INPUT.test(value.trim()));
   const n = valid ? Number(value) : NaN;
   if (!Number.isFinite(n) || n < 0 || n > Number.MAX_SAFE_INTEGER) {
     invalidPricing(`${label} must be a finite nonnegative decimal within the supported range.`);
@@ -167,8 +177,9 @@ function buildVerifiedRepairResolution({
   const defaultOperationId = operations.length === 1 ? operations[0].operationId : '';
   const laborOperationId = assertOperationBinding(operationId || defaultOperationId, allowedIds, 'Labor line');
 
-  const explicitHours = hours(laborHours);
-  const advisoryHours = hours(modelEstimatedHours);
+  const explicitHours = normalizeMechanicHours(laborHours);
+  // The model contract requires a number in [0, 40], not a coercible value.
+  const advisoryHours = typeof modelEstimatedHours === 'number' ? hours(modelEstimatedHours) : null;
   if (explicitHours == null && advisoryHours == null) {
     throw new Error('Verified repair resolution requires explicit or valid advisory labor hours');
   }
@@ -231,6 +242,7 @@ module.exports = {
   buildVerifiedRepairResolution,
   assertRepairResolutionIntegrity,
   normalizeParts,
+  normalizeMechanicHours,
   hours,
   canonicalOperationId,
   verifiedOperations
