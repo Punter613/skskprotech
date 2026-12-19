@@ -258,3 +258,107 @@ test('SAF-002.3 compound transmission scope',()=>{
   'no transmission slipping, engine revs but car barely moves'
  ]) assert.equal(classes(phrase).result.triggered,false,phrase);
 });
+
+// Ten verbatim reported HK-02 misses; the remaining examples are newly
+// authored probes of the documented missing classes, not the original audit.
+const hk02AuditExamples = [
+ ['fire','engine caught fire'],
+ ['sinkingBrake','my brakes stopped working'],
+ ['sinkingBrake','brakes are gone'],
+ ['fuelLeak','gas leaking under the car'],
+ ['overheat','temp gauge maxed out'],
+ ['oilPressure','oil light flickering at idle'],
+ ['throttleLoss',"engine races and won't slow down"],
+ ['wheelLoss','lug nuts are loose'],
+ ['throttleLoss','surges forward on its own'],
+ ['transmissionLoss','dropped out of gear']
+];
+const hk02Synthetic = [
+ ['fire','truck just caught fire'],
+ ['sinkingBrake','brakes no longer work'],
+ ['fuelLeak','gas is dripping beneath my truck'],
+ ['overheat','temperature gauge is maxed out'],
+ ['oilPressure','oil pressure warning light keeps flickering'],
+ ['throttleLoss','car surged forward by itself'],
+ ['wheelLoss','wheel bolts are loose'],
+ ['transmissionLoss','transmission keeps popping out of gear'],
+ ['exhaustCabin','exhaust fumes in the cabin'],
+ ['exhaustCabin','CO in cabin'],
+ ['exhaustCabin','carbon monoxide detected inside the passenger compartment'],
+ ['exhaustCabin','smell exhaust inside my car'],
+ ['exhaustCabin','exhaust gases entering the cabin'],
+ ['tireStructure','tire tread separation'],
+ ['tireStructure','front tire blew out'],
+ ['tireStructure','bulge in the sidewall'],
+ ['tireStructure','tyre has a bubble'],
+ ['tireStructure','tread is peeling off'],
+ ['suspensionSeparation','tie rod separated'],
+ ['suspensionSeparation','ball joint snapped'],
+ ['suspensionSeparation','control arm came apart'],
+ ['suspensionSeparation','tie rod end popped out'],
+ ['rollaway','car rolls while in park'],
+ ['rollaway',"vehicle won't hold park"],
+ ['rollaway','truck is rolling away in park'],
+ ['rollaway',"won't hold park"],
+ ['rollaway','rolls in park'],
+ ['hoodObstruction','hood flew up'],
+ ['hoodObstruction','hood opened while driving'],
+ ['electricalArcing','sparks from wiring'],
+ ['electricalArcing','sparks coming from under the hood'],
+ ['electricalArcing','battery cable is arcing']
+];
+test('HK-02 reconstructed affirmative hazard matrix: exact class and deterministic packet',()=>{
+ const failures=[];
+ for(const [key,phrase] of [...hk02AuditExamples,...hk02Synthetic]){
+  const {result,classes:actual}=classes(phrase);
+  if(actual.length!==1||actual[0]!==key){failures.push({key,phrase,actual});continue;}
+  const packet=criticalSafetyResult(result);
+  assert.equal(result.triggered,true,phrase);
+  assert.equal(packet.driveDisposition,'DO_NOT_DRIVE',phrase);
+  assert.equal(packet.urgency,'immediate',phrase);
+  assert.equal(packet.repairAuthorized,false,phrase);
+  assert.equal(packet.diagnosisGenerated,false,phrase);
+  assert.equal(packet.diagnosticStatus,'SAFETY_TRIAGE_ONLY',phrase);
+  assert.deepEqual(packet.repairSteps,[],phrase);
+  assert.match(packet.safetyWarning,/tow/i,phrase);
+  assert.equal(packet.notes,packet.safetyWarning,phrase);
+ }
+ console.log('HK-02 reconstructed affirmative matrix:',JSON.stringify({documented:hk02AuditExamples.length,synthetic:hk02Synthetic.length,failed:failures.length}));
+ assert.deepEqual(failures,[]);
+});
+test('HK-02 paired negative controls: not assessed, never certified safe',()=>{
+ const negatives=[
+  'engine did not catch fire','never had engine caught fire','engine caught fire last year and was repaired',
+  'brakes work normally','parking brake stopped working','hand brake stopped working','brakes stopped working last year and repaired','checked for brakes stopped working',
+  'gas leaking from the gas cap after filling','gas mileage dropped','no gas leaking under the car',
+  'temp gauge normal','temp gauge did not max out','temp gauge maxed out ruled out',
+  'oil change light flickering','oil level light is on','oil light is not flickering',
+  'engine races during a commanded throttle test','engine races and slows down','no engine races and won’t slow down',
+  'lug nuts are tight','checking for loose lug nuts','lug nuts are loose ruled out',
+  'P0700','transmission shifts normally','transmission dropped out of gear last year and repaired',
+  'exhaust smell outside the car','small exhaust leak underneath car','no exhaust fumes in the cabin',
+  'carbon monoxide detected inside the cabin was not reproduced','checked for exhaust fumes in cabin',
+  'tire pressure low','tread worn','tire sidewall scuffed','no bulge in the sidewall','tire blew out last year and repaired',
+  'tie rod play','ball joint worn','control arm bushing noise','ball joint did not snap','tie rod separated ruled out',
+  'car rolls in neutral','parking brake needs adjustment','car does not roll in park','never had vehicle won’t hold park',
+  'hood latch inspection','hood opens normally','hood flew up last year and fixed',
+  'spark plug test','no sparks from wiring','checking for sparks from battery','battery cable not arcing'
+ ];
+ const failures=negatives.filter(phrase=>classes(phrase).result.triggered).map(phrase=>({phrase,actual:classes(phrase).classes}));
+ console.log('HK-02 negative controls:',JSON.stringify({total:negatives.length,failed:failures.length}));
+ assert.deepEqual(failures,[]);
+});
+test('HK-02 compound and recurrence controls preserve independent affirmative hazards',()=>{
+ for(const [phrase,expected] of [
+  ['no exhaust fumes in the cabin, tire blew out',['tireStructure']],
+  ['no bulge in the sidewall and ball joint snapped',['suspensionSeparation']],
+  ['hood flew up last year and repaired, battery cable is arcing',['electricalArcing']],
+  ['no sparks from wiring but sparks coming from under the hood',['electricalArcing']],
+  ['no gas leaking under the car and brakes are gone',['sinkingBrake']],
+  ['tire blew out last year and was repaired but tire blew out today',['tireStructure']],
+  ["engine races and won’t slow down, exhaust fumes in cabin",['throttleLoss','exhaustCabin']],
+  ['exhaust gas in the cabin, wheel fell off',['exhaustCabin','wheelLoss']],
+  ['no exhaust fumes in cabin and exhaust fumes in cabin today',['exhaustCabin']],
+  ['no hood flew up, car rolls in park',['rollaway']]
+ ]) assert.deepEqual(classes(phrase).classes.sort(),expected.sort(),phrase);
+});

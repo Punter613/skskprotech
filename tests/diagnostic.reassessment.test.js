@@ -260,6 +260,17 @@ test('SAF-002.2 mechanical hazards establish reassessment lock',()=>{
  }
 });
 
+test('HK-02 recalled severe observations establish reassessment locks',()=>{
+ for(const text of ['my brakes stopped working','exhaust fumes in cabin','tire blew out','tie rod separated','car rolls in park','hood flew up','sparks from wiring']){
+  const job=sorentoJob();job.tests.push({result:text});
+  const result=sanitizeReassessment(job,job.diagnosis.result,{primaryCause:'Unverified cause',repairAuthorized:true,recommendedTests:['Road test at speed'],notes:'UNTRUSTED_HK02_ADVICE'});
+  assert.equal(result.driveDisposition,'DO_NOT_DRIVE',text);
+  assert.equal(result.repairAuthorized,false);assert.equal(result.diagnosisGenerated,false);
+  assert.match(result.safetyWarning,/tow/i);
+  assert.doesNotMatch(JSON.stringify(result),/Road test at speed|UNTRUSTED_HK02_ADVICE/);
+ }
+});
+
 test('HK01 reassessment projects model and prior authority fields',()=>{
  const job=sorentoJob();
  const previous={...job.diagnosis.result,repairAuthorized:true,diagnosticStatus:'VERIFIED',oldUnknown:true};

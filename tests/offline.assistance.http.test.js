@@ -19,7 +19,10 @@ test('offline assistance is bounded and independent', async () => {
   for(const text of ['stuck throttle','gas pedal stuck down','car accelerates on its own','accelerator pedal will not return']){
    const [status,d]=await post({symptoms:[text]});assert.equal(status,200,text);assert.equal(d.driveDisposition,'DO_NOT_DRIVE',text);assert.equal(d.diagnosisGenerated,false);assert.equal(d.repairAuthorized,false);assert.deepEqual(d.recommendedTests,[]);assert.match(d.safety.safetyWarning,/unintended acceleration/i);assert.match(d.safety.safetyWarning,/neutral/i);
   }
-  for(const text of ['no stuck throttle','throttle stuck last year and repaired','throttle position sensor code P0121']){
+  for(const text of ['engine caught fire','my brakes stopped working','gas leaking under the car','temp gauge maxed out','oil light flickering at idle',"engine races and won't slow down",'lug nuts are loose','dropped out of gear','exhaust fumes in cabin','tire blew out','tie rod separated','car rolls in park','hood flew up','sparks from wiring']){
+   const [status,d]=await post({symptoms:[text]});assert.equal(status,200,text);assert.equal(d.driveDisposition,'DO_NOT_DRIVE',text);assert.equal(d.diagnosisGenerated,false);assert.equal(d.repairAuthorized,false);assert.equal(d.persisted,false);assert.deepEqual(d.recommendedTests,[]);assert.match(d.safety.safetyWarning,/tow/i);
+  }
+  for(const text of ['no stuck throttle','throttle stuck last year and repaired','throttle position sensor code P0121','no exhaust fumes in cabin','tie rod play','tire pressure low','hood latch inspection','no sparks from wiring']){
    const [status,d]=await post({symptoms:[text]});assert.equal(status,200);assert.equal(d.driveDisposition,'NOT_ASSESSED',text);assert.equal(d.safety,null);
   }
   const [,normal]=await post({symptoms:['Steady CEL, not flashing'],codes:['P0300']});assert.equal(normal.driveDisposition,'NOT_ASSESSED');assert.equal(normal.dtcProvenance.verifiedCount,0);assert.equal(normal.jobId,undefined);

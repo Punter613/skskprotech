@@ -1,0 +1,59 @@
+'use strict';
+
+// HK-02: explicit reported severe symptoms only. This is not an NLP
+// classifier, a diagnosis, or evidence that a vehicle is safe if unmatched.
+const rules = [
+  ['fire', /\b(?:engine|vehicle|car|truck)\s+(?:(?:has|had|just)\s+)?caught fire\b/gi],
+  ['sinkingBrake', /\bbrakes?\s+(?:stopped working|(?:are|were) gone|don.t work at all|no longer work)\b/gi],
+  ['fuelLeak', /\bgas\s+(?:(?:is|was)\s+)?(?:leaking|dripping|pouring|gushing|spraying)\s+(?:from\s+)?(?:under(?:neath)?\s+(?:the |my )?(?:car|truck|vehicle)|beneath\s+(?:the |my )?(?:car|truck|vehicle))\b/gi],
+  ['overheat', /\b(?:temp(?:erature)? gauge)\s+(?:(?:is|was|has)\s+)?(?:maxed out|at maximum|all the way (?:up|to hot))\b/gi],
+  ['oilPressure', /\b(?:engine )?oil(?: pressure| can)? (?:warning )?light\s+(?:(?:is|was|keeps?)\s+)?(?:flicker(?:s|ing|ed)?|flash(?:es|ing|ed)?|blink(?:s|ing|ed)?)\b/gi],
+  ['throttleLoss', /\bengine\s+(?:(?:keeps?|continues?)\s+)?(?:races|racing|revs|revving)\s+and\s+(?:won't|wouldn't|will not|doesn't|cannot|can't)\s+(?:slow down|return to idle)\b|\b(?:car|truck|vehicle|suv)\s+(?:(?:keeps?|is|was)\s+)?surg(?:es|ing|ed)\s+forward\s+(?:on its own|by itself|without (?:pressing|touching) (?:the )?(?:gas|accelerator)(?: pedal)?)\b|\bsurges forward on its own\b/gi],
+  ['wheelLoss', /\b(?:lug nuts|wheel nuts|wheel bolts)\s+(?:are|were|have come|came)\s+loose\b|\bloose (?:lug nuts|wheel nuts|wheel bolts)\b/gi],
+  ['transmissionLoss', /\b(?:transmission|gearbox|car|truck|vehicle)\s+(?:(?:has|had|just|keeps?)\s+)?(?:dropped|drops|dropping|popped|pops|popping|slipped|slips|slipping)\s+out of gear\b|\bdropped out of gear\b/gi],
+  ['exhaustCabin', /\b(?:exhaust (?:fumes|gas(?:es)?|smell)|carbon monoxide|CO(?: fumes)?)\s+(?:(?:are|is|was|were|detected)\s+)?(?:(?:coming|getting|leaking|entering)\s+(?:in(?:to)?\s+)?|(?:in|inside|into)\s+)(?:the |my )?(?:cabin|passenger compartment|interior|car|vehicle|truck)\b|\b(?:smell|smelling)\s+exhaust\s+(?:in|inside)\s+(?:the |my )?(?:cabin|passenger compartment|interior|car|vehicle|truck)\b/gi],
+  ['tireStructure', /\b(?:tire|tyre|sidewall)\s+(?:(?:has|had|is|was)\s+)?(?:a\s+)?(?:bulge|bubble|blowout|blew out|burst|blown out|tread separation|tread separating|tread coming off|bulging)\b|\b(?:bulge|bubble)\s+(?:in|on)\s+(?:the |my )?(?:tire|tyre|sidewall)\b|\b(?:tire |tyre )?tread\s+(?:(?:is|has|was)\s+)?(?:separating|separated|peeling off|coming off|came off)\b|\b(?:tire|tyre) blowout\b/gi],
+  ['suspensionSeparation', /\b(?:tie[ -]rod(?: end)?|ball joint|control arm)\s+(?:(?:has|had|is|was)\s+)?(?:snapped|broke|broken|separated|came apart|came off|pulled out|popped out|disconnected)\b/gi],
+  ['rollaway', /\b(?:car|truck|vehicle|suv)\s+(?:(?:is|was|keeps?)\s+)?(?:roll(?:s|ed|ing)?|mov(?:es|ed|ing))\s+(?:(?:away|forward|backward|backwards)\s+)?(?:while|when|even(?: though)?|in)\s+(?:(?:it is|it's|shifter is|shifted|put|the shifter is)\s+)?(?:in\s+)?park\b|\b(?:car|truck|vehicle|suv|transmission|parking pawl)\s+(?:won't|will not|doesn't|does not|cannot|can't)\s+hold\s+(?:in\s+)?park\b|\b(?:won't hold park|rolls? (?:away )?in park|rolling away in park)\b/gi],
+  ['hoodObstruction', /\bhood\s+(?:(?:has|had|just)\s+)?(?:flew|flies|flipped|popped|flips)\s+(?:up|open)\b|\bhood\s+(?:opened|came open)\s+(?:while driving|on the road|at speed)\b/gi],
+  ['electricalArcing', /\b(?:sparks?|arcing)\s+(?:(?:is|are|was|were|coming|shooting)\s+)*(?:from(?:\s+under)?|under)\s+(?:the |my )?(?:hood|dash(?:board)?|wiring|wiring harness|battery|fuse box)\b|\b(?:wiring(?: harness)?|battery cable|fuse box)\s+(?:(?:is|was|keeps?)\s+)?(?:sparking|arcing)\b/gi]
+];
+
+// Warnings for genuinely new classes. Existing classes retain their
+// previously reviewed messages and authority. No roadside repair procedure.
+const newWarnings = Object.freeze({
+  exhaustCabin: 'Reported exhaust fumes or possible carbon monoxide in the passenger compartment: DO NOT DRIVE. Stop safely, switch off the engine and move all occupants to fresh air. Call emergency services if anyone feels unwell or exposure is suspected. Arrange towing and professional inspection; do not restart or road-test.',
+  tireStructure: 'Reported possible structural tire failure: DO NOT DRIVE. If moving, stop as safely as possible without abrupt steering or braking. Arrange towing and professional tire inspection; do not road-test.',
+  suspensionSeparation: 'Reported possible steering or suspension component separation: DO NOT DRIVE. If moving, stop as safely as possible. Arrange towing and professional inspection; do not road-test.',
+  rollaway: 'Reported vehicle movement in Park or failure to hold Park: DO NOT DRIVE. Do not rely on Park alone to secure the vehicle. Keep people clear of its path and arrange professional towing and inspection; do not reproduce the fault.',
+  hoodObstruction: 'Reported hood opening unexpectedly: DO NOT DRIVE. If moving, stop as safely as possible. Arrange towing and professional hood-latch inspection; do not road-test.',
+  electricalArcing: 'Reported electrical sparking or arcing: DO NOT DRIVE. Stop safely, switch off if safe, move occupants away and call emergency services if there is smoke, fire or immediate danger. Arrange towing and professional inspection when safe; do not restart.'
+});
+
+function detectedRecallClasses(observations) {
+  const found = new Set();
+  for (const value of observations) {
+    const clauses = String(value).replace(/[\u2018\u2019]/g, "'")
+      .split(/[,;.!?\n]|\b(?:but|however|yet)\b/i);
+    for (const clause of clauses) for (const [key, pattern] of rules) {
+      for (const match of clause.matchAll(pattern)) {
+        // The conjunction boundary is for local context, not the match:
+        // "engine races and won't slow down" must remain intact.
+        const before = clause.slice(0, match.index).split(/\band\b/i).pop();
+        const after = clause.slice(match.index + match[0].length);
+        const localAfter = after.split(/\band\b(?!\s+(?:(?:was|were|is|has been)\s+)?(?:fixed|repaired|resolved)\b)/i)[0];
+        if (/\b(?:no|not|never|without|denies|denied|denying|ruled out|check(?:ed|ing)? for|test(?:ed|ing)? for|inspect(?:ed|ing)? for|what if|if|possible|suspected)\s+(?:(?:had|have|having|experienced|experience|a|an|the|any|evidence of|signs? of|reports? of|issues? with|problems? with|symptoms? of|my|front|rear|left|right)\s+)*$/i.test(before)) continue;
+        if (key === 'sinkingBrake' && /\b(?:parking|park|hand|emergency)\s+$/i.test(before)) continue;
+        if (/^\s+(?:(?:was|is|were|are|has been)\s+)?(?:ruled out|not present|not observed|not reproduced|not confirmed)\b/i.test(after)) continue;
+        const local = before + match[0] + localAfter;
+        if (/\b(?:last year|years ago|previous vehicle|prior vehicle)\b/i.test(local) &&
+            /\b(?:fixed|repaired|resolved)\b/i.test(local) &&
+            !/\b(?:again|now|today|recurr(?:ed|ing|s))\b/i.test(local)) continue;
+        found.add(key);
+      }
+    }
+  }
+  return found;
+}
+
+module.exports = {detectedRecallClasses, newWarnings};
