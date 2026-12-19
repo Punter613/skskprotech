@@ -1,132 +1,3203 @@
 openapi: 3.0.3
 info:
   title: SKSK ProTech API
-  version: 1.0.0
-  description: Mobile diagnostic, estimation, and invoicing API for SKSK ProTech.
+  version: 1.1.0
+  description: 'Supported public HTTP API of the SKSK ProTech backend (api/server.js). Every operation mounted by the server is listed here, except non-API static pages and preview-only health routes (registered only when IS_PULL_REQUEST=true); those are excluded from this document and listed in tests/openapi.router.parity.test.js. Auth: shop routes accept a shop API key in the X-SKSK-API-Key header, or Authorization: Bearer with a shop key or a Supabase user access token; the shop is bound server-side. /api/test/* accepts only the invitation-only guest diagnosis key. The generic POST /api/invoice (PDF generation) was retired; invoices are the scoped Final Invoice under /api/jobs/{id}/final-invoice.'
   contact:
-    name: API Support
-    email: support@example.com
-    url: https://example.com/support
+    name: SKSK ProTech
+    url: https://github.com/Punter613/skskprotech
 servers:
-- url: https://api.skskprotech.local
-  description: Local dev server
+- url: https://p613-backend.onrender.com
+  description: Production (Render)
+- url: http://localhost:3000
+  description: Local development
 tags:
-- name: invoice
-  description: Invoice generation and PDF export
+- name: health
+  description: Liveness and authenticated health
 - name: diagnose
-  description: Local diagnostics and repair guidance
+  description: Shop diagnosis that creates a persisted lifecycle job
+- name: guest
+  description: Invitation-only guest (tester) lane under /api/test; no shop identity or persistence
+- name: safety
+  description: Deterministic safety triage and limited offline assistance
+- name: jobs
+  description: 'Lifecycle: tests, verification, unverified diagnosis, outcomes'
+- name: work-orders
+  description: Work Orders from customer-authorized estimate lines
+- name: invoice
+  description: Scoped Final Invoice built from authorized, completed work
+- name: estimate-center
+  description: Commercial estimate center and return visits
 - name: estimate
-  description: Heuristic estimate engine (protected)
+  description: Verified-lane estimate
+- name: evidence
+  description: Retrieval and language normalization (not diagnosis)
+- name: vehicle
+  description: VIN decode
+- name: fleet
+  description: Shop-scoped fleet roster
+- name: knowledge
+  description: Read-only knowledge coverage
+- name: intelligence
+  description: Learning-signal recording; never lifecycle truth
+- name: payments
+  description: Stripe webhook receiver
+security:
+- ShopApiKey: []
+- ShopBearer: []
+paths:
+  /health:
+    get:
+      tags:
+      - health
+      summary: Liveness probe
+      description: 'Public liveness check. Returns `{ok: true}`.'
+      operationId: getHealth
+      security: []
+      responses:
+        '200':
+          description: Alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                required:
+                - ok
+                additionalProperties: true
+  /health/details:
+    get:
+      tags:
+      - health
+      summary: Authenticated health details
+      description: 'Database, provider configuration and evidence-retrieval budgets. Shop credential required; `Cache-Control: no-store`.'
+      operationId: getHealthDetails
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      responses:
+        '200':
+          description: Health details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  timestamp:
+                    type: string
+                    format: date-time
+                  db:
+                    type: string
+                  database:
+                    type: object
+                    additionalProperties: true
+                  stripe:
+                    type: string
+                  groq:
+                    type: string
+                  evidenceRetrieval:
+                    type: object
+                    additionalProperties: true
+                required:
+                - ok
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /health/auth-test:
+    get:
+      tags:
+      - health
+      summary: Test-access credential probe
+      description: Confirms a test-access key is accepted. Returns 503 unless auth enforcement and SKSK_ALLOW_TEST_KEYS are enabled.
+      operationId: getHealthAuthTest
+      security:
+      - TestApiKey: []
+      - TestBearer: []
+      responses:
+        '200':
+          description: Credential accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                  principal:
+                    type: string
+                    nullable: true
+                required:
+                - ok
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/diagnose:
+    post:
+      tags:
+      - diagnose
+      summary: Diagnose and persist a lifecycle job
+      description: Creates a shop-scoped lifecycle job, runs deterministic safety triage first, then the evidence-bound diagnosis. The result is a candidate, never a verified fault. AI rate limited.
+      operationId: runDiagnose
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DiagnoseRequest'
+      responses:
+        '200':
+          description: Diagnosis candidate or safety-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiagnoseResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/test/diagnose:
+    post:
+      tags:
+      - guest
+      summary: Guest (tester) diagnosis
+      description: Bounded guest diagnosis. No shop identity, no job persistence, no lifecycle. Per-minute rate limit plus daily and in-flight quotas.
+      operationId: runGuestDiagnose
+      security:
+      - GuestApiKey: []
+      - GuestBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GuestDiagnoseRequest'
+      responses:
+        '200':
+          description: Diagnosis candidate or safety-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiagnoseResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/safety-triage:
+    post:
+      tags:
+      - safety
+      summary: Deterministic safety triage
+      description: Deterministic critical-safety check on observations. No AI, nothing persisted.
+      operationId: runSafetyTriage
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Observations'
+      responses:
+        '200':
+          description: Triage result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  triggered:
+                    type: boolean
+                  persisted:
+                    type: boolean
+                    example: false
+                  repairAuthorized:
+                    type: boolean
+                    example: false
+                  result:
+                    type: object
+                    additionalProperties: true
+                    description: Critical safety result, or null.
+                required:
+                - success
+                - triggered
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/test/safety-triage:
+    post:
+      tags:
+      - guest
+      summary: Guest deterministic safety triage
+      description: Same deterministic safety triage on the guest key.
+      operationId: runGuestSafetyTriage
+      security:
+      - GuestApiKey: []
+      - GuestBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Observations'
+      responses:
+        '200':
+          description: Triage result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  triggered:
+                    type: boolean
+                  persisted:
+                    type: boolean
+                    example: false
+                  repairAuthorized:
+                    type: boolean
+                    example: false
+                  result:
+                    type: object
+                    additionalProperties: true
+                    description: Critical safety result, or null.
+                required:
+                - success
+                - triggered
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/offline-assistance:
+    post:
+      tags:
+      - safety
+      summary: Limited deterministic offline assistance
+      description: Deterministic, non-AI assistance for when diagnosis is unavailable. No diagnosis, nothing persisted.
+      operationId: runOfflineAssistance
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                symptoms:
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 2000
+                  maxItems: 20
+                customerStates:
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 2000
+                  maxItems: 20
+                mechanicNotices:
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 2000
+                  maxItems: 20
+                notes:
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 2000
+                  maxItems: 20
+                vehicle:
+                  type: object
+                  properties:
+                    year:
+                      oneOf:
+                      - type: integer
+                      - type: string
+                    make:
+                      type: string
+                      maxLength: 60
+                    model:
+                      type: string
+                      maxLength: 60
+                    engine:
+                      type: string
+                      maxLength: 60
+                  additionalProperties: true
+                codes:
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 10
+                  maxItems: 20
+                obdCodes:
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 10
+                  maxItems: 20
+                dtcEvidence:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/DtcEvidence'
+                  maxItems: 20
+                  description: Not accepted on the guest lane.
+              additionalProperties: false
+      responses:
+        '200':
+          description: Limited assistance
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  mode:
+                    type: string
+                    example: OFFLINE_LIMITED_ASSISTANCE
+                  diagnosisGenerated:
+                    type: boolean
+                    example: false
+                  persisted:
+                    type: boolean
+                    example: false
+                  repairAuthorized:
+                    type: boolean
+                    example: false
+                  driveDisposition:
+                    type: string
+                    enum:
+                    - DO_NOT_DRIVE
+                    - NOT_ASSESSED
+                  dtcProvenance:
+                    type: object
+                    additionalProperties: true
+                  safety:
+                    type: object
+                    additionalProperties: true
+                  hypotheses:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  recommendedTests:
+                    type: array
+                    items:
+                      type: string
+                  notice:
+                    type: string
+                required:
+                - success
+                - mode
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/test/offline-assistance:
+    post:
+      tags:
+      - guest
+      summary: Guest limited offline assistance
+      description: Same as /api/offline-assistance on the guest key; dtcEvidence is rejected.
+      operationId: runGuestOfflineAssistance
+      security:
+      - GuestApiKey: []
+      - GuestBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                symptoms:
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 2000
+                  maxItems: 20
+                customerStates:
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 2000
+                  maxItems: 20
+                mechanicNotices:
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 2000
+                  maxItems: 20
+                notes:
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 2000
+                  maxItems: 20
+                vehicle:
+                  type: object
+                  properties:
+                    year:
+                      oneOf:
+                      - type: integer
+                      - type: string
+                    make:
+                      type: string
+                      maxLength: 60
+                    model:
+                      type: string
+                      maxLength: 60
+                    engine:
+                      type: string
+                      maxLength: 60
+                  additionalProperties: true
+                codes:
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 10
+                  maxItems: 20
+                obdCodes:
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 10
+                  maxItems: 20
+                dtcEvidence:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/DtcEvidence'
+                  maxItems: 20
+                  description: Not accepted on the guest lane.
+              additionalProperties: false
+      responses:
+        '200':
+          description: Limited assistance
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  mode:
+                    type: string
+                    example: OFFLINE_LIMITED_ASSISTANCE
+                  diagnosisGenerated:
+                    type: boolean
+                    example: false
+                  persisted:
+                    type: boolean
+                    example: false
+                  repairAuthorized:
+                    type: boolean
+                    example: false
+                  driveDisposition:
+                    type: string
+                    enum:
+                    - DO_NOT_DRIVE
+                    - NOT_ASSESSED
+                  dtcProvenance:
+                    type: object
+                    additionalProperties: true
+                  safety:
+                    type: object
+                    additionalProperties: true
+                  hypotheses:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  recommendedTests:
+                    type: array
+                    items:
+                      type: string
+                  notice:
+                    type: string
+                required:
+                - success
+                - mode
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/test/feedback:
+    post:
+      tags:
+      - guest
+      summary: Guest diagnosis feedback
+      description: Untrusted tester feedback stored as pending_review. Personal data (emails, phone numbers, VINs) is rejected.
+      operationId: submitGuestFeedback
+      security:
+      - GuestApiKey: []
+      - GuestBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                vehicle:
+                  type: object
+                  properties:
+                    year:
+                      type: integer
+                    make:
+                      type: string
+                      maxLength: 60
+                    model:
+                      type: string
+                      maxLength: 60
+                    engine:
+                      type: string
+                      maxLength: 60
+                  required:
+                  - year
+                  - make
+                  - model
+                  additionalProperties: false
+                complaint:
+                  type: string
+                  maxLength: 500
+                suggestedTest:
+                  type: string
+                  maxLength: 500
+                usefulTest:
+                  type: string
+                  maxLength: 500
+                wrongTest:
+                  type: string
+                  maxLength: 500
+                confirmedRepair:
+                  type: string
+                  maxLength: 500
+                excessiveCertainty:
+                  type: boolean
+                traceId:
+                  type: string
+                  pattern: ^TR-[0-9A-F]{8,16}$
+              required:
+              - vehicle
+              - complaint
+              - excessiveCertainty
+              additionalProperties: false
+      responses:
+        '201':
+          description: Stored for review
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  id:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    example: pending_review
+                required:
+                - success
+                - id
+                - status
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}:
+    get:
+      tags:
+      - jobs
+      summary: Read a lifecycle job
+      description: Shop-scoped job with its current diagnosis, estimate and invoice.
+      operationId: getJob
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Job
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  status:
+                    type: string
+                  job:
+                    $ref: '#/components/schemas/Job'
+                  result:
+                    type: object
+                    additionalProperties: true
+                  unverifiedDiagnosis:
+                    type: object
+                    additionalProperties: true
+                  estimate:
+                    type: object
+                    additionalProperties: true
+                  invoice:
+                    type: object
+                    additionalProperties: true
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}/tests:
+    post:
+      tags:
+      - jobs
+      summary: Record a confirmation test
+      description: Adds one mechanic test result. Names and real observations/measurements are required; placeholders are refused (409).
+      operationId: recordJobTest
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                test:
+                  type: string
+                  description: Alias of name.
+                result:
+                  type: string
+                classification:
+                  type: string
+              required:
+              - result
+              additionalProperties: true
+      responses:
+        '201':
+          description: Test recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  jobId:
+                    type: string
+                  status:
+                    type: string
+                    example: TESTING
+                  test:
+                    type: object
+                    additionalProperties: true
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}/tests/batch:
+    post:
+      tags:
+      - jobs
+      summary: Save a batch of test evidence atomically
+      description: Persists several test results in one serialized mutation and marks the prior diagnosis stale. 201 when new evidence was saved, 200 when all were reused.
+      operationId: recordJobTestBatch
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                evidence:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+                tests:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+                  description: Alias of evidence.
+              additionalProperties: true
+      responses:
+        '200':
+          description: Evidence already present
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  jobId:
+                    type: string
+                  evidenceSavedCount:
+                    type: integer
+                  evidenceReusedCount:
+                    type: integer
+                required:
+                - success
+                additionalProperties: true
+        '201':
+          description: Evidence saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  jobId:
+                    type: string
+                  status:
+                    type: string
+                  evidenceSavedCount:
+                    type: integer
+                  evidenceReusedCount:
+                    type: integer
+                  tests:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  reusedTests:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  diagnosisStale:
+                    type: boolean
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}/unverified-diagnosis:
+    post:
+      tags:
+      - jobs
+      summary: Get an unverified diagnosis
+      description: Optionally saves unsaved evidence, reassesses from the persisted case, then returns an UNVERIFIED_DIAGNOSIS. Never authorizes repair and never unlocks Estimate (estimateReady is always false).
+      operationId: requestUnverifiedDiagnosis
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                evidence:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+              additionalProperties: true
+      responses:
+        '200':
+          description: Unverified diagnosis
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  jobId:
+                    type: string
+                  status:
+                    type: string
+                  diagnosisState:
+                    type: string
+                    example: UNVERIFIED_DIAGNOSIS
+                  diagnosisRevision:
+                    type: integer
+                  reassessmentApplied:
+                    type: boolean
+                  reassessmentReason:
+                    type: string
+                    nullable: true
+                  unverifiedDiagnosis:
+                    type: object
+                    additionalProperties: true
+                  verifiedCase:
+                    type: object
+                    additionalProperties: true
+                  estimateReady:
+                    type: boolean
+                    example: false
+                  evidenceSavedCount:
+                    type: integer
+                  evidenceReusedCount:
+                    type: integer
+                  diagnosisStale:
+                    type: boolean
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}/verify:
+    post:
+      tags:
+      - jobs
+      summary: Verify the diagnosis
+      description: 'Positive verification (confirmed: true) requires a confirmedCause, a conclusion, and evidenceTestIds that reference persisted CONFIRMS tests naming that fault. On success the job is VERIFIED with a fingerprinted verified case.'
+      operationId: verifyJob
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                confirmed:
+                  type: boolean
+                confirmedCause:
+                  type: string
+                conclusion:
+                  type: string
+                notes:
+                  type: string
+                evidenceTestIds:
+                  type: array
+                  items:
+                    type: string
+              additionalProperties: true
+      responses:
+        '200':
+          description: Verification recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  jobId:
+                    type: string
+                  invoiceNumber:
+                    type: string
+                  status:
+                    type: string
+                  verification:
+                    type: object
+                    additionalProperties: true
+                  verifiedCase:
+                    type: object
+                    additionalProperties: true
+                  estimateReady:
+                    type: boolean
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}/repair-completed:
+    post:
+      tags:
+      - jobs
+      summary: Record repair completed
+      description: Appends a REPAIR_COMPLETED outcome event. completedBy is self-reported provenance, not authenticated identity.
+      operationId: recordRepairCompleted
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operationIds:
+                  type: array
+                  items:
+                    type: string
+                completedBy:
+                  type: string
+                notes:
+                  type: string
+              additionalProperties: true
+      responses:
+        '201':
+          description: Event recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  jobId:
+                    type: string
+                  status:
+                    type: string
+                  event:
+                    type: object
+                    additionalProperties: true
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}/outcome:
+    post:
+      tags:
+      - jobs
+      summary: Record repair outcome
+      description: Appends an outcome event after REPAIR_COMPLETED and feeds the confirmed case to learning. recordedBy is self-reported.
+      operationId: recordRepairOutcome
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                result:
+                  type: string
+                symptomResolved:
+                  type: boolean
+                remainingSymptoms:
+                  type: array
+                  items:
+                    type: string
+                notes:
+                  type: string
+                evidenceRefs:
+                  type: array
+                  items:
+                    type: string
+                recordedBy:
+                  type: string
+                supersedesEventFingerprint:
+                  type: string
+              additionalProperties: true
+      responses:
+        '201':
+          description: Outcome recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  jobId:
+                    type: string
+                  status:
+                    type: string
+                  event:
+                    type: object
+                    additionalProperties: true
+                  learningIngested:
+                    type: boolean
+                  learningError:
+                    type: string
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}/outcome-events:
+    get:
+      tags:
+      - jobs
+      summary: List outcome events
+      description: Outcome events recorded for the job.
+      operationId: listOutcomeEvents
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  jobId:
+                    type: string
+                  events:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}/work-orders:
+    get:
+      tags:
+      - work-orders
+      summary: List Work Orders
+      description: Work Orders on the lifecycle.
+      operationId: listWorkOrders
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Work Orders
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                  workOrders:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WorkOrder'
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      tags:
+      - work-orders
+      summary: Create a Work Order
+      description: 'Creates a Work Order from the authorized lines of one presented estimate revision. Idempotent on requestId: 201 when created, 200 when replayed.'
+      operationId: createWorkOrder
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                estimateId:
+                  type: string
+                revision:
+                  type: integer
+                requestId:
+                  type: string
+                idempotencyKey:
+                  type: string
+              required:
+              - estimateId
+              - revision
+              additionalProperties: true
+      responses:
+        '200':
+          description: Existing Work Order returned
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  created:
+                    type: boolean
+                    example: false
+                  lifecycleNumber:
+                    type: string
+                  workOrder:
+                    $ref: '#/components/schemas/WorkOrder'
+                required:
+                - success
+                additionalProperties: true
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  created:
+                    type: boolean
+                  lifecycleNumber:
+                    type: string
+                  workOrder:
+                    $ref: '#/components/schemas/WorkOrder'
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}/work-orders/{workOrderId}:
+    get:
+      tags:
+      - work-orders
+      summary: Read a Work Order
+      description: One Work Order.
+      operationId: getWorkOrder
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      - name: workOrderId
+        in: path
+        required: true
+        description: Work Order id.
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Work Order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                  workOrder:
+                    $ref: '#/components/schemas/WorkOrder'
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}/work-orders/{workOrderId}/items/{workItemId}/state:
+    post:
+      tags:
+      - work-orders
+      summary: Change a work item state
+      description: Moves one work item to a new execution state. Locked (409 FINAL_INVOICE_LOCKS_WORK_ORDER) once the final invoice exists.
+      operationId: updateWorkItemState
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      - name: workOrderId
+        in: path
+        required: true
+        description: Work Order id.
+        schema:
+          type: string
+          minLength: 1
+      - name: workItemId
+        in: path
+        required: true
+        description: Work item id.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                state:
+                  type: string
+                  description: Target state, e.g. IN_PROGRESS or COMPLETED.
+              required:
+              - state
+              additionalProperties: true
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                  workOrderId:
+                    type: string
+                  workOrder:
+                    $ref: '#/components/schemas/WorkOrder'
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}/final-invoice:
+    get:
+      tags:
+      - invoice
+      summary: Read the final invoice
+      description: The scoped Final Invoice for this lifecycle. 404 FINAL_INVOICE_NOT_FOUND until one is created.
+      operationId: getFinalInvoice
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Final invoice
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                  invoice:
+                    $ref: '#/components/schemas/FinalInvoice'
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      tags:
+      - invoice
+      summary: Create the final invoice
+      description: Builds the Final Invoice only from Work Order lines that are AUTHORIZED and COMPLETED. 201 when created, 200 when it already existed. Returns JSON; there is no PDF generation.
+      operationId: createFinalInvoice
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Existing invoice returned
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                  created:
+                    type: boolean
+                    example: false
+                  invoice:
+                    $ref: '#/components/schemas/FinalInvoice'
+                required:
+                - success
+                additionalProperties: true
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                  created:
+                    type: boolean
+                  invoice:
+                    $ref: '#/components/schemas/FinalInvoice'
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/estimate-center/job:
+    post:
+      tags:
+      - estimate-center
+      summary: Start an estimate-only lifecycle
+      description: Creates a lifecycle for a commercial quick estimate without diagnosis. It never creates VERIFIED_CASE.
+      operationId: createEstimateOnlyLifecycle
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                customer:
+                  type: object
+                  additionalProperties: true
+                vehicle:
+                  $ref: '#/components/schemas/Vehicle'
+                requestedService:
+                  type: string
+                  maxLength: 600
+                title:
+                  type: string
+              additionalProperties: true
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                  jobId:
+                    type: string
+                  estimateOnly:
+                    type: boolean
+                    example: true
+                  customer:
+                    type: object
+                    additionalProperties: true
+                  vehicle:
+                    type: object
+                    additionalProperties: true
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/estimate-center/{id}:
+    get:
+      tags:
+      - estimate-center
+      summary: Read the estimate center
+      description: Estimate documents, return visits and Work Order summary for one lifecycle.
+      operationId: getEstimateCenter
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Estimate center
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                  relationship:
+                    type: object
+                    additionalProperties: true
+                  returnVisits:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  workOrders:
+                    type: object
+                    additionalProperties: true
+                  workOrderDocuments:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WorkOrder'
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/estimate-center/{id}/return-visit:
+    post:
+      tags:
+      - estimate-center
+      summary: Open a return visit
+      description: Creates a new lifecycle linked to a prior one for the same vehicle.
+      operationId: createReturnVisit
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mileage:
+                  oneOf:
+                  - type: integer
+                  - type: string
+                customerStates:
+                  type: array
+                  items:
+                    type: string
+                mechanicNotices:
+                  type: array
+                  items:
+                    type: string
+                obdCodes:
+                  type: array
+                  items:
+                    type: string
+              additionalProperties: true
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                  jobId:
+                    type: string
+                  relationship:
+                    type: object
+                    additionalProperties: true
+                  customer:
+                    type: object
+                    additionalProperties: true
+                  vehicle:
+                    type: object
+                    additionalProperties: true
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/estimate-center/{id}/from-verified-estimate:
+    post:
+      tags:
+      - estimate-center
+      summary: Hand off the verified estimate
+      description: Copies the verified-lane estimate into the estimate center. 201 when created, 200 when already handed off.
+      operationId: handoffVerifiedEstimate
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Already handed off
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                  estimate:
+                    $ref: '#/components/schemas/Estimate'
+                  created:
+                    type: boolean
+                    example: false
+                required:
+                - success
+                additionalProperties: true
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                  estimate:
+                    $ref: '#/components/schemas/Estimate'
+                  created:
+                    type: boolean
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/estimate-center/{id}/quick:
+    post:
+      tags:
+      - estimate-center
+      summary: Create a quick estimate
+      description: Creates a commercial QUICK_ESTIMATE. It never creates VERIFIED_CASE or unlocks the verified Estimate lane.
+      operationId: createQuickEstimate
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                basis:
+                  type: string
+                laborRate:
+                  type: number
+                taxRate:
+                  type: number
+                workItems:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+              additionalProperties: true
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                  estimate:
+                    $ref: '#/components/schemas/Estimate'
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/estimate-center/{id}/quick/{estimateId}/revise:
+    post:
+      tags:
+      - estimate-center
+      summary: Revise a quick estimate
+      description: Creates the next revision of a quick estimate.
+      operationId: reviseQuickEstimate
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      - name: estimateId
+        in: path
+        required: true
+        description: Quick estimate id.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                basis:
+                  type: string
+                laborRate:
+                  type: number
+                taxRate:
+                  type: number
+                workItems:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+              additionalProperties: true
+      responses:
+        '201':
+          description: Revised
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                  estimate:
+                    $ref: '#/components/schemas/Estimate'
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/estimate-center/{id}/quick/{estimateId}/{revision}/present:
+    post:
+      tags:
+      - estimate-center
+      summary: Present an estimate revision
+      description: Marks one estimate revision as presented to the customer.
+      operationId: presentQuickEstimate
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      - name: estimateId
+        in: path
+        required: true
+        description: Quick estimate id.
+        schema:
+          type: string
+          minLength: 1
+      - name: revision
+        in: path
+        required: true
+        description: Estimate revision number.
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Presented
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                  estimate:
+                    $ref: '#/components/schemas/Estimate'
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/estimate-center/{id}/quick/{estimateId}/{revision}/decisions:
+    post:
+      tags:
+      - estimate-center
+      summary: Record customer decisions
+      description: Records authorize/defer/decline decisions for lines on a presented revision.
+      operationId: recordCustomerDecisions
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      - name: estimateId
+        in: path
+        required: true
+        description: Quick estimate id.
+        schema:
+          type: string
+          minLength: 1
+      - name: revision
+        in: path
+        required: true
+        description: Estimate revision number.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                decisions:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+              required:
+              - decisions
+              additionalProperties: true
+      responses:
+        '200':
+          description: Decisions applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                  estimate:
+                    $ref: '#/components/schemas/Estimate'
+                  appliedDecisions:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  totalIdentified:
+                    type: number
+                  authorizedToday:
+                    type: number
+                  deferred:
+                    type: number
+                  declined:
+                    type: number
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/estimateHeuristic:
+    post:
+      tags:
+      - estimate
+      summary: Generate the verified estimate
+      description: Generates an estimate only for a VERIFIED job. The vehicle, codes and tests are rebuilt from the fingerprinted verified case; the request body cannot substitute them.
+      operationId: createVerifiedEstimate
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                jobId:
+                  type: string
+                laborRate:
+                  type: number
+                laborHours:
+                  type: number
+                partsCost:
+                  type: number
+                parts:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+                customer:
+                  type: object
+                  additionalProperties: true
+              required:
+              - jobId
+              additionalProperties: true
+      responses:
+        '200':
+          description: Estimate
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  jobId:
+                    type: string
+                  appliedRustPenalty:
+                    type: boolean
+                  estimate:
+                    $ref: '#/components/schemas/Estimate'
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/translate:
+    post:
+      tags:
+      - evidence
+      summary: Translate customer wording
+      description: Turns customer wording into neutral technician wording plus retrieval keywords. Never diagnoses. Returns the input unchanged when no provider is configured. AI rate limited.
+      operationId: translateCustomerLanguage
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                text:
+                  type: string
+              required:
+              - text
+              additionalProperties: true
+      responses:
+        '200':
+          description: Translation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  translated:
+                    type: string
+                  keywords:
+                    type: array
+                    items:
+                      type: string
+                required:
+                - translated
+                - keywords
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/quick-ask:
+    post:
+      tags:
+      - evidence
+      summary: Quick Ask evidence retrieval
+      description: Retrieval-only lookup of stored manual, TSB and confirmed-repair evidence for a vehicle and question. Not a diagnosis. AI rate limited.
+      operationId: quickAsk
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                vehicle:
+                  $ref: '#/components/schemas/Vehicle'
+                query:
+                  type: string
+                limit:
+                  type: integer
+                  minimum: 1
+              additionalProperties: true
+      responses:
+        '200':
+          description: Retrieved evidence
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  mode:
+                    type: string
+                  query:
+                    type: string
+                  retrievalIntent:
+                    type: object
+                    additionalProperties: true
+                  repairDiagnosisEvidence:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  warnings:
+                    type: array
+                    items:
+                      type: string
+                  retrievalTelemetry:
+                    type: object
+                    additionalProperties: true
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/vehicle/decode:
+    post:
+      tags:
+      - vehicle
+      summary: Decode a VIN
+      description: Decodes a 17-character VIN and starts stored-only evidence warmup.
+      operationId: decodeVin
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                vin:
+                  type: string
+                  minLength: 17
+                  maxLength: 17
+              required:
+              - vin
+              additionalProperties: true
+      responses:
+        '200':
+          description: Vehicle
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  vehicle:
+                    $ref: '#/components/schemas/Vehicle'
+                  evidenceWarmup:
+                    type: string
+                  evidenceKey:
+                    type: string
+                required:
+                - success
+                - vehicle
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/fleet/roster:
+    get:
+      tags:
+      - fleet
+      summary: Fleet roster
+      description: Vehicles in the caller's shop fleet. An X-Tenant-Id header that differs from the authenticated shop is refused (403).
+      operationId: getFleetRoster
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      responses:
+        '200':
+          description: Roster
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                  roster:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                required:
+                - ok
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/fleet/add:
+    post:
+      tags:
+      - fleet
+      summary: Add or update a fleet vehicle
+      description: Upserts a vehicle in the caller's shop fleet.
+      operationId: addFleetVehicle
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                vin:
+                  type: string
+                  minLength: 17
+                  maxLength: 17
+                year:
+                  oneOf:
+                  - type: integer
+                  - type: string
+                make:
+                  type: string
+                model:
+                  type: string
+                mileage:
+                  oneOf:
+                  - type: integer
+                  - type: string
+              required:
+              - vin
+              additionalProperties: true
+      responses:
+        '200':
+          description: Vehicle
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                  vehicle:
+                    type: object
+                    additionalProperties: true
+                required:
+                - ok
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/fleet/bulk-estimate:
+    post:
+      tags:
+      - fleet
+      summary: Fleet bulk AI forecast
+      description: Per-VIN AI forecast returned as UNVERIFIED suggestions; nothing is written to the fleet record.
+      operationId: fleetBulkEstimate
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                vins:
+                  type: array
+                  items:
+                    type: string
+                notes:
+                  type: string
+                labor_rate:
+                  type: number
+              required:
+              - vins
+              additionalProperties: true
+      responses:
+        '200':
+          description: Batch results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  summary:
+                    type: string
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        vin:
+                          type: string
+                        status:
+                          type: string
+                          enum:
+                          - Success
+                          - Failed
+                        error:
+                          type: string
+                          nullable: true
+                        assessment:
+                          type: object
+                          additionalProperties: true
+                      additionalProperties: true
+                required:
+                - summary
+                - results
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/knowledge-builder/catalog:
+    get:
+      tags:
+      - knowledge
+      summary: Common-platform catalog
+      description: Curated common-service platform priority list.
+      operationId: getKnowledgeCatalog
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      responses:
+        '200':
+          description: Catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  policy:
+                    type: object
+                    additionalProperties: true
+                  catalogVersion:
+                    type: string
+                  note:
+                    type: string
+                  platforms:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/knowledge-builder/coverage:
+    get:
+      tags:
+      - knowledge
+      summary: Knowledge coverage snapshot
+      description: Cached coverage snapshot, optionally filtered by make, model, year and limit.
+      operationId: getKnowledgeCoverage
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: make
+        in: query
+        required: false
+        description: Filter by make.
+        schema:
+          type: string
+      - name: model
+        in: query
+        required: false
+        description: Filter by model.
+        schema:
+          type: string
+      - name: year
+        in: query
+        required: false
+        description: Filter by year.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        description: Filter by limit.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Coverage
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  fromCache:
+                    type: boolean
+                  cacheTtlMs:
+                    type: integer
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/intelligence/feedback:
+    post:
+      tags:
+      - intelligence
+      summary: Record repair feedback
+      description: Records a learning signal for the caller's shop. Never creates diagnostic or commercial truth.
+      operationId: recordIntelligenceFeedback
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                repairKey:
+                  type: string
+                feedback:
+                  type: object
+                  additionalProperties: true
+              additionalProperties: true
+      responses:
+        '200':
+          description: Recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: SUCCESS
+                  message:
+                    type: string
+                  repairKey:
+                    type: string
+                  persisted:
+                    type: boolean
+                  exampleId:
+                    type: string
+                    nullable: true
+                required:
+                - status
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/intelligence/feedback/quick:
+    post:
+      tags:
+      - intelligence
+      summary: Thumbs up/down on an AI response
+      description: Lightweight verdict on one AI response.
+      operationId: recordQuickFeedback
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                requestId:
+                  type: string
+                provider:
+                  type: string
+                model:
+                  type: string
+                verdict:
+                  type: string
+                  enum:
+                  - up
+                  - down
+                  - neutral
+                metadata:
+                  type: object
+                  additionalProperties: true
+              required:
+              - verdict
+              additionalProperties: true
+      responses:
+        '200':
+          description: Recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: SUCCESS
+                  persisted:
+                    type: boolean
+                  feedback:
+                    type: object
+                    additionalProperties: true
+                required:
+                - status
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/intelligence/feedback/blindspots:
+    get:
+      tags:
+      - intelligence
+      summary: AI blindspots
+      description: Repeat AI misses for the caller's shop.
+      operationId: getAiBlindspots
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      responses:
+        '200':
+          description: Blindspots
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: SUCCESS
+                  count:
+                    type: integer
+                  blindspots:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                required:
+                - status
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/intelligence/feedback/mechanic/{mechanicId}:
+    get:
+      tags:
+      - intelligence
+      summary: Mechanic insights
+      description: One mechanic's track record against AI recommendations.
+      operationId: getMechanicInsights
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: mechanicId
+        in: path
+        required: true
+        description: Mechanic id.
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Insights
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: SUCCESS
+                  insights:
+                    type: object
+                    additionalProperties: true
+                required:
+                - status
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/intelligence/guard-catches:
+    get:
+      tags:
+      - intelligence
+      summary: Pending guard catches
+      description: AI outputs the completed-work guard filtered, awaiting mechanic confirmation.
+      operationId: listGuardCatches
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        description: Maximum items (default 50).
+        schema:
+          type: integer
+          minimum: 1
+      responses:
+        '200':
+          description: Catches
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: SUCCESS
+                  count:
+                    type: integer
+                  catches:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                required:
+                - status
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/intelligence/guard-catches/{id}/verify:
+    post:
+      tags:
+      - intelligence
+      summary: Confirm or reject a guard catch
+      description: correct=true feeds the catch to learning; correct=false marks a false positive. Another shop's catch answers 404.
+      operationId: verifyGuardCatch
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Guard catch id.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                correct:
+                  type: boolean
+                mechanicId:
+                  type: string
+                note:
+                  type: string
+              required:
+              - correct
+              additionalProperties: true
+      responses:
+        '200':
+          description: Recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntelligenceStatus'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/payments/webhook/webhook:
+    post:
+      tags:
+      - payments
+      summary: Stripe webhook
+      description: Stripe event receiver. Public, authenticated by the Stripe-Signature header against STRIPE_WEBHOOK_SECRET; 503 when Stripe is not configured. The doubled /webhook/webhook path is what the server mounts today (router mounted at /api/payments/webhook, route /webhook). Payment never changes vehicle, job or fleet state.
+      operationId: receiveStripeWebhook
+      security: []
+      parameters:
+      - name: Stripe-Signature
+        in: header
+        required: true
+        description: Stripe webhook signature.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              description: Raw Stripe event; verified on the original bytes.
+      responses:
+        '200':
+          description: Event acknowledged
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received:
+                    type: boolean
+                    example: true
+                required:
+                - received
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 components:
   securitySchemes:
-    BearerAuth:
+    ShopApiKey:
+      type: apiKey
+      in: header
+      name: X-SKSK-API-Key
+      description: Shop API key (requireApiAccess). Must be listed in SKSK_API_KEYS and bound to one shop in SKSK_SHOP_KEY_BINDINGS; the shop is taken from that binding, never from the request.
+    ShopBearer:
       type: http
       scheme: bearer
-      bearerFormat: JWT
+      description: 'Authorization: Bearer <shop API key> or a Supabase user access token, verified server-side, whose user belongs to a shop (requireApiAccess).'
+    GuestApiKey:
+      type: apiKey
+      in: header
+      name: X-SKSK-API-Key
+      description: Invitation-only guest diagnosis key (requireGuestDiagnosisKey; SKSK_GUEST_DIAGNOSE_KEYS, only when SKSK_GUEST_DIAGNOSE_ENABLED=true). Not a shop identity; /api/test/* only.
+    GuestBearer:
+      type: http
+      scheme: bearer
+      description: 'Authorization: Bearer <guest diagnosis key>. Same key and limits as GuestApiKey.'
+    TestApiKey:
+      type: apiKey
+      in: header
+      name: X-SKSK-API-Key
+      description: Test-access key (requireTestAccess; SKSK_TEST_API_KEYS, only when SKSK_ALLOW_TEST_KEYS=true). Used only by /health/auth-test.
+    TestBearer:
+      type: http
+      scheme: bearer
+      description: 'Authorization: Bearer <test-access key>. Same key as TestApiKey.'
   schemas:
-    ErrorResponse:
+    Error:
       type: object
       properties:
         success:
           type: boolean
           example: false
+        ok:
+          type: boolean
+          description: 'Fleet routes report `ok: false` instead of `success`.'
         error:
           type: string
+        code:
+          type: string
+          description: Machine-readable error code when the route provides one.
         details:
           type: string
         trace:
           type: string
-          description: Correlation id for logs
-    Customer:
-      type: object
-      properties:
-        name:
+          description: Diagnosis trace id (TR-...).
+        requestId:
           type: string
-        phone:
-          type: string
-    Part:
-      type: object
-      properties:
-        name:
-          type: string
-        cost:
-          type: number
-          format: float
-    InvoiceRequest:
-      type: object
       required:
-      - customer
-      - vehicle
-      - id
+      - error
+      additionalProperties: true
+      description: Common error envelope. Lifecycle routes may add jobId, lifecycleNumber, status, estimateReady and evidence counters.
+    Vehicle:
+      type: object
       properties:
-        customer:
-          $ref: '#/components/schemas/Customer'
-        vehicle:
-          type: object
-          properties:
-            year:
-              type: integer
-            make:
-              type: string
-            model:
-              type: string
-            trim:
-              type: string
+        vin:
+          type: string
+        year:
+          oneOf:
+          - type: integer
+          - type: string
+        make:
+          type: string
+        model:
+          type: string
+        trim:
+          type: string
+        engine:
+          type: string
         mileage:
-          type: integer
-        obdCodes:
-          type: array
-          items:
-            type: string
+          oneOf:
+          - type: integer
+          - type: string
+      additionalProperties: true
+    DtcEvidence:
+      type: object
+      properties:
+        code:
+          type: string
+          maxLength: 10
+        source:
+          type: string
+          enum:
+          - SCAN_TOOL
+          - MANUAL
+          - MANUAL_ENTRY
+          - PLACEHOLDER
+          - UNKNOWN
+        verified:
+          type: boolean
+      required:
+      - code
+      - source
+      - verified
+      additionalProperties: false
+    Observations:
+      type: object
+      properties:
         symptoms:
           type: array
           items:
             type: string
-        laborRate:
-          type: number
-          format: float
-        estimatedHours:
-          type: number
-          format: float
-        partsCost:
-          type: number
-          format: float
-        parts:
+            maxLength: 2000
+          maxItems: 20
+        customerStates:
           type: array
           items:
-            $ref: '#/components/schemas/Part'
-        id:
-          type: string
-          minLength: 1
-    InvoiceResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-          example: true
-        invoiceId:
-          type: string
-        pdfUrl:
-          type: string
-        id:
-          type: string
-          minLength: 1
-      required:
-      - id
-      x-used-by: referenced-for-spectral
+            type: string
+            maxLength: 2000
+          maxItems: 20
+        mechanicNotices:
+          type: array
+          items:
+            type: string
+            maxLength: 2000
+          maxItems: 20
+        notes:
+          type: array
+          items:
+            type: string
+            maxLength: 2000
+          maxItems: 20
+      additionalProperties: false
+      description: Free-text observations; at least one non-blank line is required.
     DiagnoseRequest:
       type: object
       properties:
+        vin:
+          type: string
+        mileage:
+          oneOf:
+          - type: integer
+          - type: string
         vehicle:
-          type: object
-          properties:
-            year:
-              type: integer
-            make:
-              type: string
-            trim:
-              type: string
-        obdCodes:
+          $ref: '#/components/schemas/Vehicle'
+        symptoms:
           type: array
           items:
             type: string
@@ -134,12 +3205,101 @@ components:
           type: array
           items:
             type: string
-        id:
+        mechanicNotices:
+          type: array
+          items:
+            type: string
+        notes:
+          type: array
+          items:
+            type: string
+        keywords:
+          type: array
+          items:
+            type: string
+        obdCodes:
+          type: array
+          items:
+            type: string
+        codes:
+          type: array
+          items:
+            type: string
+        dtcEvidence:
+          type: array
+          items:
+            $ref: '#/components/schemas/DtcEvidence'
+        laborRate:
+          type: number
+        axleCode:
           type: string
-          minLength: 1
-      required:
-      - id
-    DiagnoseResult:
+      additionalProperties: true
+      description: Requires at least a VIN, vehicle information, an observation, or DTC evidence. Legacy obdCodes/codes are treated as unverified entered context; only scan-tool dtcEvidence is trusted. A client-supplied jobId is ignored.
+    GuestDiagnoseRequest:
+      type: object
+      properties:
+        vin:
+          type: string
+          pattern: ^[A-HJ-NPR-Z0-9]{17}$
+        vehicle:
+          type: object
+          properties:
+            year:
+              type: integer
+            make:
+              type: string
+              maxLength: 60
+            model:
+              type: string
+              maxLength: 60
+            trim:
+              type: string
+              maxLength: 60
+            engine:
+              type: string
+              maxLength: 60
+          additionalProperties: false
+        symptoms:
+          type: array
+          items:
+            type: string
+            maxLength: 240
+          maxItems: 4
+        customerStates:
+          type: array
+          items:
+            type: string
+            maxLength: 240
+          maxItems: 4
+        mechanicNotices:
+          type: array
+          items:
+            type: string
+            maxLength: 240
+          maxItems: 4
+        obdCodes:
+          type: array
+          items:
+            type: string
+            pattern: ^[PCBU][0-3][0-9A-F]{3}$
+          maxItems: 5
+        mileage:
+          type: integer
+          minimum: 0
+          maximum: 2000000
+        rawObservations:
+          type: object
+          properties:
+            symptoms:
+              type: string
+              maxLength: 960
+            mechanicNotices:
+              type: string
+              maxLength: 960
+          additionalProperties: false
+      additionalProperties: false
+      description: 'Bounded guest intake: a VIN or year/make/model, and at least one symptom or code. No shop identity or job persistence.'
+    DiagnoseResponse:
       type: object
       properties:
         success:
@@ -147,220 +3307,104 @@ components:
           example: true
         result:
           type: object
+          additionalProperties: true
+          description: Diagnostic candidate or deterministic safety-only result. Never a verified fault.
+        traceLog:
+          type: object
           properties:
-            localVehicleTelemetry:
-              type: object
-              properties:
-                vehicleId:
-                  type: string
-            primaryCause:
+            traceId:
               type: string
-            notes:
-              type: string
-            repairSteps:
+            logs:
               type: array
               items:
                 type: string
-    EstimateRequest:
-      type: object
-      properties:
-        vehicle:
-          type: object
-        obdCodes:
-          type: array
-          items:
-            type: string
-        jobContext:
-          type: object
-        id:
+          additionalProperties: true
+        jobId:
           type: string
-          minLength: 1
+          description: Persisted lifecycle number (shop lane only).
+        invoiceNumber:
+          type: string
+          description: Alias of jobId (shop lane only).
       required:
-      - id
-    EstimateResponse:
+      - success
+      additionalProperties: true
+    Job:
+      type: object
+      additionalProperties: true
+      description: Persisted, shop-scoped lifecycle record.
+    Estimate:
+      type: object
+      additionalProperties: true
+      description: Estimate document.
+    WorkOrder:
+      type: object
+      additionalProperties: true
+      description: Work Order built only from customer-authorized estimate lines.
+    FinalInvoice:
+      type: object
+      additionalProperties: true
+      description: Final invoice built only from AUTHORIZED and COMPLETED Work Order lines.
+    IntelligenceStatus:
       type: object
       properties:
-        success:
-          type: boolean
-        estimateId:
+        status:
           type: string
-        total:
-          type: number
-          format: float
-        breakdown:
-          type: object
-paths:
-  /api/invoice:
-    post:
-      tags:
-      - invoice
-      summary: Generate invoice PDF
-      operationId: createInvoice
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/InvoiceRequest'
-            example:
-              customer:
-                name: Johnny Castaway
-                phone: 330-555-0199
-              vehicle:
-                year: 2012
-                make: Ram
-                model: '1500'
-                trim: Laramie 5.7L
-              mileage: 142500
-              obdCodes:
-              - P0303
-              symptoms:
-              - Lifter Tick
-              - Misfire under load
-              laborRate: 85
-              estimatedHours: 12.0
-              partsCost: 485.5
-              parts:
-              - name: Mopar Camshaft (53022263AF)
-                cost: 225.0
-              - name: Mopar MDS Lifter Yoke Set
-                cost: 260.5
-              id: example-id-1
-      responses:
-        '200':
-          description: PDF invoice binary
-          content:
-            application/pdf:
-              schema:
-                type: string
-                format: binary
-            application/json:
-              schema:
-                $ref: '#/components/schemas/InvoiceResponse'
-        '400':
-          description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-      x-offline-capable: true
-      description: Endpoint /api/invoice POST operation
-  /api/diagnose:
-    post:
-      tags:
-      - diagnose
-      summary: Run local diagnostics and return repair guidance
-      operationId: runDiagnose
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/DiagnoseRequest'
-            example:
-              vehicle:
-                year: 2012
-                make: Ram
-                trim: hemi
-              obdCodes:
-              - P0303
-              customerStates:
-              - lifter tick
-              - misfire
-              id: example-id-1
-      responses:
-        '200':
-          description: Diagnostic result
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DiagnoseResult'
-        '400':
-          description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '503':
-          description: External dependency not configured
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-      description: Endpoint /api/diagnose POST operation
-  /api/estimateHeuristic:
-    post:
-      tags:
-      - estimate
-      summary: Heuristic estimate engine
-      operationId: createEstimate
-      security:
-      - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/EstimateRequest'
-            example:
-              vehicle:
-                year: 2012
-                make: Ram
-                trim: hemi
-              obdCodes:
-              - P0303
-              jobContext:
-                urgency: standard
-              id: example-id-1
-      responses:
-        '200':
-          description: Estimate result
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EstimateResponse'
-        '400':
-          description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: Server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '503':
-          description: Service unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-      description: Endpoint /api/estimateHeuristic POST operation
-security:
-- {}
+          example: SUCCESS
+      required:
+      - status
+      additionalProperties: true
+  responses:
+    BadRequest:
+      description: Invalid request body or parameters.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: 'Missing or invalid credential. Sets `WWW-Authenticate: Bearer`.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Authenticated, but no shop context (or Supabase user without shop membership, or tenant override attempt).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Not found in the caller's shop scope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Lifecycle rule refused the request (for example not VERIFIED, placeholder evidence, revision conflict, locked by final invoice).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooManyRequests:
+      description: Rate limit or quota reached. Sets `Retry-After`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServerError:
+      description: Unexpected server error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    BadGateway:
+      description: Upstream lookup failed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServiceUnavailable:
+      description: Access, storage or provider not configured or temporarily unavailable.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
