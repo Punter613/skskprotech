@@ -31,7 +31,7 @@ function harness() {
   let renderCount = 0;
   let resolveRequest;
   let rejectRequest;
-  const pending = new Promise((resolve, reject) => { resolveRequest = resolve; rejectRequest = reject; });
+
   const context = {
     jobId: 'job-a', vehicleEpoch: 1, vehicleKey: 'VEHICLE A',
     savedTests: [], testCount: 0, currentDiagnosisRevision: 1, API: '',
@@ -40,7 +40,7 @@ function harness() {
       querySelectorAll: selector => inputs[selector] || [],
       createElement: () => ({ style: {} })
     },
-    SKSKAuth: { request(url, options) { requests.push({ url, options }); return pending; } },
+    SKSKAuth: { request(url, options) { requests.push({ url, options }); return new Promise((resolve,reject)=>{resolveRequest=resolve;rejectRequest=reject;}); } },
     meaningfulResult: value => !!value.trim(),
     esc: value => String(value),
     renderVerifyEvidence() { renderCount++; },
@@ -177,3 +177,19 @@ for (const button of ['saveTests', 'unverifiedDiagnosis']) {
     assert.equal(h.element(button).disabled, false);
   });
 }
+
+test('atomic UI blocks concurrent save/reassess clicks and retries with the same evidence id', async () => {
+  const h = harness();
+  const first = h.element('saveTests').onclick();
+  await h.element('saveTests').onclick();
+  await h.element('unverifiedDiagnosis').onclick();
+  assert.equal(h.requests.length,1);
+  h.finish('network failure');
+  await first;
+  const retry = h.element('saveTests').onclick();
+  assert.deepEqual(JSON.parse(h.requests[1].options.body),JSON.parse(h.requests[0].options.body));
+  h.finish('success');
+  await retry;
+  assert.equal(h.context.testCount,1);
+  assert.equal(h.inputs['.testResult'][0].dataset.evidenceId,undefined);
+});

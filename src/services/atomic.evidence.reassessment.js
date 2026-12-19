@@ -5,9 +5,9 @@ const {
   getJob,
   patchJob,
   recordUnverifiedDiagnosis,
-  isMeaningfulTestResult,
-  normalizeEvidenceRole,
-  TEST_EVIDENCE_ROLES
+  normalizeRecordedTest,
+  evidenceFingerprint,
+  persistRecordedEvidence
 } = require('./job.lifecycle');
 const {
   hasNewEvidenceSinceDiagnosis,
@@ -38,52 +38,7 @@ function withJobMutationLock(jobId, operation) {
 }
 
 function normalizeAtomicEvidence(test = {}) {
-  const id = clean(test.id || test.evidenceId || test.clientEvidenceId);
-  if (!id) throw new Error('Atomic evidence requires a stable evidence id for retry safety');
-  if (id.length > 160) throw new Error('Evidence id is too long');
-
-  const name = clean(test.name || test.test);
-  const result = clean(test.result);
-  if (!name) throw new Error('Recorded test requires a test name');
-  if (!isMeaningfulTestResult(result)) {
-    throw new Error('Recorded test requires an actual observation or measurement; placeholders do not count as evidence');
-  }
-
-  const requestedRole = clean(test.evidenceRole || test.evidenceStrength || test.role);
-  const evidenceRole = normalizeEvidenceRole(requestedRole);
-  if (!evidenceRole) {
-    throw new Error('Recorded test evidence role must be NEUTRAL, SUPPORTS, REFUTES, or CONFIRMS');
-  }
-
-  const confirmedFault = evidenceRole === TEST_EVIDENCE_ROLES.CONFIRMS
-    ? clean(test.confirmedFault)
-    : '';
-  if (evidenceRole === TEST_EVIDENCE_ROLES.CONFIRMS && !confirmedFault) {
-    throw new Error('A CONFIRMS test must name the exact fault that the physical evidence confirms');
-  }
-
-  return {
-    id,
-    name,
-    result,
-    units: clean(test.units),
-    notes: clean(test.notes),
-    passed: typeof test.passed === 'boolean' ? test.passed : null,
-    evidenceRole,
-    confirmedFault
-  };
-}
-
-function evidenceFingerprint(test = {}) {
-  return JSON.stringify({
-    name: clean(test.name),
-    result: clean(test.result),
-    units: clean(test.units),
-    notes: clean(test.notes),
-    passed: typeof test.passed === 'boolean' ? test.passed : null,
-    evidenceRole: clean(test.evidenceRole).toUpperCase(),
-    confirmedFault: clean(test.confirmedFault)
-  });
+  return normalizeRecordedTest(test, { requireId: true });
 }
 
 function normalizeEvidenceBatch(evidence = []) {
@@ -104,76 +59,10 @@ function normalizeEvidenceBatch(evidence = []) {
   return [...byId.values()];
 }
 
-function staleDiagnosisPatch(job, recordedAt) {
-  if (!job.diagnosis) return job.diagnosis;
-  return {
-    ...job.diagnosis,
-    stale: true,
-    staleReason: 'NEW_TEST_EVIDENCE',
-    staleAt: recordedAt
-  };
-}
-
-function staleUnverifiedPatch(job, recordedAt) {
-  if (job.unverifiedDiagnosis?.state !== 'UNVERIFIED_DIAGNOSIS') return job.unverifiedDiagnosis;
-  return {
-    ...job.unverifiedDiagnosis,
-    stale: true,
-    supersededBy: 'NEW_TEST_EVIDENCE',
-    supersededAt: recordedAt
-  };
-}
-
 async function persistEvidenceBatchUnlocked(jobId, evidence = [], shopId = '') {
-  let job = await getJob(jobId, shopId);
-  if (!job) throw Object.assign(new Error('Job not found'), { statusCode: 404 });
-  if (!['TESTING', 'DIAGNOSING'].includes(job.status)) {
-    throw new Error(`Tests cannot be added while job is ${job.status}`);
-  }
-
-  const normalized = normalizeEvidenceBatch(evidence);
-  if (!normalized.length) return { job, saved: [], reused: [] };
-
-  // Validate the entire request before changing the job. A malformed item cannot
-  // leave half of a mobile batch persisted.
-  const existingById = new Map((job.tests || []).map(item => [clean(item.id), item]));
-  const saved = [];
-  const reused = [];
-  const newItems = [];
-
-  for (const item of normalized) {
-    const existing = existingById.get(item.id);
-    if (existing) {
-      if (evidenceFingerprint(existing) !== evidenceFingerprint(item)) {
-        throw new Error(`Evidence id ${item.id} already exists with different content`);
-      }
-      reused.push(existing);
-      continue;
-    }
-    newItems.push(item);
-  }
-
-  if (!newItems.length) return { job, saved, reused };
-
-  const diagnosisMs = Date.parse(job.diagnosis?.recordedAt || '') || 0;
-  const latestTestMs = Math.max(0, ...(job.tests || []).map(test => Date.parse(test?.recordedAt || '') || 0));
-  const baseMs = Math.max(Date.now(), diagnosisMs + 1, latestTestMs + 1);
-  const entries = newItems.map((item, index) => ({
-    ...item,
-    recordedAt: new Date(baseMs + index).toISOString()
-  }));
-  const staleAt = entries[entries.length - 1].recordedAt;
-
-  job = await patchJob(jobId, {
-    status: 'TESTING',
-    tests: [...(job.tests || []), ...entries],
-    diagnosis: staleDiagnosisPatch(job, staleAt),
-    unverifiedDiagnosis: staleUnverifiedPatch(job, staleAt)
-  }, shopId, { expectedRevision: Number(job?.revision) || 0 });
-  if (!job) throw new Error('Evidence persistence failed');
-
-  saved.push(...entries);
-  return { job, saved, reused };
+  const result = await persistRecordedEvidence(jobId, normalizeEvidenceBatch(evidence), shopId);
+  if (!result) throw Object.assign(new Error('Job not found'), { statusCode: 404 });
+  return result;
 }
 
 async function persistEvidenceBatch(jobId, evidence = [], shopId = '') {

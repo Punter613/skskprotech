@@ -518,12 +518,17 @@ async function recordUnverifiedDiagnosis(jobId, shopId = '') {
   return job;
 }
 
-async function addTest(jobId, test = {}, shopId = '') {
-  const job = await getJob(jobId, shopId);
-  if (!job) return null;
-  if (!['TESTING', 'DIAGNOSING'].includes(job.status)) {
-    throw new Error(`Tests cannot be added while job is ${job.status}`);
+// The single and batch endpoints share one identity, content and commit contract.
+function normalizeRecordedTest(test = {}, { requireId = false } = {}) {
+  const ids = [test.id, test.evidenceId, test.clientEvidenceId]
+    .filter(value => value !== undefined && value !== null);
+  if (ids.some(value => typeof value !== 'string' || !clean(value))) {
+    throw new Error('Evidence id must be a non-empty string');
   }
+  const id = clean(ids[0]);
+  if (ids.some(value => clean(value) !== id)) throw new Error('Conflicting evidence ids');
+  if (requireId && !id) throw new Error('Atomic evidence requires a stable evidence id for retry safety');
+  if (id.length > 160) throw new Error('Evidence id is too long');
 
   const name = clean(test.name || test.test);
   const result = clean(test.result);
@@ -531,45 +536,108 @@ async function addTest(jobId, test = {}, shopId = '') {
   if (!isMeaningfulTestResult(result)) {
     throw new Error('Recorded test requires an actual observation or measurement; placeholders do not count as evidence');
   }
-
   const requestedRole = clean(test.evidenceRole || test.evidenceStrength || test.role);
   const evidenceRole = normalizeEvidenceRole(requestedRole);
   if (!evidenceRole) {
     throw new Error('Recorded test evidence role must be NEUTRAL, SUPPORTS, REFUTES, or CONFIRMS');
   }
-
-  const confirmedFault = evidenceRole === TEST_EVIDENCE_ROLES.CONFIRMS
-    ? clean(test.confirmedFault)
-    : '';
+  const confirmedFault = evidenceRole === TEST_EVIDENCE_ROLES.CONFIRMS ? clean(test.confirmedFault) : '';
   if (evidenceRole === TEST_EVIDENCE_ROLES.CONFIRMS && !confirmedFault) {
     throw new Error('A CONFIRMS test must name the exact fault that the physical evidence confirms');
   }
+  return {
+    id, name, result, units: clean(test.units), notes: clean(test.notes),
+    passed: typeof test.passed === 'boolean' ? test.passed : null,
+    evidenceRole, confirmedFault
+  };
+}
 
-  const recordedAt = nowIso();
-  const entry = {
-    id: test.id || crypto.randomUUID(),
-    name,
-    result,
+function evidenceFingerprint(test = {}) {
+  return JSON.stringify({
+    name: clean(test.name),
+    result: clean(test.result),
     units: clean(test.units),
     notes: clean(test.notes),
     passed: typeof test.passed === 'boolean' ? test.passed : null,
-    evidenceRole,
-    confirmedFault,
-    recordedAt
-  };
-  job.tests = [...(job.tests || []), entry];
+    evidenceRole: clean(test.evidenceRole).toUpperCase(),
+    confirmedFault: clean(test.confirmedFault)
+  });
+}
+
+function compareRecordedEvidence(job, evidence) {
+  if (!['TESTING', 'DIAGNOSING'].includes(job.status)) {
+    throw new Error(`Tests cannot be added while job is ${job.status}`);
+  }
+  const existingById = new Map();
+  for (const item of job.tests || []) {
+    const id = clean(item?.id);
+    if (!id) continue;
+    if (existingById.has(id)) {
+      throw new Error('Job contains ambiguous duplicate evidence ids; audited correction is required before saving evidence');
+    }
+    existingById.set(id, item);
+  }
+  const reused = [], newItems = [];
+  for (const item of evidence) {
+    const existing = existingById.get(item.id);
+    if (!existing) newItems.push(item);
+    else {
+      if (evidenceFingerprint(existing) !== evidenceFingerprint(item)) {
+        throw new Error(`Evidence id ${item.id} already exists with different content`);
+      }
+      reused.push(existing);
+    }
+  }
+  return { reused, newItems };
+}
+
+// Accept normalized, request-deduplicated items only. A CAS loser may return
+// an already committed identical result, never overwrite or blindly retry.
+async function persistRecordedEvidence(jobId, evidence, shopId = '') {
+  assertPersistenceConfigured();
+  let job = await getJob(jobId, shopId, { fresh: true });
+  if (!job) return null;
+  const { reused, newItems } = compareRecordedEvidence(job, evidence);
+  if (!newItems.length) return { job, saved: [], reused };
+
+  const diagnosisMs = Date.parse(job.diagnosis?.recordedAt || '') || 0;
+  const latestTestMs = Math.max(0, ...(job.tests || []).map(item => Date.parse(item?.recordedAt || '') || 0));
+  const baseMs = Math.max(Date.now(), diagnosisMs + 1, latestTestMs + 1);
+  const entries = newItems.map((item, index) => ({
+    ...item, recordedAt: new Date(baseMs + index).toISOString()
+  }));
+  const recordedAt = entries[entries.length - 1].recordedAt;
+  job.tests = [...(job.tests || []), ...entries];
+  if (job.diagnosis) {
+    job.diagnosis = { ...job.diagnosis, stale: true, staleReason: 'NEW_TEST_EVIDENCE', staleAt: recordedAt };
+  }
   if (job.unverifiedDiagnosis?.state === 'UNVERIFIED_DIAGNOSIS') {
     job.unverifiedDiagnosis = {
-      ...job.unverifiedDiagnosis,
-      stale: true,
-      supersededBy: 'NEW_TEST_EVIDENCE',
-      supersededAt: recordedAt
+      ...job.unverifiedDiagnosis, stale: true,
+      supersededBy: 'NEW_TEST_EVIDENCE', supersededAt: recordedAt
     };
   }
   job.status = 'TESTING';
   job.updatedAt = recordedAt;
-  await persist(job, shopId);
-  return entry;
+  try {
+    job = await persist(job, shopId, { requireDurable: true });
+    return { job, saved: entries, reused };
+  } catch (error) {
+    if (error.code !== 'JOB_REVISION_CONFLICT') throw error;
+    const committed = await getJob(jobId, shopId, { fresh: true });
+    if (!committed) throw error;
+    const replay = compareRecordedEvidence(committed, evidence);
+    if (replay.newItems.length) throw error;
+    return { job: committed, saved: [], reused: replay.reused };
+  }
+}
+
+async function addTest(jobId, test = {}, shopId = '') {
+  const item = normalizeRecordedTest(test);
+  // Without a client id this is a new observation, not a retry identity.
+  if (!item.id) item.id = crypto.randomUUID();
+  const result = await persistRecordedEvidence(jobId, [item], shopId);
+  return result ? result.saved[0] || result.reused[0] : null;
 }
 
 function positiveVerificationInput(verification) {
@@ -695,8 +763,10 @@ async function verifyJob(jobId, verification = {}, shopId = '') {
       return persist(job, shopId, { requireDurable: true });
     }
     const supplied = positiveVerificationInput(verification);
-    assertVerificationEvidence(job, supplied);
-    const verifiedAt = nowIso();
+    const selected = assertVerificationEvidence(job, supplied);
+    // Evidence timestamps are monotonic even when requests land in one tick.
+    const verifiedAt = new Date(Math.max(Date.now(),
+      ...selected.map(item => Date.parse(item.recordedAt || '') || 0))).toISOString();
     job.verification = {
       ...supplied,
       diagnosisRevision: verificationDiagnosisRevision(job),
@@ -776,6 +846,9 @@ module.exports = {
   recordDiagnosisFailure,
   recordUnverifiedDiagnosis,
   addTest,
+  normalizeRecordedTest,
+  evidenceFingerprint,
+  persistRecordedEvidence,
   verifyJob,
   attachEstimate,
   hydrateEstimateInput,
