@@ -1728,6 +1728,12 @@ paths:
                     example: true
                   lifecycleNumber:
                     type: string
+                  safetyDisposition:
+                    type: string
+                    enum:
+                    - DO_NOT_DRIVE
+                    - NO_RECORDED_HOLD
+                    description: Persisted diagnostic restriction only. Absence of a recorded hold is not driving clearance; commercial authorization, work completion and billing do not clear a restriction.
                   relationship:
                     type: object
                     additionalProperties: true
@@ -1745,6 +1751,7 @@ paths:
                       $ref: '#/components/schemas/WorkOrder'
                 required:
                 - success
+                - safetyDisposition
                 additionalProperties: true
         '401':
           $ref: '#/components/responses/Unauthorized'
