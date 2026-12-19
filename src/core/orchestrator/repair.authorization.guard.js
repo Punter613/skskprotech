@@ -10,16 +10,51 @@ function asArray(value) {
   return [value];
 }
 
-function normalizeVerification(input = {}) {
-  const verifiedFaults = asArray(input.verifiedFaults || input.verifiedRepairs || input.confirmedFaults)
-    .map(item => typeof item === 'string' ? { component: clean(item), finding: clean(item) } : item)
-    .filter(item => item && (clean(item.component) || clean(item.finding) || clean(item.cause)));
+// The guard is a policy check, not persistence attestation. The HTTP
+// estimate boundary separately requires the canonical stored VERIFIED_CASE.
+const { isMeaningfulTestResult, normalizeFault, testConfirmsFault } = require('../evidence/test.evidence.roles');
 
-  const diagnosticTests = asArray(input.diagnosticTests).filter(Boolean);
-  const explicitVerified = input.diagnosisVerified === true || input.verificationStatus === 'VERIFIED';
+function meaningfulText(value) {
+  return typeof value === 'string' && isMeaningfulTestResult(value);
+}
+
+function canonicalId(value) {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+}
+
+function normalizeVerification(input = {}) {
+  const rawFaults = asArray(input.verifiedFaults || input.verifiedRepairs || input.confirmedFaults);
+  const diagnosticTests = Array.isArray(input.diagnosticTests) ? input.diagnosticTests : [];
+  const explicitVerified = input.diagnosisVerified === true && input.verificationStatus === 'VERIFIED';
+  const verifiedFaults = rawFaults.filter(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const fault = item.cause ?? item.component;
+    if (!meaningfulText(fault) || !meaningfulText(item.finding)) return false;
+    if (item.component != null && (!meaningfulText(item.component) || normalizeFault(item.component) !== normalizeFault(fault))) return false;
+    return true;
+  });
+  const ids = Array.isArray(input.evidenceTestIds) ? input.evidenceTestIds.map(canonicalId) : [];
+  const selectedIds = new Set(ids);
+  const byId = new Map();
+  const ambiguousIds = new Set();
+  for (const item of diagnosticTests) {
+    const id = canonicalId(item?.id);
+    if (!id) continue;
+    if (byId.has(id)) ambiguousIds.add(id);
+    byId.set(id, item);
+  }
+  const selected = ids.map(id => byId.get(id));
+  const confirms = (test, fault) => test?.evidenceRole === 'CONFIRMS' &&
+    meaningfulText(test.result) && meaningfulText(test.confirmedFault) &&
+    testConfirmsFault(test, fault.cause ?? fault.component);
+  const boundedEvidence = verifiedFaults.length > 0 && verifiedFaults.length === rawFaults.length &&
+    ids.length > 0 && ids.length === selectedIds.size &&
+    ids.every(id => id && !ambiguousIds.has(id)) &&
+    selected.every(test => verifiedFaults.some(fault => confirms(test, fault))) &&
+    verifiedFaults.every(fault => selected.some(test => confirms(test, fault)));
 
   return {
-    status: explicitVerified && verifiedFaults.length > 0 ? 'VERIFIED' : 'UNVERIFIED',
+    status: explicitVerified && boundedEvidence ? 'VERIFIED' : 'UNVERIFIED',
     verifiedFaults,
     diagnosticTests,
     explicitVerified
@@ -35,7 +70,7 @@ function evaluateRepairAuthorization(input = {}) {
     status: authorized ? 'REPAIR_AUTHORIZED' : 'DIAGNOSIS_REQUIRED',
     reason: authorized
       ? 'The mechanic explicitly verified at least one bounded fault for repair.'
-      : 'Repair authorization requires both an explicit VERIFY action and at least one bounded verified fault. Continue diagnosis and discriminating tests until both are present.',
+      : 'Repair authorization requires explicit VERIFIED status, a bounded fault and selected, meaningful CONFIRMS evidence tied to that fault.',
     verification,
     repairScope: authorized ? verification.verifiedFaults : []
   };
