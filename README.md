@@ -2,6 +2,8 @@
 
 > Knowledge-engine invariants are governed by [KNOWLEDGE_CONSTITUTION.md](./KNOWLEDGE_CONSTITUTION.md).
 
+> Runtime: Node.js >=22.0.0 (`engines.node` in package.json; the locked `@supabase/supabase-js` requires Node 22). Install with `npm ci` so package-lock.json is used as-is.
+
 SKSK ProTech
 
 An Automotive Intelligence Platform
