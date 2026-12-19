@@ -5,6 +5,8 @@
   const { escapeHtml } = window.SKSKEscape;
   const ACTIVE_JOB_KEY = 'sksk_active_diag_job';
   const VERIFIED_JOB_KEY = 'sksk_verified_diag_job';
+  let safetyHeld = false;
+  let diagnosisInFlight = false;
 
   function byId(id) {
     return document.getElementById(id);
@@ -221,8 +223,15 @@
   // Persistent, non-dismissable DO NOT DRIVE lock. It sits outside the result card so
   // re-rendering the diagnosis never removes it; textContent only.
   function showSafetyLock(card, warning, note) {
+    safetyHeld = true;
+    const button = byId('btnDiagnose');
+    if (button) button.disabled = true;
     let lock = byId('skskSafetyLock');
-    if (!lock && card?.parentNode) {
+    const host = byId('skskSafetyLockHost');
+    // Mixed cached assets may lack the new host. Prefer the global shell;
+    // the old result-card parent is the last-resort visible warning location.
+    const fallback = document.querySelector('.shell') || card?.parentNode;
+    if (!lock && (host || fallback)) {
       lock = document.createElement('div');
       lock.id = 'skskSafetyLock';
       lock.className = 'safety-banner';
@@ -233,8 +242,11 @@
       text.id = 'skskSafetyLockText';
       const sub = document.createElement('div');
       sub.id = 'skskSafetyLockNote';
-      lock.append(title, text, sub);
-      card.parentNode.insertBefore(lock, card);
+      const scope = document.createElement('div');
+      scope.textContent = 'This job remains held. Use Clear / New Job only for a separate job; it does not clear this vehicle for driving.';
+      lock.append(title, text, sub, scope);
+      if (host) host.append(lock);
+      else fallback.insertBefore(lock, fallback.firstChild || null);
     }
     if (!lock) return;
     const text = byId('skskSafetyLockText');
@@ -243,9 +255,16 @@
     byId('skskSafetyLockNote').textContent = note || 'The diagnosis below is a hypothesis for stationary inspection only. It does not make the vehicle safe to drive.';
   }
 
-  function clearSafetyLock() {
+  function clearConfirmedJob() {
+    if (diagnosisInFlight) return;
+    safetyHeld = false;
     byId('skskSafetyLock')?.remove();
+    const button = byId('btnDiagnose');
+    if (button) button.disabled = false;
+    setSession(ACTIVE_JOB_KEY, '');
+    setSession(VERIFIED_JOB_KEY, '');
   }
+  window.SKSKLegacyLifecycle = { clearConfirmedJob };
 
   function showSafetyOnly(card, detail) {
     setSession(ACTIVE_JOB_KEY, '');
@@ -259,12 +278,14 @@
   }
 
   async function runProtectedDiagnosis(button) {
+    // The legacy page cannot safely prove a different lifecycle during a retry.
+    if (safetyHeld || diagnosisInFlight) return;
+    diagnosisInFlight = true;
     setLoading(button, true);
     setSession(ACTIVE_JOB_KEY, '');
     setSession(VERIFIED_JOB_KEY, '');
     const card = byId('diagnoseResult');
     if (card) card.className = 'result-card';
-    clearSafetyLock();
     let locked = false;
 
     try {
@@ -272,6 +293,7 @@
       const observations = { symptoms: splitLines(dsField?.value || ''), notes: splitLines(byId('diagNotes')?.value || '') };
       if (observations.symptoms.length || observations.notes.length) {
         const triage = await postJson(`${API_BASE}/api/safety-triage`, observations);
+        if (triage.success !== true || typeof triage.triggered !== 'boolean') throw new Error('Safety check unavailable');
         if (triage.triggered) {
           // Safety first: the deterministic warning shows now (no AI needed) and stays;
           // the diagnosis still runs and renders underneath it.
@@ -340,7 +362,9 @@
     } catch (err) {
       showCardError('diagnoseResult', err.message || 'Diagnosis failed');
     } finally {
+      diagnosisInFlight = false;
       setLoading(button, false);
+      button.disabled = safetyHeld;
     }
   }
 
@@ -420,10 +444,11 @@
     }
 
     const clearButton = event.target.closest?.('#btnClearJob');
-    if (clearButton) {
-      clearSafetyLock();
-      setSession(ACTIVE_JOB_KEY, '');
-      setSession(VERIFIED_JOB_KEY, '');
+    if (clearButton && diagnosisInFlight) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
     }
+    // Otherwise let index.html ask for confirmation; only its completed clear
+    // calls clearConfirmedJob. A cancelled dialog must not mutate job state.
   }, true);
 })();
