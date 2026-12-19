@@ -101,6 +101,26 @@ test('tester intake strips shop, private customer, history and verification fiel
   });
 });
 
+test('HK-03 raw intake rejects ambiguous, oversized or malformed safety context and preserves legacy limits', async () => {
+  await withServer({}, async ({post}) => {
+    const vehicle={year:2017,make:'Kia',model:'Sorento'};
+    for (const body of [
+      {rawObservations:{symptoms:'normal',badField:'no brakes'}},
+      {rawObservations:{symptoms:'x'.repeat(961)}},
+      {rawObservations:{mechanicNotices:'x'.repeat(961)}},
+      {rawObservations:{symptoms:['no brakes']}},
+      {rawObservations:null},
+      {rawObservations:{symptoms:'normal'},symptoms:['no brakes']},
+      {rawObservations:{symptoms:'normal'},customerStates:[]},
+      {rawObservations:{symptoms:'normal'},mechanicNotices:[]},
+      {rawObservations:{symptoms:'   '}},
+      {symptoms:['a','b','c','d','e']},
+      {symptoms:['x'.repeat(241)]}
+    ]) assert.equal((await post({vehicle,...body})).status,400,JSON.stringify(body));
+    assert.equal((await post({vehicle,rawObservations:{symptoms:'x'.repeat(960)}})).status,200);
+  });
+});
+
 test('tester quotas cap requests and report retry guidance', async () => {
   await withServer({ dailyMax: 2, perIpMax: 2 }, async ({ base, post }) => {
     assert.equal((await post(VALID)).status, 200);

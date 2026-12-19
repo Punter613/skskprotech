@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const { configuredKeys, extractCredential } = require('./api.access');
 const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/i;
 const DTC_PATTERN = /^[PCBU][0-3][0-9A-F]{3}$/i;
-const INPUT_KEYS = new Set(['vin', 'vehicle', 'symptoms', 'customerStates', 'mechanicNotices', 'obdCodes', 'mileage']);
+const INPUT_KEYS = new Set(['vin', 'vehicle', 'symptoms', 'customerStates', 'mechanicNotices', 'obdCodes', 'mileage', 'rawObservations']);
 const VEHICLE_KEYS = new Set(['year', 'make', 'model', 'trim', 'engine']);
 
 function sameKey(left, right) {
@@ -75,14 +75,35 @@ function validateTestDiagnosis(req, res, next) {
     return reject(res, 'Provide a VIN or vehicle year, make, and model');
   }
 
-  for (const field of ['symptoms', 'customerStates', 'mechanicNotices']) {
-    if (body[field] !== undefined && !stringList(body[field], 4, 240)) return reject(res, `Invalid ${field}`);
+  const observationFields = ['symptoms', 'customerStates', 'mechanicNotices'];
+  let rawSafetyObservations = null;
+  let observations = body;
+  if (body.rawObservations !== undefined) {
+    const raw = body.rawObservations;
+    // One source of truth for a raw intake. Do not allow a second, conflicting
+    // set of symptom arrays. Bounds match the two tester textareas; reject,
+    // rather than silently truncate, the input to deterministic safety triage.
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+        Object.keys(raw).some(key => !['symptoms', 'mechanicNotices'].includes(key)) ||
+        Object.values(raw).some(value => typeof value !== 'string' || value.length > 960) ||
+        observationFields.some(field => Object.hasOwn(body, field))) {
+      return reject(res, 'Invalid raw observations');
+    }
+    rawSafetyObservations = [raw.symptoms || '', raw.mechanicNotices || ''].filter(value => value.trim());
+    // Only the model intake is bounded to four 240-character lines per field.
+    // Commas remain part of the original sentence.
+    const modelLines = value => String(value || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, 4).map(line => line.slice(0, 240));
+    observations = { symptoms: modelLines(raw.symptoms), mechanicNotices: modelLines(raw.mechanicNotices) };
+  } else {
+    for (const field of observationFields) {
+      if (body[field] !== undefined && !stringList(body[field], 4, 240)) return reject(res, `Invalid ${field}`);
+    }
   }
   if (body.obdCodes !== undefined &&
       (!stringList(body.obdCodes, 5, 5) || !body.obdCodes.every(code => DTC_PATTERN.test(code)))) {
     return reject(res, 'Invalid OBD codes');
   }
-  if (![...(body.symptoms || []), ...(body.customerStates || []), ...(body.mechanicNotices || []), ...(body.obdCodes || [])].length) {
+  if (![...(observations.symptoms || []), ...(observations.customerStates || []), ...(observations.mechanicNotices || []), ...(body.obdCodes || [])].length) {
     return reject(res, 'Enter a symptom or an OBD code');
   }
   const mileage = body.mileage === undefined ? 0 : Number(body.mileage);
@@ -92,11 +113,13 @@ function validateTestDiagnosis(req, res, next) {
     vin,
     vehicle,
     mileage,
-    symptoms: (body.symptoms || []).map(s => s.trim()),
-    customerStates: (body.customerStates || []).map(s => s.trim()),
-    mechanicNotices: (body.mechanicNotices || []).map(s => s.trim()),
+    symptoms: (observations.symptoms || []).map(s => s.trim()),
+    customerStates: (observations.customerStates || []).map(s => s.trim()),
+    mechanicNotices: (observations.mechanicNotices || []).map(s => s.trim()),
     obdCodes: (body.obdCodes || []).map(s => s.trim().toUpperCase())
   };
+  // Internal, validated safety context; never forwarded in the model request body.
+  req.guestSafetyObservations = rawSafetyObservations;
   req.skskTesterMode = true;
   next();
 }

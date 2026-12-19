@@ -273,6 +273,55 @@ test('guest /api/test/diagnose accepts the VIN and returns the same mismatch', {
   });
 });
 
+test('HK-03 direct guest HTTP diagnosis checks complete raw text before any provider, without preflight', {concurrency:false}, async () => {
+  const capture = {decodedVins:[]};
+  await withDiagnose(capture, async base => {
+    for (const intake of [
+      {rawObservations:{symptoms:'transmission is slipping, engine revs but the car barely moves'}},
+      {rawObservations:{mechanicNotices:'one\ntwo\nthree\nfour\nfive\nsmoke coming from under the hood'}},
+      {rawObservations:{symptoms:'x'.repeat(250) + ' no brakes'}},
+      {rawObservations:{symptoms:'check engine light flashing'}},
+      {rawObservations:{mechanicNotices:'brake pedal sinks to the floor'}},
+      {symptoms:['check engine light flashing']}
+    ]) {
+      const response = await fetch(`${base}/api/test/diagnose`, {
+        method:'POST', headers:{'content-type':'application/json','X-SKSK-API-Key':'demo-test-secret'},
+        body:JSON.stringify({vehicle:{year:2017,make:'Kia',model:'Sorento'},...intake})
+      });
+      assert.equal(response.status,200);
+      const {result} = await response.json();
+      assert.equal(result.driveDisposition,'DO_NOT_DRIVE');
+      assert.equal(result.diagnosisGenerated,false);
+      assert.equal(result.diagnosticStatus,'SAFETY_TRIAGE_ONLY');
+      assert.equal(result.repairAuthorized,false);
+      assert.deepEqual(result.repairSteps,[]);
+      assert.match(result.safetyWarning,/tow/i);
+      assert.equal(capture.payload,undefined,'provider not called');
+      assert.equal(capture.pipelineInput,undefined,'pipeline not called');
+      assert.deepEqual(capture.decodedVins,[]);
+    }
+  });
+});
+
+test('HK-03 safe raw intake still generates diagnosis using only bounded model context', {concurrency:false}, async () => {
+  const capture = {decodedVins:[]};
+  await withDiagnose(capture, async base => {
+    const rawObservations = {symptoms:'rough idle, mild vibration\n'+'x'.repeat(300)+'\nthree\nfour\nFIFTH_LINE_PRIVATE_MARKER',mechanicNotices:'normal shift'};
+    const response = await fetch(`${base}/api/test/diagnose`, {
+      method:'POST',headers:{'content-type':'application/json','X-SKSK-API-Key':'demo-test-secret'},
+      body:JSON.stringify({vehicle:{year:2017,make:'Kia',model:'Sorento'},rawObservations})
+    });
+    assert.equal(response.status,200);
+    const body = await response.json();
+    assert.equal(body.success,true);
+    assert.ok(capture.payload,'provider called on normal intake');
+    assert.deepEqual(capture.pipelineInput.symptoms,['rough idle, mild vibration','x'.repeat(240),'three','four','normal shift']);
+    assert.doesNotMatch(JSON.stringify(capture.payload),/FIFTH_LINE_PRIVATE_MARKER/);
+    assert.equal(capture.payload.messages[1].content.includes('x'.repeat(241)),false);
+    assert.notEqual(body.result.driveDisposition,'DO_NOT_DRIVE');
+  });
+});
+
 test('/api/diagnose fails open when the decode times out', { concurrency: false }, async () => {
   const capture = { decodedVins: [], decodeFails: true };
   await withDiagnose(capture, async base => {
