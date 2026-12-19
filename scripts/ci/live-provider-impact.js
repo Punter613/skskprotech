@@ -32,6 +32,9 @@ const RUNTIME_ROOTS = ['src', 'api']; // runtime code: api/server.js and everyth
 const RUNTIME_CODE_EXT = /\.(?:c|m)?js$/;
 // Text a workflow, the runtime, or a workflow-invoked script could use to read a test file.
 const TEST_REFERENCE_ROOTS = ['.github', 'src', 'api', 'scripts'];
+// Keep this policy prefix out of the path-reference scanner's own literal corpus.
+// The classifier stays in the scanned corpus; real references inside it still protect tests.
+const TEST_TREE_PREFIX = 'tests' + path.posix.sep;
 const REGULAR_MODES = new Set(['000000', '100644', '100755']);
 const BUILTINS = new Set(builtinModules.flatMap(m => [m, m.replace(/^node:/, '')]));
 
@@ -59,14 +62,14 @@ function isDocsTree(p) {
   return p.startsWith('docs/') && !p.includes('/node_modules/');
 }
 
-// 3. tests/** EXCEPT any file that a workflow, runtime code, or a script names
+// 3. The test directory tree EXCEPT any file that a workflow, runtime code, or a script names
 //    (full path, path without extension, basename, or an enclosing directory
 //    glob). Deterministic test suites run on every PR regardless of this gate, so
 //    a test-only change is exercised by deterministic CI; a test file a workflow
 //    or runtime reads directly might be a canary fixture or a runtime-loaded
 //    helper, so it stays LIVE. See protectedTestReason().
 function isTestsTree(p) {
-  return p.startsWith('tests/');
+  return p.startsWith(TEST_TREE_PREFIX);
 }
 
 // 4. api/.render-preview-trigger. A timestamp/reason note written by
@@ -423,7 +426,7 @@ function protectedTestReason(testPath, corpus) {
     for (const [d, re] of dirRes) if (re.test(f.text)) return f.path + ' references directory ' + d + '/';
     if (f.path.startsWith('.github/') && runAll.test(f.text)) return f.path + ' runs `node --test` with default discovery';
     if (/^(?:src|api)\//.test(f.path) && /['"\x60]tests?\/?['"\x60]\s*[,)]/.test(f.text) && /path\.(?:join|resolve)/.test(f.text)) {
-      return f.path + ' builds a path into tests/ at runtime';
+      return f.path + ' builds a path into ' + TEST_TREE_PREFIX + ' at runtime';
     }
   }
   return null;
