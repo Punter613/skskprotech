@@ -44,7 +44,7 @@ runs:
         pid=$!
         for attempt in $(seq 1 30); do
           kill -0 "$pid"
-          if curl -fsS http://127.0.0.1:3000/health > "$RUNNER_TEMP/sksk-health.json" && node -e 'const h=require(process.argv[1]); if(h.ok!==true||h.db!=="connected"||h.preview?.commit!==process.env.HEAD_SHA||h.preview?.service!==process.env.RENDER_SERVICE_NAME)process.exit(1)' "$RUNNER_TEMP/sksk-health.json"; then
+          if curl -fsS -H "X-SKSK-API-Key: $key" http://127.0.0.1:3000/health/details > "$RUNNER_TEMP/sksk-health.json" && node -e 'const h=require(process.argv[1]); if(h.ok!==true||h.db!=="connected"||h.preview?.commit!==process.env.HEAD_SHA||h.preview?.service!==process.env.RENDER_SERVICE_NAME)process.exit(1)' "$RUNNER_TEMP/sksk-health.json"; then
             printf 'PREVIEW_URL=http://127.0.0.1:3000\nSKSK_PREVIEW_API_KEY=%s\n' "$key" >> "$GITHUB_ENV"
             exit 0
           fi

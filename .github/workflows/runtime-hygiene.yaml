@@ -40,7 +40,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
           test "$PREVIEW_URL" = "http://127.0.0.1:3000"
-          curl -fsS --max-time 10 "$PREVIEW_URL/health" -o /tmp/hygiene-health.json
+          curl -H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY" -fsS --max-time 10 "$PREVIEW_URL/health/details" -o /tmp/hygiene-health.json
           node - <<'NODE'
           const assert = require('node:assert/strict');
           const health = require('/tmp/hygiene-health.json');

@@ -6,7 +6,7 @@ async function main() {
   const key = process.env.SKSK_BENCHMARK_API_KEY;
   assert.ok(key, 'Benchmark key required');
   const base = 'http://127.0.0.1:13002';
-  const health = await fetch(base+'/health',{redirect:'error',signal:AbortSignal.timeout(5000)}).then(r=>{assert.equal(r.status,200);return r.json();});
+  const health = await fetch(base+'/health/details',{headers:{'X-SKSK-API-Key':key},redirect:'error',signal:AbortSignal.timeout(5000)}).then(r=>{assert.equal(r.status,200);return r.json();});
   assert.equal(health.ok,true);
   assert.equal(health.db,'not configured');
   assert.equal(health.database.configured,false);

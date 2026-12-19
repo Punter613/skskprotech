@@ -226,7 +226,7 @@ async function currentEstimate(config, sample) {
 
 async function runBenchmark(config, onRow = () => {}) {
   if (config.lifecycle) {
-    const response = await fetch(config.baseUrl + '/health', { redirect: 'manual', signal: AbortSignal.timeout(config.timeoutMs) });
+    const response = await fetch(config.baseUrl + '/health/details', { headers: { 'X-SKSK-API-Key': process.env.SKSK_BENCHMARK_API_KEY || '' }, redirect: 'manual', signal: AbortSignal.timeout(config.timeoutMs) });
     const health = await response.json();
     if (!response.ok || health.db !== 'not configured' || health.database?.configured !== false) {
       throw new Error('Synthetic lifecycle requires a server reporting no configured database');

@@ -116,7 +116,7 @@ test('current isolated lifecycle measures each stage and uses the returned test 
   const paths = [];
   await withServer(async (req, body) => {
     paths.push(req.url);
-    if (req.url === '/health') return { data: { db: 'not configured', database: { configured: false } } };
+    if (req.url === '/health/details') return { data: { db: 'not configured', database: { configured: false } } };
     if (req.url === '/api/diagnose') return { data: { success: true, jobId: 'job123', result: { primaryCause: 'Ignition coil circuit' } } };
     if (req.url === '/api/jobs/job123/tests') {
       assert.equal(body.evidenceRole, 'CONFIRMS');
@@ -142,7 +142,7 @@ test('current isolated lifecycle measures each stage and uses the returned test 
     assert.equal(result.rows[0].serverEstimateMs, 22);
     assert.ok(Object.values(result.rows[0].steps).every(Number.isFinite));
   });
-  assert.deepEqual(paths, ['/health', '/api/diagnose', '/api/jobs/job123/tests', '/api/jobs/job123/verify', '/api/estimateHeuristic']);
+  assert.deepEqual(paths, ['/health/details', '/api/diagnose', '/api/jobs/job123/tests', '/api/jobs/job123/verify', '/api/estimateHeuristic']);
 });
 
 test('redirects are rejected without following the target', async () => {

@@ -181,7 +181,7 @@ jobs:
         run: |
           MATCHED=0
           for attempt in $(seq 1 48); do
-            HTTP_CODE="$(curl --connect-timeout 5 --max-time 10 -sS -o /tmp/kb-health.json -w '%{http_code}' "$PREVIEW_URL/health" || true)"
+            HTTP_CODE="$(curl -H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY" --connect-timeout 5 --max-time 10 -sS -o /tmp/kb-health.json -w '%{http_code}' "$PREVIEW_URL/health/details" || true)"
             if [ "$HTTP_CODE" = "200" ]; then
               if HEAD_SHA="$HEAD_SHA" node - <<'NODE'
           const fs = require('fs');
@@ -202,7 +202,7 @@ jobs:
       - name: "Verify PR #245 isolated policy bootstrap identity"
         if: env.ISOLATED_RUNTIME_245 == 'true'
         run: |
-          HTTP_CODE="$(curl --connect-timeout 5 --max-time 15 -sS -o /tmp/pr-245-isolated-health.json -w '%{http_code}' "$PREVIEW_URL/health" || true)"
+          HTTP_CODE="$(curl -H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY" --connect-timeout 5 --max-time 15 -sS -o /tmp/pr-245-isolated-health.json -w '%{http_code}' "$PREVIEW_URL/health/details" || true)"
           if [ "$HTTP_CODE" != "200" ]; then
             echo "::error::PR #245 bootstrap health unavailable (HTTP $HTTP_CODE)."; exit 1
           fi
@@ -217,7 +217,7 @@ jobs:
       - name: "Verify PR #241/#243/#246/#233/#247/#228 isolated service identity"
         if: env.ISOLATED_RUNTIME_241 == 'true' || env.ISOLATED_RUNTIME_243 == 'true' || env.ISOLATED_RUNTIME_246 == 'true' || env.ISOLATED_RUNTIME_233 == 'true' || env.ISOLATED_RUNTIME_247 == 'true' || env.ISOLATED_RUNTIME_228 == 'true'
         run: |
-          HTTP_CODE="$(curl --connect-timeout 5 --max-time 15 -sS -o /tmp/pr-241-243-isolated-health.json -w '%{http_code}' "$PREVIEW_URL/health" || true)"
+          HTTP_CODE="$(curl -H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY" --connect-timeout 5 --max-time 15 -sS -o /tmp/pr-241-243-isolated-health.json -w '%{http_code}' "$PREVIEW_URL/health/details" || true)"
           if [ "$HTTP_CODE" != "200" ]; then
             echo "::error::Isolated runtime health unavailable (HTTP $HTTP_CODE)."; exit 1
           fi
@@ -233,7 +233,7 @@ jobs:
       - name: "Verify PR #240 isolated service identity"
         if: env.ISOLATED_RUNTIME_240 == 'true'
         run: |
-          HTTP_CODE="$(curl --connect-timeout 5 --max-time 15 -sS -o /tmp/pr-240-isolated-health.json -w '%{http_code}' "$PREVIEW_URL/health" || true)"
+          HTTP_CODE="$(curl -H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY" --connect-timeout 5 --max-time 15 -sS -o /tmp/pr-240-isolated-health.json -w '%{http_code}' "$PREVIEW_URL/health/details" || true)"
           if [ "$HTTP_CODE" != "200" ]; then
             echo "::error::PR #240 isolated runtime health unavailable (HTTP $HTTP_CODE)."
             exit 1
@@ -250,7 +250,7 @@ jobs:
       - name: "Verify PR #244 isolated test service identity"
         if: env.ISOLATED_RUNTIME_244 == 'true'
         run: |
-          HTTP_CODE="$(curl --connect-timeout 5 --max-time 15 -sS -o /tmp/pr-244-isolated-health.json -w '%{http_code}' "$PREVIEW_URL/health" || true)"
+          HTTP_CODE="$(curl -H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY" --connect-timeout 5 --max-time 15 -sS -o /tmp/pr-244-isolated-health.json -w '%{http_code}' "$PREVIEW_URL/health/details" || true)"
           if [ "$HTTP_CODE" != "200" ]; then
             echo "::error::PR #244 isolated test service health unavailable (HTTP $HTTP_CODE)."
             exit 1
@@ -291,7 +291,7 @@ jobs:
               # Reconfirm that the preview identity still reports the exact head;
               # this retry handles transient Render preview route misses without
               # accepting a persistent missing route or a stale commit.
-              HEALTH_CODE="$(curl --connect-timeout 5 --max-time 10 -sS -o /tmp/kb-health-recheck.json -w '%{http_code}' "$PREVIEW_URL/health" || true)"
+              HEALTH_CODE="$(curl -H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY" --connect-timeout 5 --max-time 10 -sS -o /tmp/kb-health-recheck.json -w '%{http_code}' "$PREVIEW_URL/health/details" || true)"
               if [ "$HEALTH_CODE" = "200" ]; then
                 HEAD_SHA="$HEAD_SHA" node - <<'NODE' || exit 1
           const fs = require('fs');
