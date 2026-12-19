@@ -268,8 +268,25 @@ jobs:
           }
           NODE
 
+      - name: Classify live provider impact
+        id: live_impact
+        if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && env.ISOLATED_RUNTIME_240 != 'true' && env.ISOLATED_RUNTIME_244 != 'true' && env.ISOLATED_RUNTIME_241 != 'true' && env.ISOLATED_RUNTIME_243 != 'true' && env.ISOLATED_RUNTIME_246 != 'true' && env.ISOLATED_RUNTIME_233 != 'true' && env.ISOLATED_RUNTIME_247 != 'true' && env.ISOLATED_RUNTIME_228 != 'true' && env.ISOLATED_RUNTIME_245 != 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if git fetch --no-tags --depth=1 origin "$BASE_SHA" "$HEAD_SHA" && git show "$BASE_SHA:scripts/ci/live-provider-impact.js" > "$RUNNER_TEMP/live-provider-impact.cjs"; then
+            node "$RUNNER_TEMP/live-provider-impact.cjs" --base "$BASE_SHA" --head "$HEAD_SHA"
+          else
+            echo 'live_required=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Report unaffected live provider canary
+        if: steps.live_impact.outputs.live_required == 'false'
+        run: echo 'Live provider canary NOT_APPLICABLE — provider functionality not verified' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Prove save-fail-closed-retry idempotency on live preview
-        if: env.NO_PREVIEW_WAIVER != 'true' && env.NO_PREVIEW_WAIVER_237 != 'true'
+        if: env.NO_PREVIEW_WAIVER != 'true' && env.NO_PREVIEW_WAIVER_237 != 'true' && steps.live_impact.outputs.live_required != 'false'
         shell: bash
         run: |
           cat > /tmp/atomic-diagnose.json <<'JSON'

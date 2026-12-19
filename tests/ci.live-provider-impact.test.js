@@ -281,3 +281,29 @@ test('CLI writes JSON and GITHUB_OUTPUT, exits 0 for both decisions and for bad 
     assert.match(fs.readFileSync(out, 'utf8'), /^live_required=true\n/);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test('workflow wiring preserves startup and only exempts explicit unaffected live canaries', () => {
+  const fs = require('node:fs');
+  const lanes = {
+    'provider-runtime.yml': 'Exercise real Translate provider path',
+    'source-resilience-runtime.yaml': 'Prove Diagnose survives optional manual provider outage',
+    'component-applicability-runtime.yaml': 'Prove manual configuration cannot become unqualified component diagnosis',
+    'dtc-provenance-runtime.yaml': 'Prove mixed DTC provenance on real Diagnose route',
+    'atomic-evidence-reassessment-runtime.yaml': 'Prove save-fail-closed-retry idempotency on live preview'
+  };
+  for (const [file, name] of Object.entries(lanes)) {
+    const yaml = fs.readFileSync('.github/workflows/' + file, 'utf8');
+    const step = label => yaml.split('      - name: ' + label + '\n')[1]?.split('\n      - name: ')[0];
+    const classifier = step('Classify live provider impact');
+    assert.ok(classifier, file);
+    assert.ok(classifier.includes('git show "$BASE_SHA:scripts/ci/live-provider-impact.js"'), file);
+    assert.ok(classifier.includes("echo 'live_required=true'"), file);
+    assert.ok(step(name).includes("steps.live_impact.outputs.live_required != 'false'"), file);
+    assert.ok(step('Report unaffected live provider canary').includes('NOT_APPLICABLE'), file);
+    assert.ok(!step('Start exact-head CI backend').includes('live_impact'), file);
+    assert.ok(!step('Wait for exact Render preview head').includes('live_impact'), file);
+    for (const flag of yaml.matchAll(/^      (ISOLATED_RUNTIME_\d+):/gm)) {
+      assert.ok(classifier.includes("env." + flag[1] + " != 'true'"), file);
+    }
+  }
+});
