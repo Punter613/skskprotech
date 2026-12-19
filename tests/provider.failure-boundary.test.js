@@ -132,7 +132,6 @@ test('Diagnose does not require GROQ_API_KEY before delegating to aiClient/provi
         const triage = await readJson(await fetch(`${base}/api/diagnose`, {
           method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({symptoms})
         }));
-        const callsBefore = aiCalls;
         assert.equal(triage.status, 200);
         assert.equal(triage.body.result.driveDisposition, 'DO_NOT_DRIVE');
         assert.equal(triage.body.result.diagnosticStatus, 'SAFETY_TRIAGE_ONLY');
@@ -144,9 +143,10 @@ test('Diagnose does not require GROQ_API_KEY before delegating to aiClient/provi
         assert.equal(triage.body.result.primaryCause, '');
         assert.deepEqual(triage.body.result.probability, []);
         assert.equal(triage.body.result.safetyAuthority, 'DETERMINISTIC_REPORTED_HOLD');
-        assert.ok(callsBefore >= 2, 'Critical triage is locked first, then diagnosis is still attempted');
+        // HK-05: the locked deterministic result is returned before any provider call.
+        assert.equal(aiCalls, 1, 'Critical triage must not call the AI provider');
       }
-      assert.equal(aiCalls, 4);
+      assert.equal(aiCalls, 1, 'Only the normal complaint reaches the provider');
 
     });
   } finally {

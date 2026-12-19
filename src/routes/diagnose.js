@@ -280,6 +280,11 @@ router.post('/', async (req, res) => {
     armSafetyDeadline();
     if (tagResult.status === 'ERROR') executionTrace.log('TAG_ERROR', tagResult.error);
     else if (tagResult.overrides.length) executionTrace.log('TAG_OVERRIDE', `${tagResult.overrides.length} safety rule(s) triggered`);
+    // HK-05: a reported critical symptom (flashing MIL, sinking brake pedal)
+    // already locks the deterministic result, and any model answer would be
+    // discarded below, so no provider is requested. VIN, pipeline and TAG
+    // evidence above are deterministic and stay on the safety-only result.
+    if (criticalSafety) return sendSafetyOnly('critical hazard');
 
 
     const evidenceContext = { symptoms: customerSymptomContext.join(' '), mechanicNotices: mechanicContext, obdCodes: targetCodes, keywords };

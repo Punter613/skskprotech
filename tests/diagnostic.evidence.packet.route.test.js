@@ -340,8 +340,8 @@ test('sinking brake: deterministic safety is locked and the AI diagnosis is with
     await withServer(require(routePath), async base => {
       const {status, body} = await postDiagnose(base, brakeRequest());
       assert.equal(status, 200);
-      assert.equal(capture.aiCalls, 1, 'critical case must still attempt diagnosis');
-      assert.match(capture.payload.messages[1].content, /sinking brake pedal/i, 'model packet carries the reported safety context');
+      assert.equal(capture.aiCalls || 0, 0, 'HK-05: reported critical case never calls the provider');
+      assert.equal(capture.payload, undefined, 'HK-05: no model packet is dispatched under the locked hold');
       const {result} = body;
       assert.equal(result.primaryCause, '');
       assert.equal(result.safetyRisk, true);
@@ -432,7 +432,7 @@ test('critical safety: any AI failure returns the deterministic safety-only 200,
           capture.aiCalls = 0;
           const {status, body} = await postDiagnose(base, request);
           assert.equal(status, 200, label);
-          assert.equal(capture.aiCalls, 1, `${label}: diagnosis was attempted`);
+          assert.equal(capture.aiCalls, 0, `${label}: HK-05 provider never called under the locked hold`);
           assertSafetyOnly(body, pattern);
           assert.doesNotMatch(JSON.stringify(body), /org_PRIVATE/);
         }
@@ -610,8 +610,10 @@ test('classifyProviderFailure leaves a plain 500 without a provider marker uncla
         assert.deepEqual(capture.savedPatterns, {matchedPatterns, knownPatternHypotheses: [{source: 'KNOWN_PATTERN_HYPOTHESIS', patternId: 'test_hypothesis', patternName: 'Test hypothesis', possibleCause: 'Unverified cause'}]});
         assert.equal(capture.savedConflict, false);
         assert.equal(capture.tagStarted, true);
-        assert.equal(capture.evidenceStarted, mode !== 'tag-deadline');
-        assert.equal(capture.aiCalls, ['evidence-deadline', 'tag-deadline'].includes(mode) ? 0 : 1);
+        // HK-05: the hold returns after deterministic TAG/local evidence, before
+        // vehicle evidence retrieval or any provider call.
+        assert.equal(capture.evidenceStarted, false);
+        assert.equal(capture.aiCalls, 0);
         assert.equal(capture.savedSafety.triggered, true);
         if (mode === 'tag-deadline') assert.doesNotMatch(capture.savedSafety.notes, /brakes\.padThickness/);
         else assert.match(capture.savedSafety.notes, /brakes\.padThickness/);
@@ -739,7 +741,7 @@ test('SAF-001A: full locked route payload is invariant across valid hostile and 
       for(const providerText of [JSON.stringify(brakeDiagnosis),JSON.stringify(model),'malformed JSON',JSON.stringify({primaryCause:''})]){
         capture.providerText=providerText;capture.aiCalls=0;
         const {status,body}=await postDiagnose(base,request);
-        assert.equal(status,200);assert.equal(capture.aiCalls,1);
+        assert.equal(status,200);assert.equal(capture.aiCalls,0);
         assertSafetyOnly(body,/sinking brake pedal/i);
         assert.doesNotMatch(JSON.stringify(body),/UNTRUSTED_PROVIDER_SENTINEL|OK_TO_DRIVE/);
         assert.deepEqual(body.traceLog.logs,['[SAFETY_AUTHORITY] Deterministic safety-only restriction retained.']);
