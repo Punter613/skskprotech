@@ -46,8 +46,8 @@ function harness() {
   const sessionStorage = storageSpy(writes, 'sessionStorage');
   const requests = [];
   const context = vm.createContext({
-    navigator: {}, location: { hostname: 'localhost' }, AbortController, setTimeout, clearTimeout, localStorage, sessionStorage,
-    window: { location: { href: '' }, addEventListener() {}, scrollTo() {}, localStorage, sessionStorage },
+    navigator: {}, location: { hostname: 'localhost' }, AbortController, AbortSignal, setTimeout, clearTimeout, localStorage, sessionStorage,
+    window: { navigator: {}, location: { href: '' }, addEventListener() {}, scrollTo() {}, localStorage, sessionStorage },
     document: { getElementById: get, querySelector: () => null, querySelectorAll: selector => selectors[selector] || [] },
     SKSKAuth: {
       request(url, options = {}) {
@@ -288,4 +288,105 @@ test('resume code never touches browser storage and uses the shop-auth helper', 
   assert.match(block, /SKSKAuth\.request\(API\+path,\{method:'GET'/);
   assert.match(html, /id="resumeJobId"/);
   assert.match(html, /id="resumeJob"/);
+});
+
+
+test('same-vehicle diagnosis retry retains persisted safety warning while triage is pending or fails', async () => {
+  const h = harness();
+  const base = testingJob();
+  const job = testingJob({ diagnosis: { ...base.diagnosis, stale: false, result: {
+    ...base.diagnosis.result, driveDisposition: 'DO_NOT_DRIVE', safetyTriage: 'DETERMINISTIC',
+    safetyWarning: 'Steering failure reported.' } } });
+  const pending = h.resume(job.jobId);
+  h.requests[0].respond(envelope(job));
+  await pending;
+  assert.equal(h.get('safetyLock').hidden, false);
+  const retry = h.run("$('diag').onclick()");
+  assert.equal(h.requests[1].url, '/api/safety-triage');
+  const whilePending = h.get('safetyLock').hidden;
+  h.requests[1].fail(new Error('network offline'));
+  await retry;
+  assert.equal(whilePending, false, 'pending retry cannot erase previous warning');
+  assert.equal(h.get('safetyLock').hidden, false, 'a failed retry cannot clear the existing warning');
+  assert.equal(h.get('safetyLockText').textContent, 'Steering failure reported.');
+  assert.equal(h.run('jobId'), job.jobId, 'the resumed job is still selected');
+});
+
+async function resumeHeldJob() {
+  const h = harness();
+  const base = testingJob();
+  const job = testingJob({ diagnosis: { ...base.diagnosis, stale: false, result: {
+    ...base.diagnosis.result, driveDisposition: 'DO_NOT_DRIVE', safetyTriage: 'DETERMINISTIC',
+    safetyWarning: 'Steering failure reported.' } } });
+  const pending = h.resume(job.jobId);
+  h.requests[0].respond(envelope(job));
+  await pending;
+  return { h, job };
+}
+
+async function retryAfterClearTriage(h) {
+  const pending = h.run("$('diag').onclick()");
+  assert.equal(h.requests[1].url, '/api/safety-triage');
+  assert.equal(h.get('safetyLock').hidden, false);
+  h.requests[1].respond({ success: true, triggered: false });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests[2].url, '/api/diagnose');
+  assert.equal(h.get('safetyLock').hidden, false, 'a non-triggered triage is not itself a release');
+  return { pending };
+}
+
+test('provider capacity on a retry preserves the selected held job and does not replace it with offline assistance', async () => {
+  const { h, job } = await resumeHeldJob();
+  const { pending } = await retryAfterClearTriage(h);
+  h.requests[2].respond({ success: false, code: 'PROVIDER_CAPACITY', error: 'Capacity' }, 503);
+  await pending;
+  assert.equal(h.requests.length, 3, 'old held job remains instead of requesting offline assistance');
+  assert.equal(h.run('jobId'), job.jobId);
+  assert.equal(h.get('safetyLock').hidden, false);
+  assert.equal(h.get('safetyLockText').textContent, 'Steering failure reported.');
+  assert.match(h.get('diagStatus').textContent, /^DO NOT DRIVE/);
+});
+
+test('a nominal 200 without a completed new diagnosis cannot release a prior hold', async () => {
+  for (const response of [
+    { success: true, jobId: 'NEW', result: {} },
+    { success: true, jobId: 'SKSK-20261218-AAA111', result: { diagnosisGenerated: true } },
+    { success: false, jobId: 'NEW', result: { diagnosisGenerated: true } }
+  ]) {
+    const { h, job } = await resumeHeldJob();
+    const { pending } = await retryAfterClearTriage(h);
+    h.requests[2].respond(response);
+    await pending;
+    assert.equal(h.get('safetyLock').hidden, false);
+    assert.equal(h.run('jobId'), job.jobId);
+    assert.match(h.get('diagStatus').textContent, /^DO NOT DRIVE/);
+  }
+});
+
+test('successful distinct fresh episode after non-triggered triage replaces the old episode without asserting safe-to-drive', async () => {
+  const { h } = await resumeHeldJob();
+  const { pending } = await retryAfterClearTriage(h);
+  h.requests[2].respond({ success: true, jobId: 'SKSK-20261219-FRESH', result: {
+    diagnosisGenerated: true, diagnosticStatus: 'UNVERIFIED', repairAuthorized: false,
+    primaryCause: 'New symptom under investigation', recommendedTests: ['Stationary inspection']
+  } });
+  await pending;
+  assert.equal(h.run('jobId'), 'SKSK-20261219-FRESH');
+  assert.equal(h.get('safetyLock').hidden, true, h.get('diagStatus').textContent);
+  assert.match(h.get('diagOut').innerHTML, /Not repair-authorized/);
+  assert.doesNotMatch(h.get('diagStatus').textContent, /safe to drive/i);
+});
+
+test('new critical triage during retry still replaces the warning and fails closed on diagnosis failure', async () => {
+  const { h } = await resumeHeldJob();
+  const pending = h.run("$('diag').onclick()");
+  h.requests[1].respond({ success: true, triggered: true, result: { safetyWarning: 'Brake failure reported.' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests[2].url, '/api/diagnose');
+  assert.equal(h.get('safetyLockText').textContent, 'Brake failure reported.');
+  h.requests[2].fail(new Error('network offline'));
+  await pending;
+  assert.equal(h.get('safetyLock').hidden, false);
+  assert.equal(h.run('jobId'), null, 'fresh critical triage must block all previous lifecycle actions');
+  assert.match(h.get('diagStatus').textContent, /^DO NOT DRIVE/);
 });
