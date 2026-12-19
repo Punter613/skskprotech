@@ -5,6 +5,7 @@ const {
   assertVerifiedEstimateSnapshot
 } = require('../core/evidence/verified.estimate.snapshot');
 const { buildUnverifiedDiagnosis } = require('../core/evidence/unverified.diagnosis');
+const { buildVerifiedCase, verifiedEstimateInput } = require('../core/evidence/verified.case');
 const { assertValidDiagnosticResult, isInsufficientEvidenceResult, isSafetyOnlyHoldResult } = require('../core/evidence/diagnostic.candidate');
 
 const VALID_STATES = new Set([
@@ -195,7 +196,7 @@ function revisionConflictError(jobId, expectedRevision) {
 // guard have no revision and are treated as revision 0.
 // The memory cache is updated only after the durable write succeeds, so a
 // failed write can never be served back as if it had been saved.
-async function persist(job, shopId = '', { create = false } = {}) {
+async function persist(job, shopId = '', { create = false, requireDurable = false } = {}) {
   assertPersistenceConfigured();
   const ownerShopId = normalizeShopId(shopId || job.shopId);
   if (ownerShopId) job.shopId = ownerShopId;
@@ -252,7 +253,7 @@ async function persist(job, shopId = '', { create = false } = {}) {
       throw err;
     }
     console.error('[JobLifecycle] Supabase persist failed:', err.message || err);
-    if (persistenceRequired()) {
+    if (requireDurable || persistenceRequired()) {
       const persistenceError = new Error('Persistent job storage is unavailable');
       persistenceError.code = 'PERSISTENCE_WRITE_FAILED';
       persistenceError.cause = err;
@@ -320,11 +321,11 @@ function safeJobRead(job) {
   return copy;
 }
 
-async function getJob(jobId, shopId = '') {
+async function getJob(jobId, shopId = '', { fresh = false } = {}) {
   if (!jobId) return null;
   const ownerShopId = normalizeShopId(shopId);
   const memory = memoryStore()[cacheKey(jobId, ownerShopId)];
-  if (memory && jobBelongsToShop(memory, ownerShopId)) return safeJobRead(memory);
+  if ((!fresh || !supabase) && memory && jobBelongsToShop(memory, ownerShopId)) return safeJobRead(memory);
   if (!supabase) return null;
 
   try {
@@ -333,12 +334,21 @@ async function getJob(jobId, shopId = '') {
       .select('payload')
       .eq('job_id', jobId);
     const { data, error } = await query.maybeSingle();
-    if (error || !data?.payload) return null;
+    if (error) throw error;
+    if (!data?.payload || !jobBelongsToShop(data.payload, ownerShopId)) {
+      if (fresh) delete memoryStore()[cacheKey(jobId, ownerShopId)];
+      return null;
+    }
     const job = data.payload;
-    if (!jobBelongsToShop(job, ownerShopId)) return null;
     memoryStore()[cacheKey(jobId, ownerShopId || job.shopId)] = clonePayload(job);
     return safeJobRead(job);
-  } catch {
+  } catch (err) {
+    if (fresh) {
+      const readError = new Error('Persistent job storage is unavailable');
+      readError.code = 'PERSISTENCE_READ_FAILED';
+      readError.cause = err;
+      throw readError;
+    }
     return null;
   }
 }
@@ -562,47 +572,45 @@ async function addTest(jobId, test = {}, shopId = '') {
   return entry;
 }
 
-async function verifyJob(jobId, verification = {}, shopId = '') {
-  const job = await getJob(jobId, shopId);
-  if (!job) return null;
-  if (job.status !== 'TESTING') throw new Error(`Verification is unavailable while job is ${job.status}`);
-  if (!job.diagnosis?.result) throw new Error('Diagnosis must exist before verification');
-  assertValidDiagnosticResult(job.diagnosis.result, 'Verification requires a valid persisted diagnostic candidate');
-  if (!Array.isArray(job.tests) || job.tests.length === 0) throw new Error('At least one recorded test is required before verification');
-
-  const confirmed = verification.confirmed === true;
-  if (!confirmed) {
-    job.verification = {
-      confirmed: false,
-      conclusion: clean(verification.conclusion),
-      confirmedCause: clean(verification.confirmedCause),
-      evidenceTestIds: [],
-      notes: clean(verification.notes),
-      diagnosisRevision: Math.max(1, Number(job.diagnosis?.revision) || 1),
-      verifiedAt: nowIso()
-    };
-    job.status = 'TESTING';
-    job.updatedAt = nowIso();
-    await persist(job, shopId);
-    return job;
-  }
-
-  const confirmedCause = clean(verification.confirmedCause);
+function positiveVerificationInput(verification) {
+  if (verification?.confirmed !== true) throw new Error('A committed verification cannot be changed by a different request');
+  const confirmedCause = typeof verification.confirmedCause === 'string' ? clean(verification.confirmedCause) : '';
   if (!confirmedCause) throw new Error('Verification requires an explicit confirmed cause/fault');
-
   const conclusion = clean(verification.conclusion || verification.notes);
   if (!conclusion) {
     throw new Error('Verification requires a mechanic conclusion explaining why the selected test evidence confirms the fault');
   }
-
   const evidenceTestIds = [...new Set(
     (Array.isArray(verification.evidenceTestIds) ? verification.evidenceTestIds : [])
       .map(clean)
       .filter(Boolean)
   )];
   if (!evidenceTestIds.length) throw new Error('Verification requires at least one explicitly selected confirmation-grade test');
+  return { confirmed: true, conclusion, confirmedCause, evidenceTestIds, notes: clean(verification.notes) };
+}
 
-  const testsById = new Map(job.tests.map(test => [clean(test.id), test]));
+function verificationDiagnosisRevision(job) {
+  return Math.max(1, Number(job.diagnosis?.revision) || 1);
+}
+
+function assertVerificationPrerequisites(job) {
+  if (!job.diagnosis?.result) throw new Error('Diagnosis must exist before verification');
+  assertValidDiagnosticResult(job.diagnosis.result, 'Verification requires a valid persisted diagnostic candidate');
+  if (!Array.isArray(job.tests) || job.tests.length === 0) throw new Error('At least one recorded test is required before verification');
+}
+
+function assertVerificationEvidence(job, verification) {
+  const { evidenceTestIds, confirmedCause } = verification;
+  const testsById = new Map();
+  const duplicateIds = new Set();
+  for (const test of job.tests) {
+    const id = clean(test.id);
+    if (testsById.has(id)) duplicateIds.add(id);
+    testsById.set(id, test);
+  }
+  if (evidenceTestIds.some(id => duplicateIds.has(id))) {
+    throw new Error('Selected verification evidence contains an ambiguous duplicate test id');
+  }
   const selectedTests = evidenceTestIds.map(id => testsById.get(id));
   if (selectedTests.some(test => !test)) throw new Error('Verification evidence must reference tests persisted on this job');
   if (selectedTests.some(test => !isMeaningfulTestResult(test.result))) {
@@ -614,28 +622,112 @@ async function verifyJob(jobId, verification = {}, shopId = '') {
   if (selectedTests.some(test => !testConfirmsFault(test, confirmedCause))) {
     throw new Error('Confirmed Cause / Fault must exactly match the fault named by every selected CONFIRMS test');
   }
+  return selectedTests;
+}
 
-  const diagnosisRevision = Math.max(1, Number(job.diagnosis?.revision) || 1);
-  job.verification = {
-    confirmed: true,
-    conclusion,
-    confirmedCause,
-    evidenceTestIds,
-    notes: clean(verification.notes),
-    diagnosisRevision,
-    verifiedAt: nowIso()
-  };
-  if (job.unverifiedDiagnosis?.state === 'UNVERIFIED_DIAGNOSIS') {
-    job.unverifiedDiagnosis = {
-      ...job.unverifiedDiagnosis,
-      supersededBy: 'VERIFIED_CASE',
-      supersededAt: nowIso()
-    };
+// A replay is a match to the original normalized mechanic request, not simply
+// another request for the same fault. Selection is a set; stored order and the
+// original verification timestamp are preserved in the committed response.
+function sameVerificationRequest(left, right) {
+  return left.confirmedCause === right.confirmedCause &&
+    left.conclusion === right.conclusion &&
+    left.notes === right.notes &&
+    JSON.stringify([...left.evidenceTestIds].sort()) === JSON.stringify([...right.evidenceTestIds].sort());
+}
+
+function validateCommittedVerification(job, supplied) {
+  assertVerificationPrerequisites(job);
+  const original = job.verification;
+  const stored = positiveVerificationInput(original);
+  if (!sameVerificationRequest(stored, supplied)) {
+    throw new Error('Verification already committed with different evidence or conclusion');
   }
-  job.status = 'VERIFIED';
-  job.updatedAt = nowIso();
-  await persist(job, shopId);
-  return job;
+  const verifiedTime = typeof original.verifiedAt === 'string' ? Date.parse(original.verifiedAt) : NaN;
+  if (!Number.isFinite(verifiedTime) || original.diagnosisRevision !== verificationDiagnosisRevision(job)) {
+    throw new Error('Committed verification has invalid or stale diagnosis lineage');
+  }
+  const selected = assertVerificationEvidence(job, stored);
+  if (job.verifiedCase == null && selected.some(test => test.recordedAt && (!Number.isFinite(Date.parse(test.recordedAt)) || Date.parse(test.recordedAt) > verifiedTime))) {
+    throw new Error('Committed verification references evidence recorded after verification');
+  }
+  return buildVerifiedCase(job);
+}
+
+function assertCommittedCase(job, canonical) {
+  const stored = verifiedEstimateInput(job.verifiedCase).verifiedCase;
+  if (stored.fingerprint !== canonical.fingerprint) {
+    throw new Error('Committed VERIFIED_CASE does not match its persisted verification and evidence');
+  }
+}
+
+async function verifyJob(jobId, verification = {}, shopId = '') {
+  // A read-only replay has no CAS write to catch a stale cache. Read the
+  // authoritative row when a DB is configured; a read failure is not success.
+  assertPersistenceConfigured();
+  const job = await getJob(jobId, shopId, { fresh: true });
+  if (!job) return null;
+  if (job.status === 'VERIFIED') {
+    const supplied = positiveVerificationInput(verification);
+    const canonical = validateCommittedVerification(job, supplied);
+    if (job.verifiedCase != null) {
+      assertCommittedCase(job, canonical);
+      return job;
+    }
+    // Old two-write Verify could leave VERIFIED without a case. Recover only
+    // from the original stored verification, never replace it with new input.
+    job.verifiedCase = canonical;
+    job.updatedAt = nowIso();
+  } else {
+    if (job.status !== 'TESTING') throw new Error('Verification is unavailable while job is ' + job.status);
+    assertVerificationPrerequisites(job);
+    if (verification.confirmed !== true) {
+      job.verification = {
+        confirmed: false,
+        conclusion: clean(verification.conclusion),
+        confirmedCause: clean(verification.confirmedCause),
+        evidenceTestIds: [],
+        notes: clean(verification.notes),
+        diagnosisRevision: verificationDiagnosisRevision(job),
+        verifiedAt: nowIso()
+      };
+      job.status = 'TESTING';
+      job.updatedAt = nowIso();
+      return persist(job, shopId, { requireDurable: true });
+    }
+    const supplied = positiveVerificationInput(verification);
+    assertVerificationEvidence(job, supplied);
+    const verifiedAt = nowIso();
+    job.verification = {
+      ...supplied,
+      diagnosisRevision: verificationDiagnosisRevision(job),
+      verifiedAt
+    };
+    if (job.unverifiedDiagnosis?.state === 'UNVERIFIED_DIAGNOSIS') {
+      job.unverifiedDiagnosis = {
+        ...job.unverifiedDiagnosis,
+        supersededBy: 'VERIFIED_CASE',
+        supersededAt: verifiedAt
+      };
+    }
+    job.status = 'VERIFIED';
+    job.updatedAt = verifiedAt;
+    // Both pieces are built before the only revision-checked write. Even a
+    // case-construction exception leaves the original TESTING row intact.
+    job.verifiedCase = buildVerifiedCase(job);
+  }
+
+  try {
+    return await persist(job, shopId, { requireDurable: true });
+  } catch (err) {
+    // A concurrent identical Verify may have won the CAS. Return the exact
+    // committed result, but never adopt a new revision for another write.
+    if (err?.code !== 'JOB_REVISION_CONFLICT') throw err;
+    const winner = await getJob(jobId, shopId, { fresh: true });
+    if (winner?.status !== 'VERIFIED' || winner.verifiedCase == null) throw err;
+    const canonical = validateCommittedVerification(winner, positiveVerificationInput(verification));
+    assertCommittedCase(winner, canonical);
+    return winner;
+  }
 }
 
 async function attachEstimate(jobId, estimate, shopId = '') {

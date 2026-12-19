@@ -10,7 +10,6 @@ const {
   trustedJobDtcs
 } = require('../services/diagnostic.reassessment');
 const { publicDtcEvidence, summarizeDtcProvenance } = require('../core/evidence/dtc.provenance');
-const { buildVerifiedCase } = require('../core/evidence/verified.case');
 const {
   buildRepairCompletedEvent,
   buildOutcomeEvent,
@@ -137,13 +136,8 @@ router.post('/:id/tests', async (req, res) => {
 
 router.post('/:id/verify', async (req, res) => {
   try {
-    let job = await verifyJob(req.params.id, req.body || {}, req.shopId);
+    const job = await verifyJob(req.params.id, req.body || {}, req.shopId);
     if (!job) return res.status(404).json({ success: false, error: 'Job not found' });
-
-    if (job.status === 'VERIFIED') {
-      const verifiedCase = buildVerifiedCase(job);
-      job = await patchJob(job.jobId, { verifiedCase }, req.shopId, { expectedRevision: Number(job?.revision) || 0 });
-    }
 
     return res.json({
       success: true,
@@ -152,7 +146,7 @@ router.post('/:id/verify', async (req, res) => {
       status: job.status,
       verification: job.verification,
       verifiedCase: job.verifiedCase || null,
-      estimateReady: job.status === 'VERIFIED'
+      estimateReady: job.status === 'VERIFIED' && !!job.verifiedCase
     });
   } catch (err) {
     return res.status(409).json({ success: false, error: err.message, jobId: req.params.id });

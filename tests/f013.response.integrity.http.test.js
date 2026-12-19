@@ -187,7 +187,6 @@ test('F-013 Estimate: real unverified lifecycle conflict retains 409', async () 
   assert.equal(response.body.status, 'DIAGNOSING');
 });
 
-const { buildVerifiedCase } = require('../src/core/evidence/verified.case');
 const { buildVerifiedRepairResolution } = require('../src/core/evidence/verified.repair.resolution');
 
 async function verifiedJob() {
@@ -215,7 +214,7 @@ async function verifiedJob() {
     conclusion: 'Misfire moved with coil',
     evidenceTestIds: ['T1']
   });
-  return lifecycle.patchJob(verified.jobId, { verifiedCase: buildVerifiedCase(verified) });
+  return verified;
 }
 
 function estimateFor(job) {

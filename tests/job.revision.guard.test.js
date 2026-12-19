@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const dbPath = require.resolve('../src/db');
 const lifecyclePath = require.resolve('../src/services/job.lifecycle');
 
-function loadLifecycle(supabase) {
+function loadLifecycle(supabase, requirePersistence = Boolean(supabase)) {
   const oldDb = require.cache[dbPath];
   const oldLifecycle = require.cache[lifecyclePath];
   const realDb = require(dbPath);
@@ -15,7 +15,7 @@ function loadLifecycle(supabase) {
     exports: {
       ...realDb,
       supabase,
-      persistenceRequired: () => Boolean(supabase),
+      persistenceRequired: () => requirePersistence,
       assertPersistenceConfigured: () => {}
     }
   };
@@ -37,9 +37,17 @@ function loadLifecycle(supabase) {
 function statefulSupabase() {
   const rows = new Map();
   let failNextWrite = false;
+  let failOnUpdate = null;
+  let failNextRead = false;
+  let loseNextResponse = false;
+  const updates = [];
   return {
     rows,
+    updates,
     failNextWrite() { failNextWrite = true; },
+    failOnUpdate(number) { failOnUpdate = number; },
+    failNextRead() { failNextRead = true; },
+    loseNextResponse() { loseNextResponse = true; },
     from(table) {
       assert.equal(table, 'service_jobs');
       return {
@@ -54,7 +62,11 @@ function statefulSupabase() {
             eq(column, value) { filters.push({ column, value, kind: 'eq' }); return chain; },
             is(column, value) { filters.push({ column, value, kind: 'is' }); return chain; },
             async select() {
-              if (failNextWrite) { failNextWrite = false; return { data: null, error: { message: 'simulated outage' } }; }
+              updates.push({ row: JSON.parse(JSON.stringify(row)), filters: JSON.parse(JSON.stringify(filters)) });
+              if (failNextWrite || updates.length === failOnUpdate) {
+                failNextWrite = false;
+                return { data: null, error: { message: 'simulated outage' } };
+              }
               const matched = [...rows.values()].filter(stored => filters.every(f => {
                 if (f.column === 'job_id') return stored.job_id === f.value;
                 if (f.column === 'payload->>revision') return stored.payload?.revision !== undefined && String(stored.payload.revision) === f.value;
@@ -62,6 +74,10 @@ function statefulSupabase() {
                 throw new Error(`unexpected filter ${f.column}`);
               }));
               for (const stored of matched) rows.set(stored.job_id, JSON.parse(JSON.stringify(row)));
+              if (loseNextResponse) {
+                loseNextResponse = false;
+                return { data: null, error: { message: 'committed but response lost' } };
+              }
               return { data: matched.map(r => ({ job_id: r.job_id })), error: null };
             }
           };
@@ -72,6 +88,7 @@ function statefulSupabase() {
           const chain = {
             eq(column, value) { id = value; return chain; },
             async maybeSingle() {
+              if (failNextRead) { failNextRead = false; return { data: null, error: { message: 'simulated read outage' } }; }
               const stored = rows.get(id);
               return { data: stored ? { payload: JSON.parse(JSON.stringify(stored.payload)) } : null, error: null };
             }
@@ -271,4 +288,312 @@ test('return visit database lookup scopes every page before fetching and checks 
     assert.deepEqual((await ctx.lifecycle.findReturnVisits('parent')).map(j=>j.jobId),['U1','U2']);
     assert.ok(calls.slice(0,12).every(c=>c.filters['payload->>shopId']==='shop-a'));
   } finally { ctx.restore(); }
+});
+
+// Verify uses the real jobs HTTP handler with a stateful revision-checked
+// database double. The double deliberately fails the retired second write,
+// and separately fails the only write before commit.
+const VERIFY_CAUSE = 'Cylinder 1 ignition coil failure';
+const VERIFY_SHOP = 'shop_verify';
+const copy = value => JSON.parse(JSON.stringify(value));
+async function prepareVerify(ctx, cause = VERIFY_CAUSE) {
+  const job = await ctx.lifecycle.createJob(intake, VERIFY_SHOP);
+  await ctx.lifecycle.recordDiagnosis(job.jobId, { primaryCause: 'Ignition fault requires confirmation', probability: [] }, null, VERIFY_SHOP);
+  await ctx.lifecycle.addTest(job.jobId, {
+    id: 'verify-t1', name: 'Coil swap', result: 'Misfire moved with coil',
+    evidenceRole: 'CONFIRMS', confirmedFault: cause
+  }, VERIFY_SHOP);
+  await ctx.lifecycle.recordUnverifiedDiagnosis(job.jobId, VERIFY_SHOP);
+  return {
+    jobId: job.jobId,
+    request: { confirmed: true, confirmedCause: cause, conclusion: 'Misfire moved with the swapped coil', notes: 'Stationary physical test', evidenceTestIds: ['verify-t1'] }
+  };
+}
+
+async function withVerifyHttp(run, db = statefulSupabase(), requirePersistence = true) {
+  const ctx = loadLifecycle(db, requirePersistence);
+  const routerPath = require.resolve('../src/routes/jobs');
+  const protectedPath = require.resolve('../src/routes/jobs.protected');
+  const previousRouter = require.cache[routerPath];
+  const previousProtected = require.cache[protectedPath];
+  delete require.cache[routerPath];
+  delete require.cache[protectedPath];
+  const express = require('express');
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { req.shopId = req.headers['x-test-shop'] || VERIFY_SHOP; next(); });
+  app.use('/api/jobs', require(protectedPath));
+  const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const fetchJob = async (jobId, body, shop = VERIFY_SHOP) => {
+    const path = base + '/api/jobs/' + jobId + (body === undefined ? '' : '/verify');
+    const response = await fetch(path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'content-type': 'application/json', 'x-test-shop': shop },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  try { await run({ctx, db, fetchJob}); }
+  finally {
+    await new Promise(resolve => server.close(resolve));
+    if (previousRouter) require.cache[routerPath] = previousRouter; else delete require.cache[routerPath];
+    if (previousProtected) require.cache[protectedPath] = previousProtected; else delete require.cache[protectedPath];
+    ctx.restore();
+  }
+}
+
+test('atomic Verify HTTP: retired second-write fault cannot occur; exact replay and conflict do not write', async () => {
+  await withVerifyHttp(async ({ctx, db, fetchJob}) => {
+    const {jobId, request} = await prepareVerify(ctx);
+    const original = copy(db.rows.get(jobId).payload);
+    const start = db.updates.length;
+    db.failOnUpdate(start + 2);
+
+    const verified = await fetchJob(jobId, request);
+    assert.equal(verified.status, 200);
+    assert.equal(verified.body.status, 'VERIFIED');
+    assert.equal(verified.body.estimateReady, true);
+    assert.ok(verified.body.verifiedCase.fingerprint);
+    assert.equal(db.updates.length, start + 1, 'exactly one database write');
+    const attempted = db.updates[start];
+    assert.deepEqual(attempted.filters, [
+      {column:'job_id',value:jobId,kind:'eq'},
+      {column:'payload->>revision',value:String(original.revision),kind:'eq'}
+    ]);
+    assert.equal(attempted.row.status, 'VERIFIED');
+    assert.deepEqual(attempted.row.payload.verifiedCase, verified.body.verifiedCase);
+    assert.deepEqual(attempted.row.payload.verification, verified.body.verification);
+    const committed = copy(db.rows.get(jobId).payload);
+    assert.equal(committed.revision, original.revision + 1);
+    assert.equal(committed.unverifiedDiagnosis.supersededBy, 'VERIFIED_CASE');
+
+    ctx.lifecycle.invalidateJobCache(jobId, VERIFY_SHOP); // replay after reload
+    assert.deepEqual(await fetchJob(jobId, request), verified);
+    for (const conflict of [
+      {...request, conclusion:'Changed conclusion'},
+      {...request, notes:'Changed notes'},
+      {...request, evidenceTestIds:['foreign-test']},
+      {...request, confirmedCause:'A different fault'},
+      {...request, confirmed:false}
+    ]) assert.equal((await fetchJob(jobId, conflict)).status, 409);
+    assert.equal((await fetchJob(jobId, request, 'other_shop')).status, 404);
+    assert.equal(db.updates.length, start + 1, 'replay and conflicts must never update');
+    assert.deepEqual(db.rows.get(jobId).payload, committed);
+  });
+});
+
+test('atomic Verify HTTP: failed single write leaves durable row and cached TESTING intact, retry succeeds', async () => {
+  await withVerifyHttp(async ({ctx, db, fetchJob}) => {
+    const {jobId, request} = await prepareVerify(ctx);
+    const before = copy(db.rows.get(jobId).payload);
+    const start = db.updates.length;
+    db.failNextWrite();
+    const failed = await fetchJob(jobId, request);
+    assert.equal(failed.status, 409);
+    assert.match(failed.body.error, /Persistent job storage is unavailable/);
+    assert.equal(db.updates.length, start + 1);
+    assert.deepEqual(db.rows.get(jobId).payload, before);
+    const read = await fetchJob(jobId);
+    assert.equal(read.body.status, 'TESTING');
+    assert.equal(read.body.job.verification, null);
+    assert.equal(read.body.job.verifiedCase, undefined);
+    assert.equal(read.body.job.revision, before.revision);
+    assert.deepEqual(read.body.job.unverifiedDiagnosis, before.unverifiedDiagnosis);
+
+    const retried = await fetchJob(jobId, request);
+    assert.equal(retried.status, 200);
+    assert.equal(retried.body.estimateReady, true);
+    assert.equal(db.updates.length, start + 2);
+    const committed = copy(db.rows.get(jobId).payload);
+    assert.equal(committed.revision, before.revision + 1);
+    assert.deepEqual(await fetchJob(jobId, request), retried);
+    assert.equal(db.updates.length, start + 2);
+    assert.deepEqual(db.rows.get(jobId).payload, committed);
+  });
+});
+
+test('atomic Verify: failure building canonical case happens before any write', async () => {
+  await withVerifyHttp(async ({ctx, db, fetchJob}) => {
+    // The pre-existing canonical builder bounds the fault to 300 chars.
+    // This selected test matches the full fault but cannot build a valid case.
+    const {jobId, request} = await prepareVerify(ctx, 'a'.repeat(301));
+    const before = copy(db.rows.get(jobId).payload);
+    const start = db.updates.length;
+    const rejected = await fetchJob(jobId, request);
+    assert.equal(rejected.status, 409);
+    assert.match(rejected.body.error, /same confirmed fault/);
+    assert.equal(db.updates.length, start);
+    assert.deepEqual(db.rows.get(jobId).payload, before);
+    assert.equal((await fetchJob(jobId)).body.status, 'TESTING');
+  });
+});
+
+function seedLegacyPartial(db, jobId, request) {
+  const row = db.rows.get(jobId);
+  const verifiedAt = new Date().toISOString();
+  row.payload = {
+    ...row.payload,
+    status: 'VERIFIED',
+    revision: row.payload.revision + 1,
+    verification: {...request, diagnosisRevision: row.payload.diagnosis.revision, verifiedAt},
+    unverifiedDiagnosis: {...row.payload.unverifiedDiagnosis, supersededBy:'VERIFIED_CASE', supersededAt:verifiedAt},
+    updatedAt: verifiedAt
+  };
+  delete row.payload.verifiedCase;
+  row.status = 'VERIFIED';
+  return copy(row.payload);
+}
+
+test('atomic Verify HTTP: recover the legacy partial row from original evidence only', async () => {
+  await withVerifyHttp(async ({ctx, db, fetchJob}) => {
+    const {jobId, request} = await prepareVerify(ctx);
+    const original = seedLegacyPartial(db, jobId, request);
+    const start = db.updates.length;
+    ctx.lifecycle.invalidateJobCache(jobId, VERIFY_SHOP);
+    assert.equal((await fetchJob(jobId, {...request, notes:'overwrite original'})).status, 409);
+    assert.deepEqual(db.rows.get(jobId).payload, original);
+    assert.equal(db.updates.length, start);
+    db.failNextWrite();
+    assert.equal((await fetchJob(jobId, request)).status, 409);
+    assert.deepEqual(db.rows.get(jobId).payload, original);
+
+    const recovered = await fetchJob(jobId, request);
+    assert.equal(recovered.status, 200);
+    assert.deepEqual(recovered.body.verification, original.verification);
+    assert.equal(recovered.body.verifiedCase.verification.verifiedAt, original.verification.verifiedAt);
+    assert.equal(db.rows.get(jobId).payload.revision, original.revision + 1);
+    assert.equal(db.updates.length, start + 2);
+    const committed = copy(db.rows.get(jobId).payload);
+    assert.deepEqual(await fetchJob(jobId, request), recovered);
+    assert.equal(db.updates.length, start + 2);
+    assert.deepEqual(db.rows.get(jobId).payload, committed);
+  });
+});
+
+test('atomic Verify: invalid legacy evidence or lineage fails closed, never repairs the row from caller input', async () => {
+  await withVerifyHttp(async ({ctx, db, fetchJob}) => {
+    for (const change of [
+      row => {row.verification.diagnosisRevision += 1;},
+      row => {row.verification.verifiedAt = 'invalid';},
+      row => {row.tests[0].result = 'pending';},
+      row => {row.tests[0].evidenceRole = 'SUPPORTS';},
+      row => {row.tests[0].confirmedFault = 'Different fault';},
+      row => {row.tests.push({...row.tests[0]});},
+      row => {row.tests[0].recordedAt = new Date(Date.parse(row.verification.verifiedAt) + 60000).toISOString();},
+      row => {row.tests = [];}
+    ]) {
+      const {jobId, request} = await prepareVerify(ctx);
+      seedLegacyPartial(db, jobId, request);
+      change(db.rows.get(jobId).payload);
+      const original = copy(db.rows.get(jobId).payload);
+      const start = db.updates.length;
+      assert.equal((await fetchJob(jobId, request)).status, 409);
+      assert.equal(db.updates.length, start);
+      assert.deepEqual(db.rows.get(jobId).payload, original);
+    }
+  });
+});
+
+test('atomic Verify: committed but lost database response replays without another write', async () => {
+  await withVerifyHttp(async ({ctx, db, fetchJob}) => {
+    const {jobId, request} = await prepareVerify(ctx);
+    const start = db.updates.length;
+    db.loseNextResponse();
+    assert.equal((await fetchJob(jobId, request)).status, 409);
+    const committed = copy(db.rows.get(jobId).payload);
+    assert.equal(committed.status, 'VERIFIED');
+    assert.ok(committed.verifiedCase.fingerprint);
+    assert.equal(db.updates.length, start + 1);
+    const replayed = await fetchJob(jobId, request);
+    assert.equal(replayed.status, 200);
+    assert.deepEqual(replayed.body.verifiedCase, committed.verifiedCase);
+    assert.deepEqual(replayed.body.verification, committed.verification);
+    assert.equal(db.updates.length, start + 1);
+  });
+});
+
+test('atomic Verify: simultaneous identical requests converge on same committed result', async () => {
+  await withVerifyHttp(async ({ctx, db, fetchJob}) => {
+    const {jobId, request} = await prepareVerify(ctx);
+    const start = db.updates.length;
+    const results = await Promise.all([
+      ctx.lifecycle.verifyJob(jobId, request, VERIFY_SHOP),
+      ctx.lifecycle.verifyJob(jobId, request, VERIFY_SHOP)
+    ]);
+    assert.deepEqual(results[0], results[1]);
+    const committed = db.rows.get(jobId).payload;
+    assert.equal(results[0].verifiedCase.fingerprint, committed.verifiedCase.fingerprint);
+    // Both may attempt the same CAS; only one revision can commit.
+    assert.ok(db.updates.length === start + 1 || db.updates.length === start + 2);
+    assert.equal(committed.revision, db.updates[start].row.payload.revision);
+    const before = db.updates.length;
+    assert.equal((await fetchJob(jobId, request)).status, 200);
+    assert.equal(db.updates.length, before);
+  });
+});
+
+test('atomic Verify: replay reads durable truth, rejects unavailable or tampered case and later lifecycle', async () => {
+  await withVerifyHttp(async ({ctx, db, fetchJob}) => {
+    const {jobId, request} = await prepareVerify(ctx);
+    const verified = await fetchJob(jobId, request);
+    assert.equal(verified.status, 200);
+    const committed = copy(db.rows.get(jobId).payload);
+    const start = db.updates.length;
+    db.failNextRead();
+    assert.equal((await fetchJob(jobId, request)).status, 409, 'read failure must not replay from cache');
+
+    const row = db.rows.get(jobId);
+    row.payload.verifiedCase.verification.notes = 'tampered';
+    assert.equal((await fetchJob(jobId, request)).status, 409, 'cannot silently rebuild a corrupt existing case');
+    row.payload = copy(committed);
+    row.payload.diagnosis.revision += 1;
+    assert.equal((await fetchJob(jobId, request)).status, 409, 'case cannot replay with newer diagnosis revision');
+    row.payload = copy(committed);
+    row.payload.status = 'ESTIMATED';
+    row.payload.revision += 1;
+    row.status = 'ESTIMATED';
+    assert.equal((await fetchJob(jobId, request)).status, 409, 'stale cached VERIFIED cannot reopen advanced lifecycle');
+    assert.equal(db.updates.length, start);
+    assert.equal(db.rows.get(jobId).payload.status, 'ESTIMATED');
+  });
+});
+
+test('atomic Verify: configured development database cannot disguise failed write as memory-only success', async () => {
+  await withVerifyHttp(async ({ctx, db, fetchJob}) => {
+    const {jobId, request}=await prepareVerify(ctx);
+    const before=copy(db.rows.get(jobId).payload);
+    db.failNextWrite();
+    assert.equal((await fetchJob(jobId,request)).status,409);
+    assert.deepEqual(db.rows.get(jobId).payload,before);
+    assert.equal((await fetchJob(jobId)).body.status,'TESTING');
+  }, statefulSupabase(), false);
+});
+
+test('atomic Verify: protective preflight cannot reject a committed replay from stale TESTING cache', async () => {
+  await withVerifyHttp(async ({ctx,db,fetchJob}) => {
+    const {jobId,request}=await prepareVerify(ctx);
+    const cached=await ctx.lifecycle.getJob(jobId,VERIFY_SHOP);
+    assert.equal(cached.status,'TESTING');
+    assert.equal(cached.tests.length,1);
+    // A different instance added another confirmation and committed Verify.
+    const row=db.rows.get(jobId);
+    const verifiedAt=new Date().toISOString();
+    const original={...request,evidenceTestIds:['verify-t1','verify-t2'],diagnosisRevision:row.payload.diagnosis.revision,verifiedAt};
+    row.payload={
+      ...row.payload,status:'VERIFIED',revision:row.payload.revision+2,verification:original,updatedAt:verifiedAt,
+      tests:[...row.payload.tests,{...row.payload.tests[0],id:'verify-t2'}]
+    };
+    row.payload.verifiedCase=require('../src/core/evidence/verified.case').buildVerifiedCase(row.payload);
+    row.status='VERIFIED';
+    const committed=copy(row.payload);
+    const start=db.updates.length;
+    // Same normalized selection as a set, but order and duplicates differ.
+    const replay=await fetchJob(jobId,{...request,evidenceTestIds:['verify-t2','verify-t1','verify-t2']});
+    assert.equal(replay.status,200);
+    assert.deepEqual(replay.body.verification,original);
+    assert.deepEqual(replay.body.verifiedCase,committed.verifiedCase);
+    assert.equal(db.updates.length,start);
+    assert.deepEqual(db.rows.get(jobId).payload,committed);
+  });
 });
