@@ -28,13 +28,13 @@ function harness() {
     '.verifyEvidenceCheck:checked': [{ value: 'test-A' }]
   };
   let resolveRequest;
-  const pending = new Promise(resolve => { resolveRequest = resolve; });
+  let rejectRequest;
   const requests = [];
   const context = vm.createContext({
     navigator: {}, location: { hostname: 'localhost' }, AbortController, setTimeout, clearTimeout,
     window: { location: { href: '' }, addEventListener() {}, scrollTo() {} },
     document: { getElementById: get, querySelector: () => null, querySelectorAll: selector => selectors[selector] || [] },
-    SKSKAuth: { request(url, options) { requests.push({ url, body: JSON.parse(options.body) }); return pending; } }
+    SKSKAuth: { request(url, options) { requests.push({ url, body: JSON.parse(options.body) }); return new Promise((resolve,reject) => {resolveRequest=resolve;rejectRequest=reject;}); } }
   });
   const run = source => vm.runInContext(source, context);
   get('make').value = 'Ford';
@@ -51,7 +51,8 @@ function harness() {
     state: run('({jobId,lastEstimate,lastDiagnosis,savedTests,testCount,currentDiagnosisRevision,furthestStage})'),
     redirect: context.window.location.href
   });
-  return { get, run, requests, snapshot,
+  return { get, run, requests, snapshot, rows,
+    drop() { rejectRequest(new Error('Response lost')); },
     respond(data, status = 200) { resolveRequest({ ok: status < 400, status, text: async () => JSON.stringify(data) }); }
   };
 }
@@ -152,4 +153,39 @@ test('translation ignores an edited complaint and VIN decode ignores stale error
   vin.respond({ error: 'Old decode failed' }, 502);
   await decoding;
   assert.equal(vin.get('vinStatus').textContent, before);
+});
+
+test('fallback evidence save: double click, partial batch and lost response reuse the same per-row ids', async () => {
+  const h = harness();
+  const first = h.run("$('saveTests').onclick()");
+  await h.run("$('saveTests').onclick()");
+  assert.equal(h.requests.length, 1);
+  const firstBody = h.requests[0].body;
+  assert.ok(firstBody.id);
+  h.respond({test: {...firstBody, recordedAt:'original-first'}}, 201);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests.length, 2);
+  const secondBody = h.requests[1].body;
+  assert.notEqual(firstBody.id,secondBody.id);
+  h.drop();
+  await first;
+  assert.match(h.get('testOut').innerHTML,/Response lost/);
+  assert.equal(h.rows[0].value,firstBody.result);
+  assert.equal(h.rows[1].value,secondBody.result);
+  const retry = h.run("$('saveTests').onclick()");
+  assert.deepEqual(h.requests[2].body,firstBody);
+  h.respond({test:{...firstBody,recordedAt:'original-first'}},201);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(h.requests[3].body,secondBody);
+  h.respond({test:{...secondBody,recordedAt:'original-second'}},201);
+  await retry;
+  assert.equal(h.run('testCount'),3);
+  assert.equal(h.rows[0].dataset.evidenceId,undefined);
+  assert.equal(h.rows[1].dataset.evidenceId,undefined);
+  assert.equal(h.rows[0].value,'');
+  h.rows[0].value = firstBody.result;
+  const next = h.run("$('saveTests').onclick()");
+  assert.notEqual(h.requests[4].body.id,firstBody.id);
+  h.respond({test:h.requests[4].body},201);
+  await next;
 });

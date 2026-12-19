@@ -325,8 +325,8 @@ async function withVerifyHttp(run, db = statefulSupabase(), requirePersistence =
   app.use('/api/jobs', require(protectedPath));
   const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   const base = 'http://127.0.0.1:' + server.address().port;
-  const fetchJob = async (jobId, body, shop = VERIFY_SHOP) => {
-    const path = base + '/api/jobs/' + jobId + (body === undefined ? '' : '/verify');
+  const fetchJob = async (jobId, body, shop = VERIFY_SHOP, action = 'verify') => {
+    const path = base + '/api/jobs/' + jobId + (body === undefined ? '' : '/' + action);
     const response = await fetch(path, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { 'content-type': 'application/json', 'x-test-shop': shop },
@@ -431,7 +431,8 @@ test('atomic Verify: failure building canonical case happens before any write', 
 
 function seedLegacyPartial(db, jobId, request) {
   const row = db.rows.get(jobId);
-  const verifiedAt = new Date().toISOString();
+  // Legacy committed verification must be at or after its selected evidence.
+  const verifiedAt = new Date(Math.max(Date.now(), ...row.payload.tests.map(t => Date.parse(t.recordedAt) || 0))).toISOString();
   row.payload = {
     ...row.payload,
     status: 'VERIFIED',
@@ -596,4 +597,112 @@ test('atomic Verify: protective preflight cannot reject a committed replay from 
     assert.equal(db.updates.length,start);
     assert.deepEqual(db.rows.get(jobId).payload,committed);
   });
+});
+
+const RETRY_EVIDENCE = { id: 'retry-evidence', name: 'Voltage drop', result: '4.2 V measured',
+  passed: false, units: 'V', notes: 'Under stationary load', evidenceRole: 'CONFIRMS', confirmedFault: 'Open circuit' };
+
+test('single evidence HTTP: exact canonical replay preserves original timestamp, revision, roles and tenant scope', async () => {
+  await withVerifyHttp(async ({ctx, db, fetchJob}) => {
+    const { jobId } = await prepareVerify(ctx);
+    const send = (body, shop = VERIFY_SHOP) => fetchJob(jobId, body, shop, 'tests');
+    const first = await send(RETRY_EVIDENCE);
+    assert.equal(first.status, 201);
+    const committed = copy(db.rows.get(jobId).payload);
+    const writes = db.updates.length;
+    const replay = await send({ ...RETRY_EVIDENCE, name: ' Voltage   drop ', evidenceRole: 'confirm' });
+    assert.equal(replay.status, 201);
+    assert.deepEqual(replay.body.test, first.body.test);
+    assert.deepEqual(db.rows.get(jobId).payload, committed);
+    assert.equal(db.updates.length, writes);
+    for (const changes of [{result:'4.3 V measured'}, {passed:true}, {units:'mV'}, {notes:'Other note'},
+      {evidenceRole:'SUPPORTS'}, {confirmedFault:'Short circuit'}]) {
+      assert.equal((await send({...RETRY_EVIDENCE, ...changes})).status, 409);
+    }
+    assert.equal((await send(RETRY_EVIDENCE, 'other_shop')).status, 404);
+    assert.equal(db.updates.length, writes);
+    assert.deepEqual(db.rows.get(jobId).payload, committed);
+    assert.equal(committed.diagnosis.stale, true);
+    assert.equal(committed.unverifiedDiagnosis.stale, true);
+  });
+});
+
+test('single evidence HTTP: failed write does not append; committed lost response replays without another write', async () => {
+  await withVerifyHttp(async ({ctx, db, fetchJob}) => {
+    const {jobId} = await prepareVerify(ctx);
+    const before = copy(db.rows.get(jobId).payload);
+    const send = () => fetchJob(jobId, RETRY_EVIDENCE, VERIFY_SHOP, 'tests');
+    db.failNextWrite();
+    assert.equal((await send()).status, 409);
+    assert.deepEqual(db.rows.get(jobId).payload, before);
+    db.loseNextResponse();
+    assert.equal((await send()).status, 409);
+    const committed = copy(db.rows.get(jobId).payload);
+    assert.equal(committed.revision, before.revision + 1);
+    assert.equal(committed.tests.length, before.tests.length + 1);
+    const writes = db.updates.length;
+    const replay = await send();
+    assert.equal(replay.status, 201);
+    assert.deepEqual(replay.body.test, committed.tests.at(-1));
+    assert.equal(db.updates.length, writes);
+    assert.deepEqual(db.rows.get(jobId).payload, committed);
+    db.failNextRead();
+    assert.equal((await send()).status, 409);
+    assert.equal(db.updates.length, writes);
+  }, statefulSupabase(), false);
+});
+
+test('single evidence simultaneous identical CAS requests converge; conflicting reuse rejects', async () => {
+  await withVerifyHttp(async ({ctx, db}) => {
+    const {jobId} = await prepareVerify(ctx);
+    const before = db.rows.get(jobId).payload.revision;
+    const save = body => ctx.lifecycle.addTest(jobId, body, VERIFY_SHOP);
+    const [a,b] = await Promise.all([save(RETRY_EVIDENCE), save(RETRY_EVIDENCE)]);
+    assert.deepEqual(a,b);
+    assert.equal(db.rows.get(jobId).payload.revision, before+1);
+    assert.equal(db.rows.get(jobId).payload.tests.filter(t => t.id === RETRY_EVIDENCE.id).length, 1);
+    const results = await Promise.allSettled([
+      save({...RETRY_EVIDENCE, id:'conflict-race'}),
+      save({...RETRY_EVIDENCE, id:'conflict-race', result:'Different observation'})
+    ]);
+    assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+    assert.match(results.find(r => r.status === 'rejected').reason.message, /different content/);
+    assert.equal(db.rows.get(jobId).payload.revision, before+2);
+  });
+});
+
+test('single evidence refuses ambiguous legacy ids, malformed identity, and replay after Verify', async () => {
+  await withVerifyHttp(async ({ctx, db, fetchJob}) => {
+    const {jobId, request} = await prepareVerify(ctx);
+    const send = body => fetchJob(jobId, body, VERIFY_SHOP, 'tests');
+    for (const id of ['', ' ', 5, {}, 'x'.repeat(161)]) {
+      assert.equal((await send({...RETRY_EVIDENCE, id})).status, 409);
+    }
+    assert.equal((await send({...RETRY_EVIDENCE, evidenceId:'different'})).status, 409);
+    const row = db.rows.get(jobId);
+    const original = copy(row.payload);
+    row.payload.tests.push(copy(row.payload.tests[0]));
+    const writes = db.updates.length;
+    const refused = await send(RETRY_EVIDENCE);
+    assert.equal(refused.status, 409);
+    assert.match(refused.body.error, /ambiguous duplicate evidence ids/);
+    assert.equal(db.updates.length, writes);
+    row.payload = original;
+    assert.equal((await fetchJob(jobId, request)).status, 200);
+    assert.equal((await send({...RETRY_EVIDENCE,id:'verify-t1'})).status, 409);
+    assert.equal(db.rows.get(jobId).payload.status, 'VERIFIED');
+  });
+});
+
+test('single evidence without a client id remains a distinct observation on each save', async () => {
+  const ctx = loadLifecycle(null);
+  try {
+    const job = await ctx.lifecycle.createJob(intake, VERIFY_SHOP);
+    const {id, ...body} = RETRY_EVIDENCE;
+    const a = await ctx.lifecycle.addTest(job.jobId, body, VERIFY_SHOP);
+    const b = await ctx.lifecycle.addTest(job.jobId, body, VERIFY_SHOP);
+    assert.notEqual(a.id,b.id);
+    const stored = await ctx.lifecycle.getJob(job.jobId, VERIFY_SHOP);
+    assert.equal(stored.tests.length,2);
+  } finally {ctx.restore();}
 });

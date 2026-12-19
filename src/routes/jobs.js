@@ -124,10 +124,8 @@ router.post('/:id/unverified-diagnosis', async (req, res) => {
 
 router.post('/:id/tests', async (req, res) => {
   try {
-    const job = await getJob(req.params.id, req.shopId);
-    if (!job) return res.status(404).json({ success: false, error: 'Job not found' });
-
     const test = await addTest(req.params.id, req.body || {}, req.shopId);
+    if (!test) return res.status(404).json({ success: false, error: 'Job not found' });
     return res.status(201).json({ success: true, jobId: req.params.id, status: 'TESTING', test });
   } catch (err) {
     return res.status(409).json({ success: false, error: err.message, jobId: req.params.id });

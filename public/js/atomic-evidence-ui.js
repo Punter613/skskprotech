@@ -6,6 +6,11 @@
   if (!unverifiedButton || !saveButton) return;
 
   const stableId = element => {
+    const context = captureJobContext();
+    if (element.dataset.evidenceJobId && element.dataset.evidenceJobId !== context.jobId) {
+      delete element.dataset.evidenceId;
+    }
+    element.dataset.evidenceJobId = context.jobId;
     if (element.dataset.evidenceId) return element.dataset.evidenceId;
     const id = globalThis.crypto?.randomUUID
       ? globalThis.crypto.randomUUID()
@@ -164,6 +169,7 @@
   unverifiedButton.textContent = '🧠 Save Evidence + Get Unverified Diagnosis';
 
   saveButton.onclick = async () => {
+    if (saveButton.disabled || unverifiedButton.disabled) return;
     const out = document.getElementById('testOut');
     const original = saveButton.textContent;
     const context = captureJobContext();
@@ -201,6 +207,7 @@
   };
 
   unverifiedButton.onclick = async () => {
+    if (saveButton.disabled || unverifiedButton.disabled) return;
     const out = document.getElementById('unverifiedOut');
     const original = unverifiedButton.textContent;
     const context = captureJobContext();

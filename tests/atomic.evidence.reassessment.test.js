@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const {
   createJob,
   getJob,
+  addTest,
   patchJob,
   recordDiagnosis,
   recordUnverifiedDiagnosis
@@ -269,4 +270,23 @@ test('atomic persistence re-locks an unsafe replacement diagnosis', async () => 
   }
   assert.equal(stored.diagnosis.revision,2);
   assert.equal(response.job.unverifiedDiagnosis.repairAuthorized,false);
+});
+
+test('single and atomic batch share exact evidence identity across both retry directions', async () => {
+  resetJobs();
+  const job = await seedJob('SKSK-SHARED-IDENTITY');
+  const body = roadEvidence('shared-one');
+  const one = await addTest(job.jobId, body);
+  const saved = await getJob(job.jobId);
+  const batch = await persistEvidenceBatch(job.jobId, [body]);
+  assert.equal(batch.saved.length, 0);
+  assert.deepEqual(batch.reused, [one]);
+  assert.equal(batch.job.revision, saved.revision);
+  const another = roadEvidence('shared-two');
+  const second = await persistEvidenceBatch(job.jobId, [another]);
+  const retry = await addTest(job.jobId, another);
+  assert.deepEqual(retry, second.saved[0]);
+  assert.equal((await getJob(job.jobId)).revision, second.job.revision);
+  await assert.rejects(persistEvidenceBatch(job.jobId,[{...body,evidenceRole:'REFUTES'}]), /different content/);
+  await assert.rejects(addTest(job.jobId,{...another,result:'Different physical measurement'}), /different content/);
 });

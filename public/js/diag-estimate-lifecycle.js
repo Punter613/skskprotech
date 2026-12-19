@@ -113,7 +113,11 @@
       </div>`;
     body.appendChild(panel);
 
-    byId('skskRecordTest')?.addEventListener('click', async () => {
+    const recordButton = byId('skskRecordTest');
+    let pendingTest = null;
+    let lastRecorded = null;
+    recordButton?.addEventListener('click', async () => {
+      if (recordButton.disabled) return;
       const name = (byId('skskTestName')?.value || '').trim();
       const testResult = (byId('skskTestResult')?.value || '').trim();
       const status = byId('skskVerifyStatus');
@@ -125,12 +129,28 @@
         return;
       }
 
+      const signature = JSON.stringify([name, testResult]);
+      if (signature === lastRecorded && !pendingTest) return;
+      if (pendingTest && pendingTest.signature !== signature) {
+        if (status) {
+          status.className = 'status-simple error';
+          status.textContent = 'The prior save may have committed. Restore the original observation and retry before recording a different test.';
+        }
+        return;
+      }
+      if (!pendingTest) pendingTest = {
+        signature,
+        id: globalThis.crypto?.randomUUID?.() || `ev-${Date.now()}-${Math.random().toString(16).slice(2)}`
+      };
+      recordButton.disabled = true;
       try {
         await postJson(`${API_BASE}/api/jobs/${encodeURIComponent(jobId)}/tests`, {
-          name,
+          id: pendingTest.id, name,
           result: testResult,
           notes: 'Recorded from ProTech diagnosis verification gate'
         });
+        lastRecorded = signature;
+        pendingTest = null;
         if (status) {
           status.className = 'status-simple success';
           status.textContent = 'Test recorded. Enter the specific fault this evidence confirmed.';
@@ -141,6 +161,8 @@
           status.className = 'status-simple error';
           status.textContent = err.message;
         }
+      } finally {
+        recordButton.disabled = false;
       }
     });
 
