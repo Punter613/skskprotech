@@ -41,8 +41,18 @@ function money(value) {
   return fromHundredths(hundredths(value));
 }
 
-function count(value) {
-  return money(value);
+// Strict at the new-quote input boundary only; historical summaries keep their
+// existing projection semantics. Omission gets the declared default; explicit
+// null/blank/boolean/array/object, negative, non-finite and invalid text do not.
+const DECIMAL_INPUT = /^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+function quoteAmount(value, label, fallback = 0, max = Infinity) {
+  if (value === undefined) value = fallback;
+  const valid = typeof value === 'number' || (typeof value === 'string' && DECIMAL_INPUT.test(value.trim()));
+  const n = valid ? Number(value) : NaN;
+  if (!Number.isFinite(n) || n < 0 || n > max) {
+    throw new Error(`${label} must be a finite nonnegative decimal${Number.isFinite(max) ? ' no greater than '+max : ''}`);
+  }
+  return money(n);
 }
 
 function normalizeBasis(value) {
@@ -83,11 +93,12 @@ function normalizeWorkItem(item = {}, index = 0, defaults = {}) {
   const description = clean(item.description || item.service || item.name, 600);
   if (!description) throw new Error(`Work item ${index + 1} requires a description`);
 
-  const laborRate = money(item.laborRate ?? defaults.laborRate);
-  const laborHours = count(item.laborHours ?? 0);
-  const partsCost = money(item.partsCost ?? 0);
-  const shopSupplies = money(item.shopSupplies ?? 0);
-  const taxRate = Math.min(100, count(item.taxRate ?? defaults.taxRate));
+  const label = field => `Work item ${index + 1} ${field}`;
+  const laborRate = quoteAmount(item.laborRate, label('laborRate'), defaults.laborRate);
+  const laborHours = quoteAmount(item.laborHours, label('laborHours'));
+  const partsCost = quoteAmount(item.partsCost, label('partsCost'));
+  const shopSupplies = quoteAmount(item.shopSupplies, label('shopSupplies'));
+  const taxRate = quoteAmount(item.taxRate, label('taxRate'), defaults.taxRate, 100);
   const laborCents = (hundredths(laborHours) * hundredths(laborRate) + 50n) / 100n;
   const subtotalCents = hundredths(partsCost) + laborCents + hundredths(shopSupplies);
   const taxCents = (subtotalCents * hundredths(taxRate) + 5000n) / 10000n;
@@ -149,8 +160,8 @@ function buildQuickEstimate(job, input = {}, options = {}) {
   const now = new Date().toISOString();
   const estimateId = options.estimateId || `QE-${String(nextEstimateSequence(job)).padStart(3, '0')}`;
   const revision = Number(options.revision || 1);
-  const laborRate = money(input.laborRate ?? 0);
-  const taxRate = Math.min(100, count(input.taxRate ?? 0));
+  const laborRate = quoteAmount(input.laborRate, 'laborRate');
+  const taxRate = quoteAmount(input.taxRate, 'taxRate', 0, 100);
   const rawItems = Array.isArray(input.workItems) ? input.workItems : [];
   if (!rawItems.length) throw new Error('Quick estimate requires at least one work item');
   if (rawItems.length > 30) throw new Error('Quick estimate supports up to 30 work items');

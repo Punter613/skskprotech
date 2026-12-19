@@ -78,7 +78,7 @@ test('estimate center request sends stored shop key and preserves POST body on b
 
 function estimateCenterHarness() {
   const vm = require('node:vm');
-  const elements = new Map(), requests = [], cards = [], alerts = [];
+  const elements = new Map(), requests = [], cards = [], alerts = [], rows = [];
   let printCount = 0;
   function element() {
     const children = new Map();
@@ -90,7 +90,7 @@ function estimateCenterHarness() {
   }
   const get = id => { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); };
   const context = vm.createContext({
-    document: { getElementById: get, createElement: element, querySelectorAll: selector => selector === '.doc[data-estimate-id]' ? cards : [], querySelector: () => null },
+    document: { getElementById: get, createElement: element, querySelectorAll: selector => selector === '.doc[data-estimate-id]' ? cards : selector === '[data-builder-item]' ? rows : [], querySelector: () => null },
     alert: msg => alerts.push(msg),
     window: { location: { search: '' }, print: () => { printCount++; } },
     URLSearchParams,
@@ -100,7 +100,7 @@ function estimateCenterHarness() {
   });
   vm.runInContext(html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>', html.indexOf('<script>'))), context);
   return {
-    get, requests, cards, alerts, makeCard() { const card = element(); card.dataset = {estimateId:'QE-001',revision:'1'}; cards.push(card); return card; }, run: source => vm.runInContext(source, context),
+    get, requests, cards, alerts, makeRow() {const row=element();for(const sel of ['.partsCost','.laborHours','.supplies'])row.querySelector(sel).value='0';row.querySelector('.desc').value='Synthetic line';rows.push(row);return row;}, makeCard() { const card = element(); card.dataset = {estimateId:'QE-001',revision:'1'}; cards.push(card); return card; }, run: source => vm.runInContext(source, context),
     load: id => vm.runInContext(`loadLifecycle(${JSON.stringify(id)})`, context),
     printCount: () => printCount
   };
@@ -329,4 +329,34 @@ test('print refuses a document from the previously loaded lifecycle even after n
   assert.equal(h.printCount(),0);
   h.run('printEstimate(current.quickEstimates[0]);printFinalInvoice(current.invoice)');
   assert.equal(h.printCount(),2);
+});
+
+test('invalid UI money is rejected before POST, with explicit field feedback',async()=>{
+  const h=estimateCenterHarness();await selectCenter(h,'A');
+  const row=h.makeRow();
+  for(const [field,value,pattern] of [
+    [h.get('laborRate'),'bad',/labor rate/i],[h.get('taxRate'),'101',/tax rate/i],
+    [row.querySelector('.partsCost'),'-1',/parts cost/i],[row.querySelector('.laborHours'),'',/labor hours/i],
+    [row.querySelector('.supplies'),'0x10',/supplies/i]
+  ]){
+    const old=field.value;field.value=value;
+    const count=h.requests.length;const pending=h.get('saveEstimate').onclick();await tick();
+    const after=h.requests.length;
+    if(after>count)h.requests.at(-1).respond({success:false,error:'invalid'},409);
+    await pending;
+    assert.equal(after,count,'invalid input must not POST');
+    assert.match(h.get('builderStatus').textContent,pattern);
+    field.value=old;
+  }
+});
+test('builder preserves explicit zero labor, 100 percent tax and valid numeric line inputs',async()=>{
+  const h=estimateCenterHarness();await selectCenter(h,'A');
+  const row=h.makeRow();h.get('laborRate').value='0';h.get('taxRate').value='100';
+  row.querySelector('.partsCost').value='1.005';row.querySelector('.laborHours').value='2.5';
+  const save=h.get('saveEstimate').onclick();const body=JSON.parse(h.requests[1].body);
+  assert.equal(body.laborRate,0);assert.equal(body.taxRate,100);
+  assert.equal(body.workItems[0].laborRate,0);assert.equal(body.workItems[0].partsCost,1.005);
+  assert.equal(body.workItems[0].laborHours,2.5);
+  h.requests[1].respond({success:true,lifecycleNumber:'A',estimate:{documentNumber:'A-QE'}});await tick();
+  h.requests[2].respond(loadedCenter('A','NO_RECORDED_HOLD'));await save;
 });

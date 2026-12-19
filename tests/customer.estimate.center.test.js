@@ -190,7 +190,7 @@ test('estimate monetary normalization handles exponent notation and rejects unsa
   const { buildQuickEstimate } = require('../src/services/customer.estimate.center');
   const build = partsCost => buildQuickEstimate({jobId:'rounding-test'}, {workItems:[{description:'Part',partsCost}]});
   assert.equal(build(1e-7).totals.identified,0);
-  assert.equal(build(-1).totals.identified,0);
+  assert.throws(()=>build(-1),/partsCost/);
   assert.throws(()=>build(1e20),/safe calculation range/);
 });
 
@@ -401,4 +401,43 @@ test('estimate-only and legacy deterministic records project no clearance and co
   assert.equal(estimateCenterSummary({ diagnosis: {result:{safetyTriage:'DETERMINISTIC'}} }).safetyDisposition, 'DO_NOT_DRIVE');
   assert.equal(estimateCenterSummary({ diagnosis:{result:{safetyRisk:true}} }).safetyDisposition,'NO_RECORDED_HOLD');
   assert.equal(estimateCenterSummary({ diagnosis:{result:{driveDisposition:'DO_NOT_DRIVE',safetyTriage:'PRECAUTIONARY'}} }).safetyDisposition,'DO_NOT_DRIVE');
+});
+
+test('quick estimate rejects invalid provided price, hour and tax values instead of normalizing or clamping',()=>{
+  const {buildQuickEstimate}=require('../src/services/customer.estimate.center');
+  const bad=[null,true,false,{},[], '', '  ', 'not a number', '0x10','1,000',-1,Infinity,NaN,'Infinity'];
+  for(const field of ['laborRate','taxRate']){
+    for(const value of bad)assert.throws(()=>buildQuickEstimate({jobId:'quote'},{[field]:value,workItems:[{description:'Synthetic'}]}),new RegExp(field),field+' '+String(value));
+  }
+  for(const field of ['partsCost','laborRate','laborHours','shopSupplies','taxRate']){
+    for(const value of bad)assert.throws(()=>buildQuickEstimate({jobId:'quote'},{workItems:[{description:'Synthetic',[field]:value}]}),new RegExp(field),field+' '+String(value));
+  }
+  assert.throws(()=>buildQuickEstimate({jobId:'quote'},{taxRate:100.01,workItems:[{description:'Synthetic'}]}),/taxRate/);
+  assert.throws(()=>buildQuickEstimate({jobId:'quote'},{workItems:[{description:'Synthetic',taxRate:101}]}),/taxRate/);
+});
+
+test('invalid quick estimate create and revision fail atomically while explicit zero and 100 percent remain valid',async()=>{
+  await withServer(async base=>{
+    const created=await request(base,'/api/jobs/estimate-center/job','POST',{customer:{name:'Synthetic numeric test'}});
+    assert.equal(created.status,201);
+    const id=created.body.lifecycleNumber,path='/api/jobs/estimate-center/'+id,read=async()=>(await request(base,'/api/jobs/'+id)).body.job;
+    const original=await read();
+    const invalid=await request(base,path+'/quick','POST',{laborRate:100,workItems:[{description:'Invalid',partsCost:'garbage'}]});
+    assert.equal(invalid.status,409);
+    assert.deepEqual(await read(),original);
+    const zero=await request(base,path+'/quick','POST',{laborRate:100,taxRate:100,workItems:[{description:'Complimentary labor',laborRate:0,laborHours:2,partsCost:'1.005',shopSupplies:0}]});
+    assert.equal(zero.status,201);
+    assert.equal(zero.body.estimate.workItems[0].laborRate,0);
+    assert.equal(zero.body.estimate.workItems[0].laborCost,0);
+    assert.equal(zero.body.estimate.totals.identified,2.02);
+    const before=await read();
+    const revise=await request(base,path+'/quick/QE-001/revise','POST',{laborRate:0,workItems:[{description:'Invalid revision',taxRate:101}]});
+    assert.equal(revise.status,409);
+    assert.deepEqual(await read(),before);
+    const good=await request(base,path+'/quick/QE-001/revise','POST',{laborRate:0,taxRate:0,workItems:[{description:'Revised complimentary labor',laborHours:2,partsCost:10}]});
+    assert.equal(good.status,201);
+    assert.equal(good.body.estimate.workItems[0].laborRate,0);
+    assert.equal(good.body.estimate.totals.identified,10);
+    assert.equal((await read()).customerEstimateCenter.quickEstimates[0].status,'SUPERSEDED');
+  });
 });
