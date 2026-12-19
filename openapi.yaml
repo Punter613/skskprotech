@@ -2231,9 +2231,33 @@ paths:
                   - type: string
                     pattern: '^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$'
                 parts:
+                  description: Nonempty detailed parts override aggregate partsCost; omitted or empty parts use aggregate partsCost. Unit prices and line totals round half-up to cents; detailed totals must be safely representable.
                   type: array
+                  maxItems: 40
                   items:
                     type: object
+                    properties:
+                      operationId:
+                        type: string
+                        description: Must bind to a verified operation; omission defaults only when the case has one operation.
+                      quantity:
+                        description: Finite nonnegative quantity; zero and fractional quantities are allowed.
+                        oneOf:
+                        - type: number
+                          minimum: 0
+                          maximum: 9007199254740991
+                        - type: string
+                          pattern: '^\s*[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$'
+                      unitPrice:
+                        description: Finite nonnegative price within the supported cent range.
+                        oneOf:
+                        - type: number
+                          minimum: 0
+                        - type: string
+                          pattern: '^\s*[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$'
+                    required:
+                    - quantity
+                    - unitPrice
                     additionalProperties: true
                 customer:
                   type: object

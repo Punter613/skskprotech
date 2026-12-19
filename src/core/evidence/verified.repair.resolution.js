@@ -54,28 +54,84 @@ function assertOperationBinding(operationId, allowedIds, label) {
   return id;
 }
 
+const DECIMAL_PART_INPUT = /^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const MAX_SAFE_CENTS = BigInt(Number.MAX_SAFE_INTEGER);
+
+function invalidPricing(message) {
+  const error = new Error(message);
+  error.code = 'INVALID_ESTIMATE_PRICING';
+  throw error;
+}
+
+function partNumberInput(value, label) {
+  const valid = typeof value === 'number' || (typeof value === 'string' && DECIMAL_PART_INPUT.test(value.trim()));
+  const n = valid ? Number(value) : NaN;
+  if (!Number.isFinite(n) || n < 0 || n > Number.MAX_SAFE_INTEGER) {
+    invalidPricing(`${label} must be a finite nonnegative decimal within the supported range.`);
+  }
+  return n;
+}
+
+// Use the decimal representation of the accepted numeric value. Round positive
+// half-cents up without binary multiplication or accumulating fractional cents.
+function decimalRatio(n) {
+  const [mantissa, exponent = '0'] = String(n).split('e');
+  const [whole, fraction = ''] = mantissa.split('.');
+  const digits = BigInt(whole + fraction);
+  const shift = Number(exponent) - fraction.length;
+  return shift >= 0 ? [digits * 10n ** BigInt(shift), 1n] : [digits, 10n ** BigInt(-shift)];
+}
+function roundRatio(numerator, denominator) {
+  return (2n * numerator + denominator) / (2n * denominator);
+}
+function priceCents(n) {
+  const [num, den] = decimalRatio(n);
+  return roundRatio(num * 100n, den);
+}
+function detailedMoney(cents, label) {
+  if (cents > MAX_SAFE_CENTS) invalidPricing(`${label} exceeds the supported cent range.`);
+  const amount = Number(cents) / 100;
+  // Near the numeric precision limit certain cent values cannot round-trip.
+  if (priceCents(amount) !== cents) invalidPricing(`${label} exceeds the supported cent precision.`);
+  return amount;
+}
+function detailedPartsTotal(lines) {
+  const cents = lines.reduce((sum, line) => sum + priceCents(line.total), 0n);
+  return detailedMoney(cents, 'Parts total');
+}
+
 function normalizeParts(parts = [], aggregatePartsCost = 0, operations = []) {
   const allowedIds = new Set(operations.map(operation => operation.operationId));
   const defaultOperationId = operations.length === 1 ? operations[0].operationId : '';
-  if (Array.isArray(parts) && parts.length) {
+  if (!Array.isArray(parts)) invalidPricing('Parts must be an array of detailed part lines.');
+  if (parts.length) {
     if (parts.length > MAX_PART_LINES) {
-      throw new Error(`Verified repair resolution supports at most ${MAX_PART_LINES} part lines`);
+      invalidPricing(`Verified repair resolution supports at most ${MAX_PART_LINES} part lines`);
     }
-    return parts.map((part, index) => {
-      const operationId = assertOperationBinding(part?.operationId || defaultOperationId, allowedIds, 'Part line');
-      const quantity = Math.max(0, Number(part?.quantity) || 0);
-      const unitPrice = money(part?.unitPrice);
+    const lines = Array.from(parts, (part, index) => {
+      const label = `Part line ${index + 1}`;
+      if (!part || typeof part !== 'object' || Array.isArray(part)) {
+        invalidPricing(`${label} must be an object.`);
+      }
+      const operationId = assertOperationBinding(part.operationId || defaultOperationId, allowedIds, 'Part line');
+      const quantity = partNumberInput(part.quantity, `${label} quantity`);
+      const unitCents = priceCents(partNumberInput(part.unitPrice, `${label} unitPrice`));
+      const unitPrice = detailedMoney(unitCents, `${label} unitPrice`);
+      const [num, den] = decimalRatio(quantity);
+      const total = detailedMoney(roundRatio(num * unitCents, den), `${label} total`);
       return {
         line: index + 1,
         operationId,
-        partNumber: clean(part?.partNumber, 120),
-        description: clean(part?.description || part?.name || `Part ${index + 1}`, 300),
+        partNumber: clean(part.partNumber, 120),
+        description: clean(part.description || part.name || `Part ${index + 1}`, 300),
         quantity,
         unitPrice,
-        total: money(quantity * unitPrice),
+        total,
         source: 'MECHANIC_INPUT'
       };
     });
+    detailedPartsTotal(lines); // check aggregate overflow before any provider dispatch
+    return lines;
   }
 
   const total = money(aggregatePartsCost);
@@ -120,7 +176,9 @@ function buildVerifiedRepairResolution({
   const laborHoursSource = explicitHours != null ? 'MECHANIC_INPUT' : 'MODEL_ADVISORY';
   const rate = money(laborRate);
   const partLines = normalizeParts(parts, partsCost, operations);
-  const partsTotal = money(partLines.reduce((sum, part) => sum + part.total, 0));
+  const partsTotal = Array.isArray(parts) && parts.length
+    ? detailedPartsTotal(partLines)
+    : money(partLines.reduce((sum, part) => sum + part.total, 0));
 
   const resolution = {
     schemaVersion: SCHEMA_VERSION,
