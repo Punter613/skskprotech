@@ -1,0 +1,49 @@
+name: Scheduled CI Provider Health
+
+on:
+  schedule:
+    - cron: '43 12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scheduled-ci-provider-health
+  cancel-in-progress: false
+
+jobs:
+  scheduled-provider-health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HEAD_SHA: ${{ github.sha }}
+    steps:
+      - name: Require trusted main ref
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          case "$GITHUB_EVENT_NAME" in schedule|workflow_dispatch) ;; *) exit 1 ;; esac
+
+      - name: Checkout exact main commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Start isolated CI backend
+        uses: ./.github/actions/ci-runtime
+        with:
+          db-key: ${{ secrets.SKSK_CI_SUPABASE_SERVICE_ROLE_KEY }}
+          groq-key: ${{ secrets.SKSK_CI_GROQ_API_KEY }}
+          google-key: ${{ secrets.SKSK_CI_GOOGLE_API_KEY }}
+
+      - name: Probe one real Translate request
+        run: node scripts/ci/scheduled-provider-health.js
+
+      - name: Report failed scheduled health check
+        if: failure()
+        run: |
+          echo '::error::Scheduled CI provider health failed; live provider functionality not verified.'
+          echo '### Scheduled CI provider health: FAILED — NOT VERIFIED' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Inspect the failed step. This independent monitoring run is not a pull request merge gate.' >> "$GITHUB_STEP_SUMMARY"
