@@ -53,6 +53,12 @@ Do not treat a 200 as a confirmed mechanical repair.
   hides all hypotheses, prior cases, tests and feedback, even when a
   contradictory result claims a diagnosis was generated. A failed or malformed
   preflight does not proceed to diagnosis.
+- A guest safety hold remains terminal for the lifetime of the tester page,
+  including changed intake, duplicate submissions and offline-assistance holds.
+  The guest has no authoritative persisted lifecycle identity: a fresh page is
+  required for a genuinely separate test. This does not clear the previous
+  vehicle for driving. No warning or vehicle identity is stored across page
+  reloads, and the guest API remains stateless.
 - This fixes transport and release of unsafe prose in the guest UI, not the
   breadth of the underlying safety detector (HK-02 remains open). Legacy
   cached Pages assets may still truncate input before making a request;
