@@ -7,7 +7,9 @@ const { aiChat } = require('../services/ai/aiClient');
 const { verifiedEstimateInput } = require('../core/evidence/verified.case');
 const {
   buildVerifiedRepairResolution,
-  assertRepairResolutionIntegrity
+  assertRepairResolutionIntegrity,
+  normalizeParts,
+  verifiedOperations
 } = require('../core/evidence/verified.repair.resolution');
 const {
   ESTIMATE_RESPONSE_FORMAT,
@@ -214,6 +216,9 @@ router.post('/', async (req, res) => {
         traceId
       });
     }
+    // Detailed prices and operation bindings are deterministic: reject invalid
+    // inputs before leaving the local verified-case boundary.
+    normalizeParts(req.body?.parts, partsCostNum, verifiedOperations(verifiedCase.repairScope));
     const laborRateSource = rawLaborRate === undefined ? 'SYSTEM_DEFAULT' : 'MECHANIC_INPUT';
     const customer = req.body?.customer || {};
 
@@ -362,6 +367,9 @@ router.post('/', async (req, res) => {
 
     return res.json({ success: true, appliedRustPenalty: rustBeltMultiplier > 1, estimate: finalEstimate });
   } catch (err) {
+    if (err.code === 'INVALID_ESTIMATE_PRICING') {
+      return res.status(400).json({ success: false, error: err.message, code: err.code, traceId });
+    }
     console.error(`[${traceId}] [Estimate System Fault]:`, err.message);
     const verificationFailure = /VERIFIED_CASE|Verified case|verified|repair resolution/i.test(err.message || '');
     return res.status(verificationFailure ? 409 : 500).json({

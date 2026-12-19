@@ -232,6 +232,12 @@ stubModule('../src/services/ai/aiClient', {
   }
 });
 
+let estimateWrites = 0;
+stubModule('../src/db', { supabase: { from(table) {
+  assert.equal(table, 'estimates');
+  return { async insert() { estimateWrites++; } };
+} } });
+
 const estimateRouter = require('../src/routes/estimate');
 
 async function withServer(run) {
@@ -388,5 +394,98 @@ test('Estimate preserves zero and fractional flat prices as mechanic input', asy
       assert.equal(body.estimate.partsCost, Number(partsCost));
       assert.equal(body.estimate.total, expected);
     }
+  });
+});
+
+
+const invalidDetailedParts = [
+  null, {}, 'not an array', false, [null], [false], [[]], [{}],
+  ...['quantity', 'unitPrice'].flatMap(field => [
+    undefined, null, '', ' ', true, false, [], [1], {}, -1, '0x10', 'NaN', 'Infinity', '1e309', 1e20
+  ].map(value => [{ quantity: 1, unitPrice: 1, [field]: value }])),
+  [{ quantity: 100000000, unitPrice: 100000000 }],
+  [{ quantity: 1, unitPrice: 50000000000000 }, { quantity: 1, unitPrice: 50000000000000 }],
+  Array.from({ length: MAX_PART_LINES + 1 }, () => ({ quantity: 1, unitPrice: 1 }))
+];
+
+test('detailed parts reject malformed list, lines, explicit numeric values and unsafe totals', () => {
+  const verifiedCase = makeVerifiedCase();
+  for (const parts of invalidDetailedParts) {
+    assert.throws(() => buildVerifiedRepairResolution({
+      verifiedCase, laborRate: 65, laborHours: 1, partsCost: 99, parts
+    }), err => err.code === 'INVALID_ESTIMATE_PRICING', JSON.stringify(parts));
+  }
+});
+
+test('detailed parts preserve zero, fractional quantities and decimal half-cent rounding', () => {
+  const verifiedCase = makeVerifiedCase();
+  const resolution = buildVerifiedRepairResolution({
+    verifiedCase, laborRate: 0, laborHours: 1, partsCost: 99,
+    parts: [
+      { description: 'No charge', quantity: '2', unitPrice: 0 },
+      { description: 'Zero quantity', quantity: 0, unitPrice: '5.25' },
+      { description: 'Fractional fluid', quantity: '1.5', unitPrice: '1.005' },
+      { description: 'Half cent line', quantity: 0.5, unitPrice: 0.01 }
+    ]
+  });
+  assert.deepEqual(resolution.parts.map(p => [p.quantity, p.unitPrice, p.total]), [
+    [2, 0, 0], [0, 5.25, 0], [1.5, 1.01, 1.52], [0.5, 0.01, 0.01]
+  ]);
+  assert.equal(resolution.partsTotal, 1.53);
+  assert.ok(resolution.parts.every(p => p.operationId === resolution.operations[0].operationId));
+  assert.doesNotThrow(() => assertRepairResolutionIntegrity(resolution, verifiedCase));
+});
+
+test('empty or omitted detailed parts retain aggregate fallback', () => {
+  const verifiedCase = makeVerifiedCase();
+  for (const parts of [undefined, []]) {
+    const resolution = buildVerifiedRepairResolution({ verifiedCase, laborRate: 0, laborHours: 1, partsCost: 12.34, parts });
+    assert.equal(resolution.partsTotal, 12.34);
+    assert.equal(resolution.parts.length, 1);
+  }
+});
+
+test('invalid detailed parts return 400 before provider or persistence; operation mismatch still 409', async () => {
+  const verifiedCase = makeVerifiedCase();
+  await withServer(async base => {
+    for (const [parts, expected] of [
+      ...invalidDetailedParts.map(parts => [parts, 400]),
+      [[{ quantity: 1, unitPrice: 1, operationId: 'VERIFY_OP_UNVERIFIED' }], 409]
+    ]) {
+      lastAiPrompt = '';
+      const writes = estimateWrites;
+      const response = await fetch(`${base}/estimate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ verifiedCase, laborHours: 1, partsCost: 99, parts })
+      });
+      const body = await response.json();
+      assert.equal(response.status, expected, JSON.stringify(parts));
+      assert.equal(body.code, expected === 400 ? 'INVALID_ESTIMATE_PRICING' : 'VERIFIED_CASE_REQUIRED_OR_INVALID');
+      assert.equal(body.estimate, undefined);
+      assert.equal(lastAiPrompt, '', 'invalid parts must not consume provider quota');
+      assert.equal(estimateWrites, writes, 'invalid parts must not persist an estimate');
+    }
+  });
+});
+
+test('valid detailed estimate uses line sum rather than aggregate and persists rounded result', async () => {
+  const verifiedCase = makeVerifiedCase();
+  await withServer(async base => {
+    const writes = estimateWrites;
+    const response = await fetch(`${base}/estimate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        verifiedCase, laborHours: 1, laborRate: 0, partsCost: 99,
+        parts: [{ quantity: '1.5', unitPrice: '1.005' }, { quantity: 0.5, unitPrice: 0.01 }]
+      })
+    });
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.estimate.partsCost, 1.53);
+    assert.equal(body.estimate.total, 1.53);
+    assert.equal(body.estimate.repairResolution.partsTotal, 1.53);
+    assert.equal(estimateWrites, writes + 1);
   });
 });
