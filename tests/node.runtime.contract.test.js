@@ -89,3 +89,41 @@ test('CI installs are frozen and deterministic runtime lanes explicitly select N
   assert.match(action, /run: npm ci --ignore-scripts/);
   assert.doesNotMatch(action, /\bnpm\s+(?:install|i|add|update|up)\b/);
 });
+
+// Every `node-version:` line in a workflow/action file, with its 1-based line number.
+function nodeVersionPins(text) {
+  const pins = [];
+  String(text).split(/\r?\n/).forEach((line, index) => {
+    const match = line.match(/^\s*node-version\s*:\s*(.*?)\s*(?:#.*)?$/);
+    if (match) pins.push({ line: index + 1, value: match[1].replace(/^['"]|['"]$/g, '') });
+  });
+  return pins;
+}
+
+test('every node-version pin in .github selects Node 22, not just one per file', () => {
+  const files = [];
+  const walk = dir => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.ya?ml$/.test(entry.name)) files.push(full);
+    }
+  };
+  walk(path.join(root, '.github'));
+  let total = 0;
+  for (const file of files) {
+    const text = fs.readFileSync(file, 'utf8');
+    const rel = path.relative(root, file);
+    for (const pin of nodeVersionPins(text)) {
+      total += 1;
+      assert.equal(pin.value, '22', `${rel}:${pin.line} pins node-version ${pin.value}`);
+    }
+    assert.doesNotMatch(text, /node-version-file\s*:/, `${rel} must pin node-version explicitly`);
+  }
+  assert.ok(total > 0, 'expected at least one node-version pin');
+});
+
+test('per-line pin check flags a second setup-node at another version', () => {
+  const sample = ["      - uses: actions/setup-node@x", "        with:", "          node-version: '22'", "      - uses: actions/setup-node@x", "        with:", "          node-version: 24 # newer"].join('\n');
+  assert.deepEqual(nodeVersionPins(sample).filter(pin => pin.value !== '22'), [{ line: 6, value: '24' }]);
+});
