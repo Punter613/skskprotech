@@ -94,17 +94,13 @@ test('model labor hours remain explicitly advisory when mechanic hours are absen
   assert.equal(resolution.parts[0].source, 'MECHANIC_INPUT');
 });
 
-test('null blank and boolean laborHours do not override advisory hours', () => {
+const invalidMechanicHours = [null, '', '   ', false, true, [], [1], {}, -1, '-0.1', '0x10', 'NaN', 'Infinity', '1e309', 40.01, 41, '41', 1e20];
+test('explicit invalid labor hours reject rather than defaulting or clamping', () => {
   const verifiedCase = makeVerifiedCase();
-  for (const laborHours of [null, '', '   ', false, true]) {
-    const resolution = buildVerifiedRepairResolution({
-      verifiedCase,
-      laborRate: 65,
-      laborHours,
-      modelEstimatedHours: 2.5
-    });
-    assert.equal(resolution.labor.hours, 2.5, `unexpected override for ${String(laborHours)}`);
-    assert.equal(resolution.labor.hoursSource, 'MODEL_ADVISORY');
+  for (const laborHours of invalidMechanicHours) {
+    assert.throws(() => buildVerifiedRepairResolution({
+      verifiedCase, laborRate: 65, laborHours, modelEstimatedHours: 2.5
+    }), err => err.code === 'INVALID_ESTIMATE_PRICING', JSON.stringify(laborHours));
   }
 });
 
@@ -210,6 +206,7 @@ function stubModule(modulePath, exports) {
 }
 
 let lastAiPrompt = '';
+let advisoryHours = 4;
 stubModule('../src/services/ai/aiClient', {
   aiChat: async payload => {
     lastAiPrompt = (payload?.messages || []).map(message => message.content).join('\n');
@@ -219,7 +216,7 @@ stubModule('../src/services/ai/aiClient', {
       choices: [{ message: { content: JSON.stringify({
         priority: 'medium',
         diagnosis: 'wrong model wording',
-        estimatedHours: 4,
+        estimatedHours: advisoryHours,
         candidates: [{
           cause: 'wrong cause', component: 'wrong component', modelConfidence: 80,
           evidenceRefs: [], contradictions: [], confirmationTests: [], evidenceClass: 'MODEL_INFERENCE',
@@ -488,4 +485,89 @@ test('valid detailed estimate uses line sum rather than aggregate and persists r
     assert.equal(body.estimate.repairResolution.partsTotal, 1.53);
     assert.equal(estimateWrites, writes + 1);
   });
+});
+
+
+test('valid mechanic hours retain explicit authority and documented quarter-hour rounding', () => {
+  const verifiedCase = makeVerifiedCase();
+  for (const [laborHours, expected] of [[0, 0], ['0', 0], [' 1.125 ', 1.25], [1.124, 1], ['2.5e0', 2.5], [40, 40]]) {
+    const resolution = buildVerifiedRepairResolution({ verifiedCase, laborRate: 65, laborHours, modelEstimatedHours: null });
+    assert.equal(resolution.labor.hours, expected);
+    assert.equal(resolution.labor.hoursSource, 'MECHANIC_INPUT');
+    assert.doesNotThrow(() => assertRepairResolutionIntegrity(resolution, verifiedCase));
+  }
+});
+
+test('invalid explicit labor hours return 400 before provider dispatch or persistence', async () => {
+  const verifiedCase = makeVerifiedCase();
+  await withServer(async base => {
+    for (const laborHours of invalidMechanicHours) {
+      lastAiPrompt = '';
+      const writes = estimateWrites;
+      const response = await fetch(`${base}/estimate`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ verifiedCase, laborHours, laborRate: 80, partsCost: 10 })
+      });
+      const body = await response.json();
+      assert.equal(response.status, 400, JSON.stringify(laborHours));
+      assert.equal(body.code, 'INVALID_ESTIMATE_PRICING');
+      assert.equal(body.estimate, undefined);
+      assert.equal(lastAiPrompt, '', 'invalid hours must not consume provider quota');
+      assert.equal(estimateWrites, writes, 'invalid hours must not persist an estimate');
+    }
+  });
+});
+
+test('estimate preserves omission, explicit zero, rounded hours and upper bound with matching provenance', async () => {
+  const verifiedCase = makeVerifiedCase();
+  await withServer(async base => {
+    for (const [laborHours, expected, source] of [
+      [undefined, 4, 'MODEL_ADVISORY'], ['0', 0, 'MECHANIC_INPUT'], [' 1.125 ', 1.25, 'MECHANIC_INPUT'], [40, 40, 'MECHANIC_INPUT']
+    ]) {
+      const writes = estimateWrites;
+      const response = await fetch(`${base}/estimate`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ verifiedCase, laborHours, laborRate: 80, partsCost: 10 })
+      });
+      const body = await response.json();
+      assert.equal(response.status, 200);
+      assert.equal(body.estimate.estimatedHours, expected);
+      assert.equal(body.estimate.repairResolution.labor.hours, expected);
+      assert.equal(body.estimate.repairResolution.labor.hoursSource, source);
+      assert.equal(body.estimate.laborCost, expected * 80);
+      assert.equal(body.estimate.total, expected * 80 + 10);
+      assert.ok(lastAiPrompt.includes('Mechanic-entered labor hours: ' + (laborHours === undefined ? 'not supplied' : expected) + ' ('));
+      assert.equal(estimateWrites, writes + 1);
+    }
+  });
+});
+
+test('malformed parsed model hours cannot silently set price; valid mechanic hours still win', async () => {
+  const verifiedCase = makeVerifiedCase();
+  try {
+    await withServer(async base => {
+      for (const invalid of [null, [], [2], '2', '0x10', false, -1, 41]) {
+        advisoryHours = invalid;
+        const writes = estimateWrites;
+        const response = await fetch(`${base}/estimate`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ verifiedCase, laborRate: 80, partsCost: 10 })
+        });
+        const body = await response.json();
+        assert.equal(response.status, 409, JSON.stringify(invalid));
+        assert.equal(body.code, 'VERIFIED_CASE_REQUIRED_OR_INVALID');
+        assert.equal(body.estimate, undefined);
+        assert.equal(estimateWrites, writes);
+        const explicit = await fetch(`${base}/estimate`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ verifiedCase, laborRate: 80, laborHours: 0, partsCost: 10 })
+        });
+        const valid = await explicit.json();
+        assert.equal(explicit.status, 200);
+        assert.equal(valid.estimate.repairResolution.labor.hoursSource, 'MECHANIC_INPUT');
+        assert.equal(valid.estimate.total, 10);
+        assert.equal(estimateWrites, writes + 1);
+      }
+    });
+  } finally { advisoryHours = 4; }
 });

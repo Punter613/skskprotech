@@ -48,7 +48,7 @@ function makeVerifiedCase(confirmedCause = 'Ignition coil failure') {
 
 test('missing or non-numeric advisory labor hours fail closed instead of resolving to zero', () => {
   const verifiedCase = makeVerifiedCase();
-  for (const modelEstimatedHours of [undefined, null, '', 'not-a-number', false]) {
+  for (const modelEstimatedHours of [undefined, null, '', 'not-a-number', false, [], [2], '2', {}, -1, 41, Infinity]) {
     assert.throws(
       () => buildVerifiedRepairResolution({
         verifiedCase,
