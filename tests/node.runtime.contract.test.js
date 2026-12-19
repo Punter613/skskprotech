@@ -73,3 +73,19 @@ test('version files and README agree with engines.node', () => {
   assert.ok(m, 'README must state the Node runtime');
   assert.equal(m[1], pkg.engines.node);
 });
+
+test('CI installs are frozen and deterministic runtime lanes explicitly select Node 22', () => {
+  const dir = path.join(root, '.github', 'workflows');
+  for (const file of fs.readdirSync(dir).filter(f => /\.ya?ml$/.test(f))) {
+    const source = fs.readFileSync(path.join(dir, file), 'utf8');
+    assert.doesNotMatch(source, /\bnpm\s+(?:install|i|add|update|up)\b/, file + ': non-frozen install');
+    if (/\bnpm\s+ci\b/.test(source)) {
+      assert.match(source, /node-version:\s*['"]?22['"]?\s*$/m, file + ': explicit Node 22');
+      assert.doesNotMatch(source, /npm\s+ci[^\n]*\|\|/, file + ': install fallback');
+    }
+  }
+  const action = fs.readFileSync(path.join(root, '.github/actions/ci-runtime/action.yml'), 'utf8');
+  assert.match(action, /node-version:\s*['"]?22['"]?\s*$/m);
+  assert.match(action, /run: npm ci --ignore-scripts/);
+  assert.doesNotMatch(action, /\bnpm\s+(?:install|i|add|update|up)\b/);
+});

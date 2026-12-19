@@ -36,11 +36,11 @@ jobs:
     - name: Set up Node.js Runtime
       uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
-        node-version: '24'
+        node-version: '22'
         cache: 'npm'
 
     - name: Install Project Dependencies
-      run: npm ci || npm install
+      run: npm ci
 
     - name: Structured Estimate Contract Checks
       run: |
