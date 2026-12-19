@@ -57,11 +57,12 @@
     <div id="status" class="status" role="status" aria-live="polite">Ready. Test keys have a limited daily request budget.</div>
     <p id="inputNotice" class="status" role="status" hidden></p>
   </form>
-  <!-- Deterministic safety lock: no dismiss control; cleared only when a new test starts. -->
+  <!-- Guest safety lock: terminal for this page session, with no dismiss control. -->
   <section id="safetyLock" class="panel lock" role="alert" hidden>
     <h2>DO NOT DRIVE</h2>
     <p id="safetyLockText"></p>
     <p id="safetyLockNote" class="muted"></p>
+    <p class="muted">This test is locked. For a genuinely separate test, open a fresh tester page. Starting another test does not establish that this vehicle is safe to drive.</p>
   </section>
   <section id="result" class="panel result" aria-live="polite">
     <h2>Diagnostic result <span id="risk" class="pill"></span></h2>
@@ -108,17 +109,26 @@
   };
   // Trace id of the diagnosis currently displayed; sent with feedback so each rating links to it.
   let displayedTraceId = '';
+  let safetyHeld = false;
+  let diagnosisInFlight = false;
   const API_LIST_MAX = 4; // model-only tester limits; full raw input is safety-checked
   const API_LINE_MAX = 240;
   const modelLines = value => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const UNAVAILABLE = 'Diagnosis unavailable right now; safety guidance above stands.';
   const lockSafety = (warning, note) => {
+    safetyHeld = true;
+    displayedTraceId = '';
+    $('run').disabled = true;
+    $('result').style.display = 'none';
+    $('feedbackForm').hidden = true;
     $('safetyLockText').textContent = warning || 'Critical safety symptom reported. Do not drive this vehicle; arrange towing or a stationary professional inspection.';
     $('safetyLockNote').textContent = note || UNAVAILABLE;
     $('safetyLock').hidden = false;
   };
   $('testerForm').addEventListener('submit', async event => {
     event.preventDefault();
+    // Guest requests have no authoritative lifecycle identity. Edited inputs cannot release a hold.
+    if (safetyHeld || diagnosisInFlight) return;
     displayedTraceId = '';
     const key = $('key').value.trim();
     const vehicle = {};
@@ -146,7 +156,7 @@
     $('inputNotice').hidden = !dropped.length;
     $('inputNotice').textContent = dropped.length ? `Only the first ${API_LIST_MAX} lines of each field (240 characters per line) go to the model; ${dropped.join(' and ')} omitted from model intake. Full original text is submitted for safety triage. Commas stay within a line.` : '';
     $('feedbackForm').hidden = true;
-    $('safetyLock').hidden = true;
+    diagnosisInFlight = true;
     $('run').disabled = true; $('result').style.display = 'none';
     $('status').className = 'status'; $('status').textContent = 'Diagnosing… this may take 10–40 seconds.';
     const start = performance.now();
@@ -226,10 +236,11 @@
     } catch (err) {
       $('status').className = 'status error';
       $('status').textContent = `Test could not complete: ${err.message}`;
-    } finally { $('run').disabled = false; }
+    } finally { diagnosisInFlight = false; $('run').disabled = safetyHeld; }
   });
   $('feedbackForm').addEventListener('submit', async event => {
     event.preventDefault();
+    if (safetyHeld || diagnosisInFlight) return;
     const payload = {vehicle:{year:Number($('fbYear').value),make:$('fbMake').value.trim(),model:$('fbModel').value.trim()},complaint:$('fbComplaint').value.trim(),excessiveCertainty:$('excessiveCertainty').checked};
     if ($('fbEngine').value.trim()) payload.vehicle.engine = $('fbEngine').value.trim();
     if (/^TR-[0-9A-F]{8,16}$/.test(displayedTraceId)) payload.traceId = displayedTraceId;

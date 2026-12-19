@@ -170,3 +170,57 @@ test('tester feedback carries the traceId of the displayed diagnosis', async () 
   assert.equal('traceId' in posts[1],false);
   assert.equal(posts[1].complaint,'Rough idle');
 });
+
+test('guest hold remains terminal for this page, even when retry input changes', async () => {
+  for (const first of ['triage', 'diagnose', 'offline']) {
+    let held = false;
+    const h = harness(url => {
+      if (held) throw new Error('The retained guest hold must not dispatch another request');
+      if (url === '/api/test/safety-triage') return first === 'triage' ? triageHit : triageMiss;
+      if (url === '/api/test/diagnose') return first === 'offline'
+        ? {ok:false,status:503,json:async()=>({success:false,code:'PROVIDER_CAPACITY'})}
+        : {ok:true,json:async()=>({success:true,result:{driveDisposition:'DO_NOT_DRIVE',safetyWarning:warning}})};
+      assert.equal(url, '/api/test/offline-assistance');
+      return {ok:true,json:async()=>({mode:'OFFLINE_LIMITED_ASSISTANCE',diagnosisGenerated:false,persisted:false,repairAuthorized:false,driveDisposition:'DO_NOT_DRIVE',safety:{safetyWarning:warning}})};
+    }, {symptoms:'brake pedal sinks', year:'2017', make:'Kia', model:'Sorento'});
+    await h.submit();
+    assert.equal(h.get('safetyLock').hidden, false, first);
+    const initialCalls = h.calls.length;
+    held = true;
+    h.get('symptoms').value = 'rough idle';
+    h.get('vin').value = '1HGCM82633A004352';
+    h.get('year').value = '2003';
+    h.get('make').value = 'Honda';
+    h.get('model').value = 'Accord';
+    const retry = h.submit();
+    assert.equal(h.get('safetyLock').hidden, false, 'pending retry cannot hide prior hold');
+    await retry;
+    assert.equal(h.calls.length, initialCalls, first);
+    assert.equal(h.get('safetyLock').hidden, false, first);
+    assert.equal(h.get('safetyLockText').textContent, warning, first);
+    assert.equal(h.get('run').disabled, true, first);
+    assert.notEqual(h.get('result').style.display, 'block', first);
+    assert.equal(h.get('feedbackForm').hidden, true, first);
+    await h.get('feedbackForm').submit({preventDefault(){}});
+    assert.equal(h.calls.length, initialCalls, 'held diagnosis cannot submit feedback');
+  }
+});
+
+test('duplicate submit cannot race a pending critical safety response', async () => {
+  let resolveTriage;
+  const h = harness(url => {
+    assert.equal(url, '/api/test/safety-triage');
+    return new Promise(resolve => { resolveTriage = resolve; });
+  }, {symptoms:'brake pedal sinks', year:'2017', make:'Kia', model:'Sorento'});
+  const first = h.submit();
+  const resolveFirst = resolveTriage;
+  const duplicate = h.submit();
+  const count = h.calls.length;
+  // Resolve both promises even on the old implementation, so the regression fails cleanly.
+  resolveFirst(triageHit);
+  resolveTriage(triageHit);
+  await Promise.all([first,duplicate]);
+  assert.equal(count, 1);
+  assert.equal(h.get('safetyLock').hidden, false);
+  assert.equal(h.get('run').disabled, true);
+});
