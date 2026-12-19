@@ -303,6 +303,34 @@ test('HK-03 direct guest HTTP diagnosis checks complete raw text before any prov
   });
 });
 
+test('HK-02 direct guest and shop diagnosis return recalled critical packets without provider or pipeline', {concurrency:false}, async () => {
+  const capture = {decodedVins:[]};
+  await withDiagnose(capture, async base => {
+    const phrases = ['engine caught fire','gas leaking under the car','temp gauge maxed out','oil light flickering at idle',"engine races and won't slow down",'lug nuts are loose','dropped out of gear','exhaust fumes in cabin','tire blew out','tie rod separated','car rolls in park','hood flew up','sparks from wiring'];
+    for (const guest of [true,false]) {
+      // Shop-only flashing-MIL/brake provider policy remains HK-05.
+      for (const text of guest ? [...phrases,'my brakes stopped working'] : phrases) {
+        const intake = guest ? {rawObservations:{symptoms:'ordinary report, '+text}} : {symptoms:[text]};
+        const response = await fetch(base+(guest?'/api/test/diagnose':'/api/diagnose'), {
+          method:'POST', headers:{'content-type':'application/json','X-SKSK-API-Key':'demo-test-secret'},
+          body:JSON.stringify({vehicle:{year:2017,make:'Kia',model:'Sorento'},...intake})
+        });
+        assert.equal(response.status,200,text);
+        const {result}=await response.json();
+        assert.equal(result.driveDisposition,'DO_NOT_DRIVE',text);
+        assert.equal(result.diagnosisGenerated,false,text);
+        assert.equal(result.diagnosticStatus,'SAFETY_TRIAGE_ONLY',text);
+        assert.equal(result.repairAuthorized,false,text);
+        assert.deepEqual(result.repairSteps,[],text);
+        assert.match(result.safetyWarning,/tow/i,text);
+        assert.equal(capture.payload,undefined,'provider not called');
+        assert.equal(capture.pipelineInput,undefined,'pipeline not called');
+        assert.deepEqual(capture.decodedVins,[]);
+      }
+    }
+  });
+});
+
 test('HK-03 safe raw intake still generates diagnosis using only bounded model context', {concurrency:false}, async () => {
   const capture = {decodedVins:[]};
   await withDiagnose(capture, async base => {

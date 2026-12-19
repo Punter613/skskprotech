@@ -1,4 +1,5 @@
 'use strict';
+const {detectedRecallClasses, newWarnings} = require('./reported.safety.recall');
 const warning = 'Reported flashing check-engine light: stop driving as soon as safely possible, shut off the engine and arrange towing for professional inspection. Do not road-test until the cause is verified.';
 const lamp = /\b(?:check[ -]engine(?: light)?|engine light|service engine soon|ses|cel|mil|malfunction indicator(?: lamp| light)?)\b/i;
 const flash = /\b(?:flash(?:es|ing|ed)?|blink(?:s|ing|ed)?)\b/i;
@@ -186,11 +187,13 @@ function detectCriticalSafety(observations = []) {
   }) || clauses.some(clause => matchesCoveredClassExpansion(key, clause))).map(([key]) => key);
   if (reportedThrottleLoss(observations)) hazards.push('throttleLoss');
   for (const [key, pattern] of mechanicalHazards) if (reportedMechanicalHazard(observations, pattern)) hazards.push(key);
-  const flashingMil = reportedFlashingMil(observations), sinkingBrake = reportedSinkingBrake(observations);
+  const recalled = detectedRecallClasses(observations);
+  for (const key of recalled) if (key !== 'sinkingBrake' && !hazards.includes(key)) hazards.push(key);
+  const flashingMil = reportedFlashingMil(observations), sinkingBrake = reportedSinkingBrake(observations) || recalled.has('sinkingBrake');
   return {flashingMil, sinkingBrake, hazards, triggered: flashingMil || sinkingBrake || hazards.length > 0};
 }
 function criticalSafetyResult({flashingMil, sinkingBrake, hazards = []}, dtcProvenance) {
-  const warnings = [flashingMil && warning, sinkingBrake && brakeWarning, ...additionalHazards.filter(([key]) => hazards.includes(key)).map(([, , message]) => message), hazards.includes('throttleLoss') && throttleWarning, ...mechanicalHazards.filter(([key]) => hazards.includes(key)).map(([, , message]) => message)].filter(Boolean);
+  const warnings = [flashingMil && warning, sinkingBrake && brakeWarning, ...additionalHazards.filter(([key]) => hazards.includes(key)).map(([, , message]) => message), hazards.includes('throttleLoss') && throttleWarning, ...mechanicalHazards.filter(([key]) => hazards.includes(key)).map(([, , message]) => message), ...Object.entries(newWarnings).filter(([key]) => hazards.includes(key)).map(([, message]) => message)].filter(Boolean);
   const result = applyReportedSafety({dtcProvenance}, true);
   return {...result, repairAuthorized:false, diagnosisGenerated:false, safetyTriage:'DETERMINISTIC', driveDisposition: 'DO_NOT_DRIVE', safetyWarning: warnings.join(' '), notes: warnings.join(' '),
     primaryCause: 'Critical reported symptom; underlying fault not confirmed',
