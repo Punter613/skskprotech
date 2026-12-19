@@ -34,7 +34,7 @@ test('authenticated HTTP lifecycle passes server shop context into storage', () 
   assert.ok(middleware.includes('createJob(diagnosisInput, req.shopId)'));
   assert.ok(middleware.includes('getJob(jobId, req.shopId)'));
   assert.ok(middleware.includes('getJob(job.jobId, req.shopId)'));
-  assert.ok(protectedJobs.includes('getJob(req.params.id, req.shopId)'));
+  assert.ok(protectedJobs.includes('getJob(req.params.id, req.shopId, { fresh: true })'));
   assert.ok(authorizedEstimate.includes('getJob(jobId, req.shopId)'));
   assert.ok(access.includes("markPrincipal(req, 'shop_key', shopId, { shopId })"));
   assert.ok(access.includes('req.shopId = shopId'));

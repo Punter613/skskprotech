@@ -70,11 +70,19 @@ router.post('/:id/tests', (req, res, next) => {
 // by the mechanic. Neutral/supporting/refuting observations can change the
 // diagnostic ranking but can never unlock Estimate by themselves.
 router.post('/:id/verify', async (req, res, next) => {
+  let job;
   try {
     const body = req.body || {};
     const confirmedCause = clean(body.confirmedCause);
 
     if (body.confirmed !== true) return next();
+
+    // A stale cached TESTING row must not reject an otherwise valid replay.
+    job = await getJob(req.params.id, req.shopId, { fresh: true });
+    if (!job) {
+      return res.status(404).json({ success: false, error: 'Job not found', jobId: req.params.id });
+    }
+    if (job.status !== 'TESTING') return next();
 
     if (!confirmedCause) {
       return res.status(409).json({
@@ -107,11 +115,6 @@ router.post('/:id/verify', async (req, res, next) => {
         jobId: req.params.id,
         status: 'TESTING'
       });
-    }
-
-    const job = await getJob(req.params.id, req.shopId);
-    if (!job) {
-      return res.status(404).json({ success: false, error: 'Job not found', jobId: req.params.id });
     }
 
     assertValidDiagnosticResult(job.diagnosis?.result, 'Verification requires a valid persisted diagnostic candidate');
@@ -157,7 +160,7 @@ router.post('/:id/verify', async (req, res, next) => {
     req.body.evidenceTestIds = evidenceTestIds;
     return next();
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message, jobId: req.params.id, status: 'TESTING' });
+    return res.status(409).json({ success: false, error: err.message, jobId: req.params.id, ...(job ? { status: job.status } : {}) });
   }
 });
 

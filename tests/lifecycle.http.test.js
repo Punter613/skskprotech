@@ -170,13 +170,15 @@ test('HTTP lifecycle: Diagnose -> confirmation-grade Test -> VERIFY -> Estimate'
     assert.equal(prematureEstimate.status, 409);
     assert.equal(prematureEstimate.body.jobId, jobId);
 
-    const verified = await post(base, `/api/jobs/${jobId}/verify`, {
+    const verifyRequest = {
       confirmed: true,
       confirmedCause: CONFIRMED_COIL_FAULT,
       conclusion: 'Misfire moved with the selected coil swap test, confirming the coil as the fault.',
       notes: 'Misfire moved with coil swap',
       evidenceTestIds: [recorded.body.test.id]
-    });
+    };
+    const beforeVerify = await get(base, '/api/jobs/' + jobId);
+    const verified = await post(base, '/api/jobs/' + jobId + '/verify', verifyRequest);
     assert.equal(verified.status, 200);
     assert.equal(verified.body.status, 'VERIFIED');
     assert.equal(verified.body.estimateReady, true);
@@ -184,6 +186,12 @@ test('HTTP lifecycle: Diagnose -> confirmation-grade Test -> VERIFY -> Estimate'
     assert.deepEqual(verified.body.verification.evidenceTestIds, [recorded.body.test.id]);
     assert.deepEqual(verified.body.verifiedCase.verification.evidenceTestIds, [recorded.body.test.id]);
     assert.equal(verified.body.verifiedCase.verification.diagnosisRevision, 1);
+
+    const committed = await get(base, '/api/jobs/' + jobId);
+    assert.equal(committed.body.job.revision, beforeVerify.body.job.revision + 1);
+    assert.deepEqual(await post(base, '/api/jobs/' + jobId + '/verify', verifyRequest), verified);
+    assert.equal((await post(base, '/api/jobs/' + jobId + '/verify', {...verifyRequest, notes:'conflicting replay'})).status,409);
+    assert.deepEqual((await get(base, '/api/jobs/' + jobId)).body.job, committed.body.job);
 
     const estimated = await post(base, '/api/estimateHeuristic', { jobId, laborRate: 65, partsCost: 80 });
     assert.equal(estimated.status, 200);
@@ -639,4 +647,35 @@ test('SAF-001B: model precautionary hold persists without falsely claiming deter
    assert.equal(verified.status,409);
    assert.equal((await get(base,`/api/jobs/${jobId}`)).body.status,'TESTING');
  });
+});
+
+test('HTTP lifecycle: legacy partial VERIFIED cannot estimate before exact recovery', async () => {
+  await withServer(async base => {
+    const diagnosed=await post(base,'/api/diagnose',fixture);
+    assert.equal(diagnosed.status,200);
+    const jobId=diagnosed.body.jobId;
+    const recorded=await post(base,'/api/jobs/'+jobId+'/tests',confirmingCoilTest());
+    const request={confirmed:true,confirmedCause:CONFIRMED_COIL_FAULT,conclusion:'Fault followed the coil',evidenceTestIds:[recorded.body.test.id]};
+    // Model the historical durable state after the successful first write.
+    const {patchJob,getJob}=require('../src/services/job.lifecycle');
+    const before=await getJob(jobId);
+    const verifiedAt=new Date().toISOString();
+    await patchJob(jobId,{status:'VERIFIED',verification:{...request,notes:'',diagnosisRevision:before.diagnosis.revision,verifiedAt}},'',{expectedRevision:before.revision});
+    const calls=aiCalls;
+    const blocked=await post(base,'/api/estimateHeuristic',{jobId,laborRate:65,partsCost:80});
+    assert.equal(blocked.status,409);
+    assert.equal(aiCalls,calls,'no provider call without canonical case');
+    const partial=await get(base,'/api/jobs/'+jobId);
+    assert.equal(partial.body.job.verifiedCase,undefined);
+    assert.equal((await post(base,'/api/jobs/'+jobId+'/verify',{...request,conclusion:'replacement'})).status,409);
+    const recovered=await post(base,'/api/jobs/'+jobId+'/verify',request);
+    assert.equal(recovered.status,200);
+    assert.equal(recovered.body.estimateReady,true);
+    assert.equal(recovered.body.verification.verifiedAt,verifiedAt);
+    const after=await get(base,'/api/jobs/'+jobId);
+    assert.equal(after.body.job.revision,partial.body.job.revision+1);
+    assert.deepEqual(await post(base,'/api/jobs/'+jobId+'/verify',request),recovered);
+    const estimated=await post(base,'/api/estimateHeuristic',{jobId,laborRate:65,partsCost:80});
+    assert.equal(estimated.status,200);
+  });
 });
