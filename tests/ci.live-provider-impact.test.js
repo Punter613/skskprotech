@@ -109,6 +109,33 @@ test('tests-only change is NOT_APPLICABLE', () => {
   assert.equal(r.decision, NA, JSON.stringify(r));
 });
 
+test('classifier source is not itself a consumer of the whole test directory', () => {
+  const classifierPath = 'scripts/ci/live-provider-impact.js';
+  const source = fs.readFileSync(SCRIPT, 'utf8');
+  const actual = commitFrom(base, { [classifierPath]: source });
+  const unitChange = commitFrom(actual, { 'tests/unit.test.js': '// updated deterministic unit\n' });
+  const r = run(unitChange, actual);
+  assert.equal(r.decision, NA, JSON.stringify(r, null, 2));
+  // The classifier change itself is still runtime-impacting, not allowlisted.
+  expectLive(run(actual), /scripts\/ci\/live-provider-impact\.js/);
+  // Genuine consumers remain protected even with the entire classifier in the corpus.
+  expectLive(run(commitFrom(actual, { 'tests/fixtures/canary.json': '{"prompt":"other"}\n' }), actual), /protected test file .*live\.yml/);
+  const actualConsumer = commitFrom(actual, { [classifierPath]: source + '\nrequire("../../tests/unit.test.js");\n' });
+  expectLive(run(commitFrom(actualConsumer, { 'tests/unit.test.js': '// real consumer\n' }), actualConsumer), /protected test file .*live-provider-impact\.js/);
+});
+
+test('other test-directory references remain conservatively protected', () => {
+  for (const [consumer, content] of Object.entries({
+    '.github/workflows/directory.yml': 'steps:\n  - run: node --test tests/\n',
+    'scripts/fixture-loader.js': 'const glob = "tests/**";\n',
+    'src/test-loader.js': 'const file = path.join(root, "tests", dynamicName);\n'
+  })) {
+    const consumerBase = commitFrom(base, { [consumer]: content });
+    const changed = commitFrom(consumerBase, { 'tests/unit.test.js': '// unit changed\n' });
+    expectLive(run(changed, consumerBase), /protected test file/);
+  }
+});
+
 test('render preview trigger only is NOT_APPLICABLE', () => {
   const r = run(commitFrom(base, { 'api/.render-preview-trigger': 'Render preview trigger\nreason: bump\n' }));
   assert.equal(r.decision, NA, JSON.stringify(r));
