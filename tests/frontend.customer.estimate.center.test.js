@@ -78,28 +78,29 @@ test('estimate center request sends stored shop key and preserves POST body on b
 
 function estimateCenterHarness() {
   const vm = require('node:vm');
-  const elements = new Map(), requests = [];
+  const elements = new Map(), requests = [], cards = [], alerts = [];
   let printCount = 0;
   function element() {
     const children = new Map();
     return {
-      value: '', textContent: '', innerHTML: '', className: '', hidden: false, dataset: {},
+      value: '', textContent: '', innerHTML: '', className: '', hidden: false, dataset: {}, listeners: {},
       querySelector: selector => { if (!children.has(selector)) children.set(selector, element()); return children.get(selector); },
-      querySelectorAll: () => [], appendChild() {}, addEventListener() {}, remove() {}
+      querySelectorAll: () => [], appendChild() {}, addEventListener(type, fn) { this.listeners[type] = fn; }, remove() {}, scrollIntoView() {}
     };
   }
   const get = id => { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); };
   const context = vm.createContext({
-    document: { getElementById: get, createElement: element, querySelectorAll: () => [], querySelector: () => null },
+    document: { getElementById: get, createElement: element, querySelectorAll: selector => selector === '.doc[data-estimate-id]' ? cards : [], querySelector: () => null },
+    alert: msg => alerts.push(msg),
     window: { location: { search: '' }, print: () => { printCount++; } },
     URLSearchParams,
-    SKSKAuth: { request(url) { return new Promise((resolve, reject) => {
-      requests.push({ url, respond(data, status = 200) { resolve({ ok: status < 400, status, text: async () => JSON.stringify(data) }); }, fail: reject });
+    SKSKAuth: { request(url, opts) { return new Promise((resolve, reject) => {
+      requests.push({ url, method: opts?.method || 'GET', body: opts?.body, respond(data, status = 200) { resolve({ ok: status < 400, status, text: async () => JSON.stringify(data) }); }, fail: reject });
     }); } }
   });
   vm.runInContext(html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>', html.indexOf('<script>'))), context);
   return {
-    get, requests, run: source => vm.runInContext(source, context),
+    get, requests, cards, alerts, makeCard() { const card = element(); card.dataset = {estimateId:'QE-001',revision:'1'}; cards.push(card); return card; }, run: source => vm.runInContext(source, context),
     load: id => vm.runInContext(`loadLifecycle(${JSON.stringify(id)})`, context),
     printCount: () => printCount
   };
@@ -205,4 +206,127 @@ test('missing safety projection on same lifecycle cannot erase an already record
   assert.match(h.get('jobSafetyStatus').textContent,/current status unavailable/);
   assert.equal(h.run('current'),null,'no commercial display or printing from incomplete refresh');
   assert.equal(h.get('docsCard').hidden,true);
+});
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+async function selectCenter(h, id, disposition = 'NO_RECORDED_HOLD') {
+  const pending=h.load(id);
+  h.requests.at(-1).respond(loadedCenter(id,disposition));
+  await pending;
+}
+test('changing lifecycle resets revision draft and rejects stale card actions during and after lookup', async()=>{
+  const h=estimateCenterHarness(), oldCard=h.makeCard();
+  await selectCenter(h,'A','DO_NOT_DRIVE');
+  oldCard.querySelector('.revise').listeners.click();
+  const stalePresent=oldCard.querySelector('.present').listeners.click;h.cards.length=0;
+  h.get('estimateTitle').value='A-only draft';h.get('laborRate').value='123';
+  const pending=h.load('B');
+  const hidden=h.get('builderCard').hidden;
+  const during=h.requests.length;const ignored=stalePresent();await tick();
+  const duringCount=h.requests.length;
+  if(duringCount>during)h.requests.at(-1).respond({success:false,error:'stale pending action'},409);await ignored;
+  assert.equal(duringCount,during,'prior card cannot dispatch during lookup');
+  h.requests[1].respond(loadedCenter('B','NO_RECORDED_HOLD'));await pending;
+  const before=h.requests.length;
+  const oldAction=stalePresent();
+  await tick();
+  const after=h.requests.length;
+  if(after>before){h.requests.at(-1).respond({success:false,error:'stale action'},409);await oldAction;}
+  assert.equal(hidden,true,'prior builder hidden while selecting another lifecycle');
+  assert.equal(h.run('revising'),null,'old revision cannot leak into another customer job');
+  assert.equal(h.get('estimateTitle').value,'Preliminary customer estimate');
+  assert.equal(Number(h.get('laborRate').value),65);
+  assert.equal(after,before,'stale card cannot submit its old document id against B');
+  assert.equal(h.run('current.lifecycleNumber'),'B');
+});
+
+test('late save response cannot reload or overwrite a newer pending selection',async()=>{
+  const h=estimateCenterHarness();await selectCenter(h,'A','DO_NOT_DRIVE');
+  const save=h.get('saveEstimate').onclick();
+  assert.equal(h.requests[1].url,'/api/jobs/estimate-center/A/quick');
+  const pending=h.load('B');
+  h.requests[1].respond({success:true,lifecycleNumber:'A',estimate:{documentNumber:'A-QE'}});
+  await tick();
+  const count=h.requests.length;
+  if(count>3){h.requests[3].respond(loadedCenter('A','DO_NOT_DRIVE'));}
+  h.requests[2].respond(loadedCenter('B','NO_RECORDED_HOLD'));
+  await Promise.all([save,pending]);
+  assert.equal(count,3,'late mutation must not supersede newer lookup');
+  assert.equal(h.run('current.lifecycleNumber'),'B');
+  assert.match(h.get('jobSafetyStatus').textContent,/Lifecycle B:/);
+  assert.match(h.get('mutationStatus').textContent,/A-QE.*A/);
+});
+
+test('late create and return-visit responses are reported without replacing a newer selected job',async()=>{
+  for(const action of ['createJob','createReturnVisit']){
+    const h=estimateCenterHarness();await selectCenter(h,'A');
+    const create=h.get(action).onclick();
+    const pending=h.load('B');h.requests[2].respond(loadedCenter('B','DO_NOT_DRIVE'));await pending;
+    h.requests[1].respond({success:true,lifecycleNumber:'NEW',jobId:'NEW'});await tick();
+    const count=h.requests.length;
+    if(count>3)h.requests[3].respond(loadedCenter('NEW','NO_RECORDED_HOLD'));
+    await create;
+    assert.equal(count,3,action);
+    assert.equal(h.run('current.lifecycleNumber'),'B',action);
+    assert.match(h.get('jobSafetyStatus').textContent,/Lifecycle B: DO NOT DRIVE/);
+    assert.match(h.get('mutationStatus').textContent,/NEW/);
+  }
+});
+
+test('same-selection save dispatches once and refreshes only its captured lifecycle',async()=>{
+  const h=estimateCenterHarness();await selectCenter(h,'A');
+  const first=h.get('saveEstimate').onclick(),duplicate=h.get('saveEstimate').onclick();
+  const count=h.requests.length;
+  h.requests[1].respond({success:true,lifecycleNumber:'A',estimate:{documentNumber:'A-QE'}});
+  if(count>2)h.requests[2].respond({success:false,error:'duplicate'});
+  await tick();
+  const refresh=h.requests.find((r,i)=>i>1&&r.method==='GET');
+  if(refresh)refresh.respond(loadedCenter('A','NO_RECORDED_HOLD'));
+  await Promise.all([first,duplicate]);
+  assert.equal(count,2,'duplicate write blocked');
+  assert.equal(refresh?.url,'/api/jobs/estimate-center/A');
+  assert.equal(h.run('current.lifecycleNumber'),'A');
+});
+
+
+test('document actions use captured lifecycle and revision, and old results cannot alter a new selection',async()=>{
+  for(const action of ['saveDecisions','present']){
+    const h=estimateCenterHarness(),card=h.makeCard();
+    await selectCenter(h,'A','DO_NOT_DRIVE');
+    const click=card.querySelector('.'+action).listeners.click;
+    const pending=click();
+    assert.equal(h.requests[1].url,'/api/jobs/estimate-center/A/quick/QE-001/1/'+(action==='present'?'present':'decisions'));
+    if(action==='saveDecisions')assert.deepEqual(JSON.parse(h.requests[1].body),{decisions:[]});
+    h.cards.length=0;
+    await selectCenter(h,'B','NO_RECORDED_HOLD');
+    h.requests[1].respond({success:true,lifecycleNumber:'A',estimate:{documentNumber:'A-QE'}});
+    await pending;
+    assert.equal(h.requests.length,3);
+    assert.equal(h.run('current.lifecycleNumber'),'B');
+    assert.match(h.get('mutationStatus').textContent,/A-QE.*A.*selection unchanged/);
+    await click();
+    assert.equal(h.requests.length,3);
+  }
+});
+
+test('mismatched mutation response does not refresh any lifecycle; scoped failure is visible',async()=>{
+  const h=estimateCenterHarness();await selectCenter(h,'A','DO_NOT_DRIVE');
+  const save=h.get('saveEstimate').onclick();
+  h.requests[1].respond({success:true,lifecycleNumber:'OTHER',estimate:{documentNumber:'OTHER-QE'}});
+  await save;
+  assert.equal(h.requests.length,2);
+  assert.equal(h.run('current.lifecycleNumber'),'A');
+  assert.match(h.get('mutationStatus').textContent,/Save estimate for A: Invalid estimate mutation response/);
+  assert.match(h.get('jobSafetyStatus').textContent,/Lifecycle A: DO NOT DRIVE/);
+  assert.equal(h.get('saveEstimate').disabled,false);
+});
+
+test('print refuses a document from the previously loaded lifecycle even after new lookup completes',async()=>{
+  const h=estimateCenterHarness();await selectCenter(h,'A','DO_NOT_DRIVE');
+  h.run('globalThis.oldEstimate=current.quickEstimates[0];globalThis.oldInvoice=current.invoice');
+  await selectCenter(h,'B','NO_RECORDED_HOLD');
+  h.run('printEstimate(oldEstimate);printFinalInvoice(oldInvoice)');
+  assert.equal(h.printCount(),0);
+  h.run('printEstimate(current.quickEstimates[0]);printFinalInvoice(current.invoice)');
+  assert.equal(h.printCount(),2);
 });
