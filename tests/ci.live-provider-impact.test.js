@@ -300,6 +300,8 @@ test('workflow wiring preserves startup and only exempts explicit unaffected liv
     assert.ok(classifier.includes("echo 'live_required=true'"), file);
     assert.ok(step(name).includes("steps.live_impact.outputs.live_required != 'false'"), file);
     assert.ok(step('Report unaffected live provider canary').includes('NOT_APPLICABLE'), file);
+    assert.ok(step('Checkout exact candidate for CI runtime').includes('fetch-depth: 0'), file);
+    assert.ok(!classifier.includes('--depth=1'), file);
     assert.ok(!step('Start exact-head CI backend').includes('live_impact'), file);
     assert.ok(!step('Wait for exact Render preview head').includes('live_impact'), file);
     for (const flag of yaml.matchAll(/^      (ISOLATED_RUNTIME_\d+):/gm)) {
