@@ -350,3 +350,43 @@ test('Estimate marks omitted labor rate as system default', async () => {
     assert.equal(body.estimate.repairResolution.labor.rateSource, 'SYSTEM_DEFAULT');
   });
 });
+
+test('Estimate rejects invalid explicit flat prices before provider dispatch', async () => {
+  const verifiedCase = makeVerifiedCase();
+  await withServer(async base => {
+    for (const field of ['laborRate', 'partsCost']) {
+      for (const value of [null, '', ' ', false, true, [], [12], {}, -1, 'NaN', 'Infinity', '0x10', '1e309', 1e20]) {
+        lastAiPrompt = '';
+        const response = await fetch(`${base}/estimate`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ verifiedCase, laborHours: 1, [field]: value })
+        });
+        const body = await response.json();
+        assert.equal(response.status, 400, field + ': ' + JSON.stringify(value));
+        assert.equal(body.code, 'INVALID_ESTIMATE_PRICING');
+        assert.equal(body.estimate, undefined);
+        assert.equal(lastAiPrompt, '', 'invalid price must not consume provider quota');
+      }
+    }
+  });
+});
+
+test('Estimate preserves zero and fractional flat prices as mechanic input', async () => {
+  const verifiedCase = makeVerifiedCase();
+  await withServer(async base => {
+    for (const [laborRate, partsCost, expected] of [[0, 0, 0], ['87.25', '12.34', 99.59]]) {
+      const response = await fetch(`${base}/estimate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ verifiedCase, laborHours: 1, laborRate, partsCost })
+      });
+      const body = await response.json();
+      assert.equal(response.status, 200);
+      assert.equal(body.estimate.repairResolution.labor.rateSource, 'MECHANIC_INPUT');
+      assert.equal(body.estimate.repairResolution.labor.hourlyRate, Number(laborRate));
+      assert.equal(body.estimate.partsCost, Number(partsCost));
+      assert.equal(body.estimate.total, expected);
+    }
+  });
+});

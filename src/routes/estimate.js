@@ -20,6 +20,16 @@ const { supabase } = require('../db');
 const VERIFIED_CASE_ERROR = 'Verified diagnostic truth is required for estimate generation.';
 const VERIFIED_CASE_ERROR_CODE = 'VERIFIED_CASE_REQUIRED_OR_INVALID';
 
+// Only omission selects defaults. Reject coercible non-decimal values and
+// amounts outside the safely representable cent range before provider dispatch.
+const DECIMAL_PRICE = /^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+function flatPrice(value, fallback) {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' && !(typeof value === 'string' && DECIMAL_PRICE.test(value.trim()))) return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 && Number.isSafeInteger(Math.round(n * 100)) ? n : null;
+}
+
 function extractJSON(text) {
   if (!text) return null;
   text = text.replace(/```json\s*/gi, '').replace(/```\s*/g, '');
@@ -193,14 +203,18 @@ router.post('/', async (req, res) => {
     }
 
     const rawLaborRate = req.body?.laborRate;
-    const hasMechanicLaborRate = rawLaborRate != null
-      && typeof rawLaborRate !== 'boolean'
-      && !(typeof rawLaborRate === 'string' && rawLaborRate.trim() === '')
-      && Number.isFinite(Number(rawLaborRate))
-      && Number(rawLaborRate) >= 0;
-    const laborRateNum = hasMechanicLaborRate ? Number(rawLaborRate) : 65;
-    const laborRateSource = hasMechanicLaborRate ? 'MECHANIC_INPUT' : 'SYSTEM_DEFAULT';
-    const partsCostNum = Math.max(0, Number(req.body?.partsCost ?? 0));
+    const laborRateNum = flatPrice(rawLaborRate, 65);
+    const partsCostNum = flatPrice(req.body?.partsCost, 0);
+    if (laborRateNum === null || partsCostNum === null) {
+      const field = laborRateNum === null ? 'laborRate' : 'partsCost';
+      return res.status(400).json({
+        success: false,
+        error: `${field} must be a finite nonnegative decimal within the supported cent range.`,
+        code: 'INVALID_ESTIMATE_PRICING',
+        traceId
+      });
+    }
+    const laborRateSource = rawLaborRate === undefined ? 'SYSTEM_DEFAULT' : 'MECHANIC_INPUT';
     const customer = req.body?.customer || {};
 
     const vehicle = verifiedCase.vehicle || packet.vehicle || {};
