@@ -367,3 +367,38 @@ test('legacy authorization without a timestamp cannot be manufactured by replay 
   assert.equal(edit.estimate.workItems[0].decisionHistory[0].previous.decisionAt,null);
   await assert.rejects(createWorkOrder(job.jobId,{estimateId:'QE-001',revision:1,itemIds:['LI-001']},shop),error=>error.code==='AUTHORIZATION_TIMESTAMP_REQUIRED');
 });
+
+test('estimate-center API carries a persisted safety hold without diagnostic prose or commercial authority changes', async () => {
+  const { createJob, recordDiagnosis, getJob } = require('../src/services/job.lifecycle');
+  const job = await createJob({ vehicle: { year: 2018, make: 'Honda', model: 'Accord' } });
+  await recordDiagnosis(job.jobId, {
+    primaryCause: 'Hypothesis only', driveDisposition: 'DO_NOT_DRIVE', safetyTriage: 'DETERMINISTIC',
+    safetyWarning: '<synthetic untrusted warning>', safetyAuthority: 'DETERMINISTIC_PROVISIONAL_HOLD',
+    diagnosticStatus: 'UNVERIFIED', diagnosisGenerated: true
+  });
+  await withServer(async base => {
+    const quote = await request(base, `/api/jobs/estimate-center/${job.jobId}/quick`, 'POST', {
+      workItems: [{ description: 'Stationary inspection', partsCost: 20, priority: 'CRITICAL' }]
+    });
+    assert.equal(quote.status, 201);
+    const decision = await request(base, `/api/jobs/estimate-center/${job.jobId}/quick/QE-001/1/decisions`, 'POST', {
+      decisions: [{ itemId: quote.body.estimate.workItems[0].itemId, decision: 'AUTHORIZED' }]
+    });
+    assert.equal(decision.status, 200);
+    const before = await getJob(job.jobId);
+    const center = await request(base, `/api/jobs/estimate-center/${job.jobId}`);
+    assert.equal(center.status, 200);
+    assert.equal(center.body.safetyDisposition, 'DO_NOT_DRIVE');
+    assert.equal(center.body.quickEstimates[0].status, 'AUTHORIZED');
+    assert.doesNotMatch(JSON.stringify(center.body), /synthetic untrusted warning|Hypothesis only/);
+    assert.deepEqual(await getJob(job.jobId), before, 'commercial read must not mutate persisted diagnosis or revision');
+  });
+});
+
+test('estimate-only and legacy deterministic records project no clearance and conservative hold respectively', () => {
+  const { estimateCenterSummary } = require('../src/services/customer.estimate.center');
+  assert.equal(estimateCenterSummary({jobId:'QUOTE_ONLY'}).safetyDisposition, 'NO_RECORDED_HOLD');
+  assert.equal(estimateCenterSummary({ diagnosis: {result:{safetyTriage:'DETERMINISTIC'}} }).safetyDisposition, 'DO_NOT_DRIVE');
+  assert.equal(estimateCenterSummary({ diagnosis:{result:{safetyRisk:true}} }).safetyDisposition,'NO_RECORDED_HOLD');
+  assert.equal(estimateCenterSummary({ diagnosis:{result:{driveDisposition:'DO_NOT_DRIVE',safetyTriage:'PRECAUTIONARY'}} }).safetyDisposition,'DO_NOT_DRIVE');
+});

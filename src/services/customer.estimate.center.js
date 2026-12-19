@@ -482,9 +482,15 @@ function invoiceSummary(job = {}) {
 }
 
 function estimateCenterSummary(job = {}) {
+  // Project the persisted restriction only; commercial states are never a
+  // safe-to-drive decision. Do not expose free-form diagnostic warning text.
+  const result = job.diagnosis?.result;
+  const safetyDisposition = result?.driveDisposition === 'DO_NOT_DRIVE' ||
+    result?.safetyTriage === 'DETERMINISTIC' ? 'DO_NOT_DRIVE' : 'NO_RECORDED_HOLD';
   return {
     lifecycleNumber: job.jobId,
     jobStatus: job.status,
+    safetyDisposition,
     relationship: job.relationship || null,
     customer: job.customer || {},
     vehicle: job.vehicle || {},
