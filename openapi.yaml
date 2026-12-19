@@ -2200,7 +2200,7 @@ paths:
       tags:
       - estimate
       summary: Generate the verified estimate
-      description: Generates an estimate only for a VERIFIED job. The vehicle, codes and tests are rebuilt from the fingerprinted verified case; the request body cannot substitute them.
+      description: Generates an estimate only for a VERIFIED job. The vehicle, codes and tests are rebuilt from the fingerprinted verified case; the request body cannot substitute them. For new estimates, flat amounts and the complete rust-adjusted labor product round half-up to cents; labor and parts are added in integer cents. Unrepresentable or unsafe totals return 400.
       operationId: createVerifiedEstimate
       security:
       - ShopApiKey: []
@@ -2215,7 +2215,7 @@ paths:
                 jobId:
                   type: string
                 laborRate:
-                  description: Finite nonnegative decimal within the safe cent range. Explicit zero is accepted; omission defaults to 65.
+                  description: Finite nonnegative decimal within the safe cent range, rounded half-up to cents. Explicit zero is accepted; omission defaults to 65.
                   oneOf:
                   - type: number
                     minimum: 0
@@ -2230,7 +2230,7 @@ paths:
                   - type: string
                     pattern: '^\s*[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$'
                 partsCost:
-                  description: Finite nonnegative decimal within the safe cent range. Explicit zero is accepted; omission defaults to 0.
+                  description: Finite nonnegative decimal within the safe cent range, rounded half-up to cents. Explicit zero is accepted; omission defaults to 0.
                   oneOf:
                   - type: number
                     minimum: 0

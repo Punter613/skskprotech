@@ -13,12 +13,6 @@ function clean(value, max = 500) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
-function money(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n) || n < 0) return 0;
-  return Math.round(n * 100) / 100;
-}
-
 function hours(value) {
   const valid = typeof value === 'number' || (typeof value === 'string' && DECIMAL_INPUT.test(value.trim()));
   const n = valid ? Number(value) : NaN;
@@ -98,16 +92,42 @@ function priceCents(n) {
   const [num, den] = decimalRatio(n);
   return roundRatio(num * 100n, den);
 }
-function detailedMoney(cents, label) {
+function safeMoney(cents, label) {
   if (cents > MAX_SAFE_CENTS) invalidPricing(`${label} exceeds the supported cent range.`);
   const amount = Number(cents) / 100;
   // Near the numeric precision limit certain cent values cannot round-trip.
   if (priceCents(amount) !== cents) invalidPricing(`${label} exceeds the supported cent precision.`);
   return amount;
 }
-function detailedPartsTotal(lines) {
+function sumPartTotals(lines) {
   const cents = lines.reduce((sum, line) => sum + priceCents(line.total), 0n);
-  return detailedMoney(cents, 'Parts total');
+  return safeMoney(cents, 'Parts total');
+}
+
+// Normalize only new input; readback of previously fingerprinted snapshots
+// remains unchanged. Omission takes the caller's established default.
+function normalizeFlatPrice(value, fallback, label) {
+  const n = partNumberInput(value === undefined ? fallback : value, label);
+  return safeMoney(priceCents(n), label);
+}
+
+function calculateEstimateTotals({ estimatedHours, laborRate, partsCost, rustMultiplier = 1 }) {
+  if (typeof estimatedHours !== 'number' || !Number.isFinite(estimatedHours) || estimatedHours < 0 || estimatedHours > 40 ||
+      typeof rustMultiplier !== 'number' || !Number.isFinite(rustMultiplier) || rustMultiplier < 1) {
+    invalidPricing('Estimate hours and rust multiplier must be within the supported finite range.');
+  }
+  const rateCents = priceCents(normalizeFlatPrice(laborRate, 0, 'laborRate'));
+  const partsCents = priceCents(normalizeFlatPrice(partsCost, 0, 'partsCost'));
+  const [hoursNum, hoursDen] = decimalRatio(estimatedHours);
+  const [rustNum, rustDen] = decimalRatio(rustMultiplier);
+  // Round only after the full labor product, then add the two integer-cent
+  // components. Never emit Infinity/null or a cent that cannot round-trip.
+  const laborCents = roundRatio(hoursNum * rateCents * rustNum, hoursDen * rustDen);
+  return {
+    laborCost: safeMoney(laborCents, 'Labor total'),
+    partsCost: safeMoney(partsCents, 'Parts total'),
+    total: safeMoney(laborCents + partsCents, 'Estimate total')
+  };
 }
 
 function normalizeParts(parts = [], aggregatePartsCost = 0, operations = []) {
@@ -126,9 +146,9 @@ function normalizeParts(parts = [], aggregatePartsCost = 0, operations = []) {
       const operationId = assertOperationBinding(part.operationId || defaultOperationId, allowedIds, 'Part line');
       const quantity = partNumberInput(part.quantity, `${label} quantity`);
       const unitCents = priceCents(partNumberInput(part.unitPrice, `${label} unitPrice`));
-      const unitPrice = detailedMoney(unitCents, `${label} unitPrice`);
+      const unitPrice = safeMoney(unitCents, `${label} unitPrice`);
       const [num, den] = decimalRatio(quantity);
-      const total = detailedMoney(roundRatio(num * unitCents, den), `${label} total`);
+      const total = safeMoney(roundRatio(num * unitCents, den), `${label} total`);
       return {
         line: index + 1,
         operationId,
@@ -140,11 +160,11 @@ function normalizeParts(parts = [], aggregatePartsCost = 0, operations = []) {
         source: 'MECHANIC_INPUT'
       };
     });
-    detailedPartsTotal(lines); // check aggregate overflow before any provider dispatch
+    sumPartTotals(lines); // check aggregate overflow before any provider dispatch
     return lines;
   }
 
-  const total = money(aggregatePartsCost);
+  const total = normalizeFlatPrice(aggregatePartsCost, 0, 'partsCost');
   return total > 0
     ? [{
         line: 1,
@@ -185,11 +205,9 @@ function buildVerifiedRepairResolution({
   }
   const resolvedHours = explicitHours ?? advisoryHours;
   const laborHoursSource = explicitHours != null ? 'MECHANIC_INPUT' : 'MODEL_ADVISORY';
-  const rate = money(laborRate);
+  const rate = normalizeFlatPrice(laborRate, 0, 'laborRate');
   const partLines = normalizeParts(parts, partsCost, operations);
-  const partsTotal = Array.isArray(parts) && parts.length
-    ? detailedPartsTotal(partLines)
-    : money(partLines.reduce((sum, part) => sum + part.total, 0));
+  const partsTotal = sumPartTotals(partLines);
 
   const resolution = {
     schemaVersion: SCHEMA_VERSION,
@@ -242,6 +260,9 @@ module.exports = {
   buildVerifiedRepairResolution,
   assertRepairResolutionIntegrity,
   normalizeParts,
+  normalizeFlatPrice,
+  sumPartTotals,
+  calculateEstimateTotals,
   normalizeMechanicHours,
   hours,
   canonicalOperationId,

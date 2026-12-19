@@ -1,3 +1,5 @@
+const { calculateEstimateTotals } = require('../core/evidence/verified.repair.resolution');
+
 const SCHEMA_VERSION = 'estimate-ai-v1';
 
 const ESTIMATE_AI_SCHEMA = {
@@ -364,11 +366,12 @@ function buildFinalEstimate(ai = {}, context = {}) {
   }));
 
   const estimatedHours = sanitizeHours(ai.estimatedHours);
-  const laborRate = Math.max(0, Number(context.laborRate) || 0);
-  const partsCost = Math.max(0, Number(context.partsCost) || 0);
-  const rustMultiplier = Math.max(0, Number(context.rustMultiplier) || 1);
-  const laborCost = Math.round(estimatedHours * laborRate * rustMultiplier * 100) / 100;
-  const total = Math.round((laborCost + partsCost) * 100) / 100;
+  const { laborCost, partsCost, total } = calculateEstimateTotals({
+    estimatedHours,
+    laborRate: context.laborRate,
+    partsCost: context.partsCost,
+    rustMultiplier: context.rustMultiplier
+  });
 
   const authorizedComponents = new Set(candidates.filter(candidate => candidate.repairAuthorized).map(candidate => candidate.component.toLowerCase()));
   const proposedActions = Array.isArray(ai.repairActions) ? ai.repairActions : [];

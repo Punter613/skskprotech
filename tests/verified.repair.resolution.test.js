@@ -11,7 +11,7 @@ const {
   verifiedOperations
 } = require('../src/core/evidence/verified.repair.resolution');
 
-function makeVerifiedCase() {
+function makeVerifiedCase(rustMultiplier) {
   const evidencePacket = {
     schemaVersion: 1,
     stage: 'DIAGNOSE',
@@ -19,7 +19,7 @@ function makeVerifiedCase() {
     observations: { customer: ['rough idle'], mechanic: [], completedWork: [] },
     dtcs: ['P0301'],
     measurements: { trust: 'TRUSTED_PRE_TAG_INPUT', values: {} },
-    deterministic: { vehicleProfile: { vehicleId: 'CHEVROLET_MALIBU_TEST' } },
+    deterministic: { vehicleProfile: { vehicleId: 'CHEVROLET_MALIBU_TEST', ...(rustMultiplier === undefined ? {} : { rustMultiplier }) } },
     evidence: { oem: [], tsbs: [], sources: [], available: false },
     contradictions: []
   };
@@ -570,4 +570,81 @@ test('malformed parsed model hours cannot silently set price; valid mechanic hou
       }
     });
   } finally { advisoryHours = 4; }
+});
+
+
+test('new verified resolution rounds flat labor rate and aggregate parts half-up to cents', () => {
+  const verifiedCase = makeVerifiedCase();
+  const resolution = buildVerifiedRepairResolution({
+    verifiedCase, laborRate: '1.005', laborHours: 1, partsCost: '1.015'
+  });
+  assert.equal(resolution.labor.hourlyRate, 1.01);
+  assert.equal(resolution.parts[0].unitPrice, 1.02);
+  assert.equal(resolution.partsTotal, 1.02);
+  assert.doesNotThrow(() => assertRepairResolutionIntegrity(resolution, verifiedCase));
+});
+
+test('verified estimate rounds labor after rust multiplier and adds exact cent components', async () => {
+  await withServer(async base => {
+    for (const [rust, input, expected] of [
+      [undefined, {laborHours: 0.25, laborRate: 4.02, partsCost: 0.01}, [4.02, 1.01, 0.01, 1.02]],
+      [undefined, {laborHours: 1, laborRate: '1.005', partsCost: '1.015'}, [1.01, 1.01, 1.02, 2.03]],
+      [1.005, {laborHours: 1, laborRate: 1, parts: [{quantity: 1, unitPrice: 0.01}], partsCost: 100}, [1, 1.01, 0.01, 1.02]],
+      [1.25, {laborHours: 0, laborRate: 100, partsCost: 0}, [100, 0, 0, 0]]
+    ]) {
+      const writes = estimateWrites;
+      const response = await fetch(`${base}/estimate`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({verifiedCase: makeVerifiedCase(rust), ...input})
+      });
+      const body = await response.json();
+      assert.equal(response.status, 200);
+      const e = body.estimate;
+      assert.deepEqual([e.repairResolution.labor.hourlyRate, e.laborCost, e.partsCost, e.total], expected);
+      assert.equal(e.partsCost, e.repairResolution.partsTotal);
+      assert.equal(estimateWrites, writes + 1);
+    }
+  });
+});
+
+test('known unsafe labor, combined totals and cent precision reject before provider or persistence', async () => {
+  await withServer(async base => {
+    for (const [rust, input] of [
+      [undefined, {laborHours: 2, laborRate: 50000000000000, partsCost: 0}],
+      [undefined, {laborHours: 1, laborRate: 50000000000000, partsCost: 50000000000000}],
+      [undefined, {laborHours: 1, laborRate: 50000000000000.01, partsCost: 40000000000000}],
+      [1e308, {laborHours: 1, laborRate: 100, partsCost: 0}],
+      [1.25, {laborHours: 1, laborRate: 80000000000000, parts: [{quantity: 1, unitPrice: 0.01}]}]
+    ]) {
+      const writes = estimateWrites;
+      lastAiPrompt = '';
+      const response = await fetch(`${base}/estimate`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({verifiedCase: makeVerifiedCase(rust), ...input})
+      });
+      const body = await response.json();
+      assert.equal(response.status, 400, JSON.stringify(input));
+      assert.equal(body.code, 'INVALID_ESTIMATE_PRICING');
+      assert.equal(body.estimate, undefined);
+      assert.equal(lastAiPrompt, '');
+      assert.equal(estimateWrites, writes);
+    }
+  });
+});
+
+test('unsafe combined totals discovered after advisory hours fail without persistence', async () => {
+  await withServer(async base => {
+    lastAiPrompt = '';
+    const writes = estimateWrites;
+    const response = await fetch(`${base}/estimate`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ verifiedCase: makeVerifiedCase(), laborRate: 50000000000000, partsCost: 0 })
+    });
+    const body = await response.json();
+    assert.equal(response.status, 400);
+    assert.equal(body.code, 'INVALID_ESTIMATE_PRICING');
+    assert.equal(body.estimate, undefined);
+    assert.notEqual(lastAiPrompt, '', 'advisory hours are not known until provider returns');
+    assert.equal(estimateWrites, writes);
+  });
 });

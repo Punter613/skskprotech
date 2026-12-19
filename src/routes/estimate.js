@@ -9,6 +9,9 @@ const {
   buildVerifiedRepairResolution,
   assertRepairResolutionIntegrity,
   normalizeParts,
+  normalizeFlatPrice,
+  sumPartTotals,
+  calculateEstimateTotals,
   normalizeMechanicHours,
   verifiedOperations
 } = require('../core/evidence/verified.repair.resolution');
@@ -22,16 +25,6 @@ const { supabase } = require('../db');
 
 const VERIFIED_CASE_ERROR = 'Verified diagnostic truth is required for estimate generation.';
 const VERIFIED_CASE_ERROR_CODE = 'VERIFIED_CASE_REQUIRED_OR_INVALID';
-
-// Only omission selects defaults. Reject coercible non-decimal values and
-// amounts outside the safely representable cent range before provider dispatch.
-const DECIMAL_PRICE = /^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
-function flatPrice(value, fallback) {
-  if (value === undefined) return fallback;
-  if (typeof value !== 'number' && !(typeof value === 'string' && DECIMAL_PRICE.test(value.trim()))) return null;
-  const n = Number(value);
-  return Number.isFinite(n) && n >= 0 && Number.isSafeInteger(Math.round(n * 100)) ? n : null;
-}
 
 function extractJSON(text) {
   if (!text) return null;
@@ -206,21 +199,22 @@ router.post('/', async (req, res) => {
     }
 
     const rawLaborRate = req.body?.laborRate;
-    const laborRateNum = flatPrice(rawLaborRate, 65);
-    const partsCostNum = flatPrice(req.body?.partsCost, 0);
-    if (laborRateNum === null || partsCostNum === null) {
-      const field = laborRateNum === null ? 'laborRate' : 'partsCost';
-      return res.status(400).json({
-        success: false,
-        error: `${field} must be a finite nonnegative decimal within the supported cent range.`,
-        code: 'INVALID_ESTIMATE_PRICING',
-        traceId
+    const laborRateNum = normalizeFlatPrice(rawLaborRate, 65, 'laborRate');
+    const partsCostNum = normalizeFlatPrice(req.body?.partsCost, 0, 'partsCost');
+    // Inputs, operation binding and known combined totals can be checked
+    // deterministically before leaving the local verified-case boundary.
+    const mechanicHours = normalizeMechanicHours(req.body?.laborHours);
+    const preflightParts = normalizeParts(req.body?.parts, partsCostNum, verifiedOperations(verifiedCase.repairScope));
+    const preflightPartsTotal = sumPartTotals(preflightParts);
+    const rawRustMultiplier = Number(packet.deterministic?.vehicleProfile?.rustMultiplier);
+    const hasVerifiedRustMultiplier = Number.isFinite(rawRustMultiplier) && rawRustMultiplier >= 1;
+    const rustBeltMultiplier = hasVerifiedRustMultiplier ? rawRustMultiplier : 1;
+    if (mechanicHours !== undefined) {
+      calculateEstimateTotals({
+        estimatedHours: mechanicHours, laborRate: laborRateNum,
+        partsCost: preflightPartsTotal, rustMultiplier: rustBeltMultiplier
       });
     }
-    // Detailed prices and operation bindings are deterministic: reject invalid
-    // inputs before leaving the local verified-case boundary.
-    const mechanicHours = normalizeMechanicHours(req.body?.laborHours);
-    normalizeParts(req.body?.parts, partsCostNum, verifiedOperations(verifiedCase.repairScope));
     const laborRateSource = rawLaborRate === undefined ? 'SYSTEM_DEFAULT' : 'MECHANIC_INPUT';
     const customer = req.body?.customer || {};
 
@@ -257,14 +251,11 @@ router.post('/', async (req, res) => {
 
     const compactLedger = compactLedgerForModel(ledger);
     const evidenceText = JSON.stringify(compactLedger);
-    const rawRustMultiplier = Number(packet.deterministic?.vehicleProfile?.rustMultiplier);
-    const hasVerifiedRustMultiplier = Number.isFinite(rawRustMultiplier) && rawRustMultiplier >= 1;
-    const rustBeltMultiplier = hasVerifiedRustMultiplier ? rawRustMultiplier : 1;
     const vehicleStr = [vehicle.year, vehicle.make, vehicle.model, vehicle.trim].filter(Boolean).join(' ') || 'Unknown Vehicle';
 
     const systemPrompt = `You are the repair-estimate reasoning module of SKSK ProTech. Return only the JSON object required by the supplied JSON Schema.\n\nCONTRACT RULES:\n- The mechanic has already completed TEST -> VERIFY. The VERIFIED CAUSE supplied below is immutable diagnostic truth. Do not diagnose a different cause, add a competing fault, or revoke verification.\n- Your job is to describe repair of the verified fault using only the supplied VERIFIED_CASE evidence.\n- JSON booleans are real booleans: true or false.\n- Do not output laborCost, partsCost, total, or laborRate. Those are mechanic-owned/deterministic.\n- estimatedHours is advisory only; explicit mechanic laborHours overrides it deterministically.\n- evidenceRefs may contain ONLY IDs present in the supplied EVIDENCE LEDGER.\n- Never invent a TSB, OEM procedure, torque, measurement, construction method, special tool, or vehicle-specific failure pattern.\n- repairActions and repairSteps must stay within the verified repair scope.\n- proTips that claim factory facts must cite supplied OEM/TSB evidence.\n- Probabilities/confidence are advisory only and will be normalized deterministically.`;
 
-    const userPrompt = `VERIFIED CAUSE: ${verifiedCause}\nVehicle: ${vehicleStr}\nVIN: ${vehicle.vin || 'N/A'}\nMileage: ${vehicle.mileage ?? 'N/A'}\nLabor rate: $${laborRateNum}/hr (${laborRateSource})\nMechanic-entered parts cost: $${partsCostNum} (DO NOT MODIFY)\nMechanic-entered labor hours: ${mechanicHours ?? 'not supplied'} (OVERRIDES ADVISORY HOURS WHEN PRESENT)\n\nVERIFIED_CASE fingerprint: ${verifiedCase.fingerprint}\nEVIDENCE LEDGER:\n${evidenceText}`;
+    const userPrompt = `VERIFIED CAUSE: ${verifiedCause}\nVehicle: ${vehicleStr}\nVIN: ${vehicle.vin || 'N/A'}\nMileage: ${vehicle.mileage ?? 'N/A'}\nLabor rate: $${laborRateNum}/hr (${laborRateSource})\nMechanic-entered parts cost: $${preflightPartsTotal} (DO NOT MODIFY)\nMechanic-entered labor hours: ${mechanicHours ?? 'not supplied'} (OVERRIDES ADVISORY HOURS WHEN PRESENT)\n\nVERIFIED_CASE fingerprint: ${verifiedCase.fingerprint}\nEVIDENCE LEDGER:\n${evidenceText}`;
 
     const aiStartedAt = Date.now();
     const aiRes = await aiChat({
