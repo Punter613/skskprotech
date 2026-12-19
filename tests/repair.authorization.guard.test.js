@@ -24,6 +24,9 @@ test('does not authorize repair from diagnosisVerified without a bounded fault',
 test('authorizes a bounded explicitly verified fault', () => {
   const result = evaluateRepairAuthorization({
     diagnosisVerified: true,
+    verificationStatus: 'VERIFIED',
+    evidenceTestIds: ['physical-1'],
+    diagnosticTests: [{id:'physical-1', result:'Sensor physically damaged', evidenceRole:'CONFIRMS', confirmedFault:'right front wheel speed sensor'}],
     verifiedFaults: [{
       component: 'right front wheel speed sensor',
       finding: 'retaining bolt missing and sensor physically damaged'
@@ -42,4 +45,26 @@ test('staged repair planning protects safety and downstream parts before afforda
   assert.equal(plan[0].component, 'brake hose');
   assert.equal(plan[0].stage, 1);
   assert.equal(plan.every(item => item.retestRequired), true);
+});
+
+test('standalone authorization rejects incomplete, ambiguous or non-confirming evidence', () => {
+  const fault = {cause:'Fuel pump failure', component:'Fuel pump failure', finding:'Measured pressure below specification'};
+  const physical = {id:'e1',evidenceRole:'CONFIRMS',confirmedFault:'Fuel pump failure',result:'Measured pressure below specification'};
+  const canonical = {diagnosisVerified:true,verificationStatus:'VERIFIED',verifiedFaults:[fault],diagnosticTests:[physical],evidenceTestIds:['e1']};
+  assert.equal(evaluateRepairAuthorization(canonical).authorized,true);
+  for (const changes of [
+    {diagnosisVerified:false}, {verificationStatus:'TESTING'}, {verificationStatus:undefined},
+    {verifiedFaults:['Fuel pump failure']}, {verifiedFaults:[{component:99,finding:'Measured fault'}]},
+    {verifiedFaults:[{...fault,component:'?' }]}, {verifiedFaults:[{...fault,finding:'unknown'}]},
+    {verifiedFaults:[{...fault,component:'Fuel filter failure'}]},
+    {diagnosticTests:[]}, {evidenceTestIds:[]}, {evidenceTestIds:['missing']},
+    {evidenceTestIds:['e1','e1']}, {diagnosticTests:[physical,{...physical}]},
+    ...['NEUTRAL','SUPPORTS','REFUTES'].map(evidenceRole=>({diagnosticTests:[{...physical,evidenceRole}]})),
+    {diagnosticTests:[{...physical,result:'??'}]}, {diagnosticTests:[{...physical,confirmedFault:'Fuel filter failure'}]},
+    {verifiedFaults:[fault,{component:'Starter failure',finding:'Measured fault'}]}
+  ]) {
+    const result = evaluateRepairAuthorization({...canonical,...changes});
+    assert.equal(result.authorized,false,JSON.stringify(changes));
+    assert.deepEqual(result.repairScope,[]);
+  }
 });

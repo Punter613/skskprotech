@@ -10,7 +10,7 @@ const {
   handoffVerifiedEstimate,
   reviseQuickEstimate,
   presentQuickEstimate,
-  recordCustomerDecisions,
+  recordCustomerDecisionBatch,
   estimateCenterSummary
 } = require('../services/customer.estimate.center');
 
@@ -117,18 +117,20 @@ router.post('/:id/quick/:estimateId/:revision/present', async (req, res) => {
 
 router.post('/:id/quick/:estimateId/:revision/decisions', async (req, res) => {
   try {
-    const estimate = await recordCustomerDecisions(
+    const result = await recordCustomerDecisionBatch(
       req.params.id,
       req.params.estimateId,
       req.params.revision,
-      req.body?.decisions || [],
+      req.body?.decisions,
       req.shopId
     );
-    if (!estimate) return fail(res, 404, 'Lifecycle number not found', { lifecycleNumber: req.params.id });
+    if (!result) return fail(res, 404, 'Lifecycle number not found', { lifecycleNumber: req.params.id });
+    const { estimate, appliedDecisions } = result;
     return res.json({
       success: true,
       lifecycleNumber: req.params.id,
       estimate,
+      appliedDecisions,
       totalIdentified: estimate.totals.identified,
       authorizedToday: estimate.totals.authorized,
       deferred: estimate.totals.deferred,

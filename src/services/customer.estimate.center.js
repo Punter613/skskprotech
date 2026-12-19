@@ -1,6 +1,7 @@
 'use strict';
 
 const { createJob, getJob, patchJob } = require('./job.lifecycle');
+const { assertPersistenceConfigured } = require('../db');
 const { assertVerifiedEstimateSnapshot } = require('../core/evidence/verified.estimate.snapshot');
 
 const QUICK_ESTIMATE_TYPE = 'QUICK_ESTIMATE';
@@ -57,8 +58,8 @@ function normalizePriority(value) {
 }
 
 function normalizeDecision(value) {
-  const raw = clean(value, 40).toUpperCase().replace(/[\s-]+/g, '_');
-  return ITEM_DECISIONS.has(raw) ? raw : 'PROPOSED';
+  const raw = typeof value === 'string' ? value.trim().toUpperCase() : '';
+  return ITEM_DECISIONS.has(raw) ? raw : null;
 }
 
 function quickEstimates(job = {}) {
@@ -334,57 +335,117 @@ async function presentQuickEstimate(jobId, estimateId, revision, shopId = '') {
   return updatedEstimate;
 }
 
-async function recordCustomerDecisions(jobId, estimateId, revision, decisions = [], shopId = '') {
-  const job = await getJob(jobId, shopId);
+function validateDecisionBatch(target, decisions) {
+  if (!Array.isArray(decisions) || !decisions.length) {
+    throw new Error('At least one work-item decision is required');
+  }
+  const byId = new Map();
+  for (const item of target.workItems || []) {
+    const id = item?.itemId;
+    if (typeof id !== 'string' || !id || id !== clean(id, 80) || byId.has(id)) {
+      throw new Error('Estimate revision contains invalid or ambiguous work-item IDs');
+    }
+    byId.set(id, item);
+  }
+  const requested = new Map();
+  for (const entry of decisions) {
+    const id = typeof entry?.itemId === 'string' ? entry.itemId.replace(/\s+/g, ' ').trim() : '';
+    if (!id || id.length > 80) throw new Error('Decision requires a non-blank work-item ID of at most 80 characters');
+    if (!byId.has(id)) throw new Error(`Unknown work-item ID on this estimate revision: ${id}`);
+    if (requested.has(id)) throw new Error(`Duplicate work-item decision: ${id}`);
+    const decision = normalizeDecision(entry.decision);
+    if (!decision) throw new Error(`Invalid decision for ${id}`);
+    const note = entry.note ?? entry.decisionNote ?? '';
+    if (typeof note !== 'string') throw new Error(`Invalid decision note for ${id}`);
+    requested.set(id, { decision, decisionNote: clean(note, 600) });
+  }
+  return requested;
+}
+
+// The route consumes the applied list, without storing response-only fields
+// on the estimate. A repeat is read-only, not a new customer decision.
+async function recordCustomerDecisionBatch(jobId, estimateId, revision, decisions = [], shopId = '') {
+  assertPersistenceConfigured();
+  const job = await getJob(jobId, shopId, { fresh: true });
   if (!job) return null;
-  const target = findEstimateRevision(job, estimateId, revision);
-  if (!target) throw new Error('Quick estimate revision not found');
-  if (target.status === 'SUPERSEDED') throw new Error('Superseded estimate revisions are read-only');
+  if (!Number.isSafeInteger(Number(revision)) || Number(revision) < 1) throw new Error('Invalid estimate revision');
+  const matches = quickEstimates(job).filter(estimate =>
+    estimate.estimateId === estimateId && Number(estimate.revision) === Number(revision)
+  );
+  if (matches.length !== 1) throw new Error('Quick estimate revision not found or ambiguous');
+  const target = matches[0];
+  if (target.status === 'SUPERSEDED' || latestEstimate(job, estimateId) !== target) {
+    throw new Error('Superseded estimate revisions are read-only');
+  }
   if (estimateHasWorkOrder(job, target)) {
     const error = new Error('Customer decisions on an estimate revision are locked after a Work Order is created. Added or changed work requires a new estimate revision and fresh customer authorization.');
     error.code = 'WORK_ORDER_LOCKS_SOURCE_AUTHORIZATION';
     throw error;
   }
 
-  const decisionMap = new Map((Array.isArray(decisions) ? decisions : []).map(entry => [clean(entry.itemId, 80), entry]));
-  if (!decisionMap.size) throw new Error('At least one work-item decision is required');
-
+  // Reject the entire batch before deriving any financial or history changes.
+  const requests = validateDecisionBatch(target, decisions);
   const now = new Date().toISOString();
+  const applied = new Map();
   const workItems = target.workItems.map(item => {
-    const requested = decisionMap.get(item.itemId);
+    const requested = requests.get(item.itemId);
     if (!requested) return item;
-    const decision = normalizeDecision(requested.decision);
-    if (decision === 'PROPOSED' && clean(requested.decision, 40).toUpperCase() !== 'PROPOSED') {
-      throw new Error(`Invalid decision for ${item.itemId}`);
+    const previous = {
+      decision: item.decision,
+      decisionAt: item.decisionAt ?? null,
+      decisionNote: item.decisionNote ?? ''
+    };
+    const decisionChanged = requested.decision !== previous.decision;
+    const changed = decisionChanged || requested.decisionNote !== previous.decisionNote;
+    // Editing a note does not create a fresh authorization timestamp. A
+    // PROPOSED line carries no customer decision, including on revocation.
+    const current = changed ? {
+      ...requested,
+      decisionAt: decisionChanged
+        ? (requested.decision === 'PROPOSED' ? null : now)
+        : previous.decisionAt
+    } : previous;
+    applied.set(item.itemId, { itemId: item.itemId, ...current, changed });
+    if (!changed) return item;
+    if (item.decisionHistory != null && !Array.isArray(item.decisionHistory)) {
+      throw new Error(`Invalid existing decision history for ${item.itemId}`);
     }
     return {
       ...item,
-      decision,
-      decisionAt: now,
-      decisionNote: clean(requested.note || requested.decisionNote, 600)
+      ...current,
+      decisionHistory: [...(item.decisionHistory || []), { recordedAt: now, previous, current }]
     };
   });
+  // Explicit response order is the request order, with original timestamps
+  // for no-op rows. A batch of no-ops consumes no job revision.
+  const appliedDecisions = [...requests.keys()].map(id => applied.get(id));
+  if (!appliedDecisions.some(item => item.changed)) {
+    return { estimate: target, appliedDecisions };
+  }
+
   const totals = totalsForItems(workItems);
   const status = statusFromDecisions(workItems, target.presentedAt ? 'PRESENTED' : 'DRAFT');
   const hasCustomerDecision = workItems.some(item => item.decision !== 'PROPOSED');
-  let updatedEstimate;
-  const versions = quickEstimates(job).map(version => {
-    if (version.estimateId === estimateId && Number(version.revision) === Number(revision)) {
-      updatedEstimate = {
-        ...version,
-        workItems,
-        totals,
-        status,
-        presentedAt: version.presentedAt || (hasCustomerDecision ? now : null),
-        updatedAt: now
-      };
-      return updatedEstimate;
-    }
-    return version;
+  const updatedEstimate = {
+    ...target,
+    workItems,
+    totals,
+    status,
+    presentedAt: target.presentedAt || (hasCustomerDecision ? now : null),
+    updatedAt: now
+  };
+  const versions = quickEstimates(job).map(version => version === target ? updatedEstimate : version);
+  const updated = await patchJob(jobId, { customerEstimateCenter: { ...(job.customerEstimateCenter || {}), quickEstimates: versions } }, shopId, {
+    expectedRevision: Number(job?.revision) || 0, requireDurable: true
   });
+  if (!updated) throw new Error('Customer decisions could not be persisted');
+  return { estimate: updatedEstimate, appliedDecisions };
+}
 
-  await patchJob(jobId, { customerEstimateCenter: { ...(job.customerEstimateCenter || {}), quickEstimates: versions } }, shopId, { expectedRevision: Number(job?.revision) || 0 });
-  return updatedEstimate;
+// Preserve the service contract for callers that only need the estimate.
+async function recordCustomerDecisions(jobId, estimateId, revision, decisions, shopId) {
+  const result = await recordCustomerDecisionBatch(jobId, estimateId, revision, decisions, shopId);
+  return result?.estimate || null;
 }
 
 function verifiedEstimateSummary(job = {}) {
@@ -449,6 +510,7 @@ module.exports = {
   reviseQuickEstimate,
   presentQuickEstimate,
   recordCustomerDecisions,
+  recordCustomerDecisionBatch,
   estimateCenterSummary,
   quickEstimates,
   latestEstimate,

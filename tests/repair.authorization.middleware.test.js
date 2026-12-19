@@ -15,10 +15,22 @@ test('job adapter authorizes only persisted explicit verification plus bounded c
     verification: {
       confirmed: true,
       confirmedCause: 'right front wheel speed sensor circuit',
-      conclusion: 'sensor physically damaged and signal fault confirmed'
+      conclusion: 'sensor physically damaged and signal fault confirmed',
+      evidenceTestIds: ['sensor-test']
     },
-    tests: [{ name: 'wheel speed comparison', result: 'RF signal invalid' }]
+    tests: [{ id:'sensor-test', name: 'wheel speed comparison', result: 'RF signal invalid', evidenceRole:'CONFIRMS', confirmedFault:'right front wheel speed sensor circuit' }]
   });
   assert.equal(result.authorized, true);
   assert.equal(result.repairScope[0].component, 'right front wheel speed sensor circuit');
+});
+
+test('job adapter cannot bypass selected confirmation evidence or manufacture a conclusion', () => {
+  const physical = {id:'physical',result:'RF signal invalid',evidenceRole:'CONFIRMS',confirmedFault:'wheel speed sensor'};
+  const verification = {confirmed:true,confirmedCause:'wheel speed sensor',conclusion:'RF sensor damaged',evidenceTestIds:['physical']};
+  const job = {status:'VERIFIED',verification,tests:[physical]};
+  assert.equal(authorizeJobRepair(job).authorized,true);
+  assert.equal(authorizeJobRepair({...job,verification:{...verification,evidenceTestIds:[]}}).authorized,false);
+  assert.equal(authorizeJobRepair({...job,verification:{...verification,conclusion:'',notes:'Old note'}}).authorized,false);
+  assert.equal(authorizeJobRepair({...job,tests:[{...physical,evidenceRole:'SUPPORTS'}]}).authorized,false);
+  assert.equal(authorizeJobRepair({...job,tests:[physical,physical]}).authorized,false);
 });

@@ -706,3 +706,73 @@ test('single evidence without a client id remains a distinct observation on each
     assert.equal(stored.tests.length,2);
   } finally {ctx.restore();}
 });
+
+test('customer decisions: configured write failure stays unchanged, lost committed reply replays read-only, fresh read failure closes', async () => {
+  const db = statefulSupabase();
+  const ctx = loadLifecycle(db,false);
+  const servicePath = require.resolve('../src/services/customer.estimate.center');
+  const oldService = require.cache[servicePath];
+  delete require.cache[servicePath];
+  try {
+    const {createEstimateOnlyLifecycle,createQuickEstimate,recordCustomerDecisionBatch} = require(servicePath);
+    const shop = 'decision_shop';
+    const job = await createEstimateOnlyLifecycle(intake,shop);
+    await createQuickEstimate(job.jobId,{workItems:[{description:'First line',partsCost:50},{description:'Second line',partsCost:100}]},shop);
+    const before = copy(db.rows.get(job.jobId).payload);
+    const writes = db.updates.length;
+    const raw = [{itemId:'LI-001',decision:'AUTHORIZED',note:'Approved quoted price'}];
+    const save = (decisions=raw) => recordCustomerDecisionBatch(job.jobId,'QE-001',1,decisions,shop);
+    await assert.rejects(save([...raw,{itemId:'LI-999',decision:'DECLINED'}]),/Unknown work-item ID/);
+    assert.equal(db.updates.length,writes);
+    db.failNextWrite();
+    await assert.rejects(save(),err=>err.code==='PERSISTENCE_WRITE_FAILED');
+    assert.deepEqual(db.rows.get(job.jobId).payload,before);
+    assert.deepEqual(await ctx.lifecycle.getJob(job.jobId,shop),before);
+    db.loseNextResponse();
+    await assert.rejects(save(),err=>err.code==='PERSISTENCE_WRITE_FAILED');
+    const committed = copy(db.rows.get(job.jobId).payload);
+    assert.equal(committed.revision,before.revision+1);
+    assert.equal(committed.customerEstimateCenter.quickEstimates[0].totals.authorized,50);
+    assert.equal(committed.customerEstimateCenter.quickEstimates[0].workItems[0].decisionHistory.length,1);
+    const after = db.updates.length;
+    const replay = await save();
+    assert.deepEqual(replay.estimate,committed.customerEstimateCenter.quickEstimates[0]);
+    assert.equal(replay.appliedDecisions[0].changed,false);
+    assert.equal(db.updates.length,after);
+    assert.deepEqual(db.rows.get(job.jobId).payload,committed);
+    db.failNextRead();
+    await assert.rejects(save(),err=>err.code==='PERSISTENCE_READ_FAILED');
+    assert.equal(db.updates.length,after);
+    assert.equal(await recordCustomerDecisionBatch(job.jobId,'QE-001',1,raw,'other_shop'),null);
+    assert.equal(db.updates.length,after);
+  } finally {
+    if (oldService) require.cache[servicePath]=oldService; else delete require.cache[servicePath];
+    ctx.restore();
+  }
+});
+
+test('customer decisions read a newly locked durable revision before replay, even when cache is stale', async () => {
+  const db = statefulSupabase();
+  const ctx = loadLifecycle(db);
+  const servicePath = require.resolve('../src/services/customer.estimate.center');
+  const oldService = require.cache[servicePath];
+  delete require.cache[servicePath];
+  try {
+    const {createEstimateOnlyLifecycle,createQuickEstimate,recordCustomerDecisionBatch} = require(servicePath);
+    const shop = 'decision_shop';
+    const job = await createEstimateOnlyLifecycle(intake,shop);
+    await createQuickEstimate(job.jobId,{workItems:[{description:'Line',partsCost:50}]},shop);
+    const raw = [{itemId:'LI-001',decision:'AUTHORIZED'}];
+    await recordCustomerDecisionBatch(job.jobId,'QE-001',1,raw,shop);
+    const row = db.rows.get(job.jobId);
+    row.payload = {...row.payload,revision:row.payload.revision+1,workOrderCenter:{workOrders:[{sourceEstimate:{estimateId:'QE-001',revision:1}}]}};
+    const locked = copy(row.payload);
+    const writes = db.updates.length;
+    await assert.rejects(recordCustomerDecisionBatch(job.jobId,'QE-001',1,raw,shop),err=>err.code==='WORK_ORDER_LOCKS_SOURCE_AUTHORIZATION');
+    assert.equal(db.updates.length,writes);
+    assert.deepEqual(db.rows.get(job.jobId).payload,locked);
+  } finally {
+    if (oldService) require.cache[servicePath]=oldService; else delete require.cache[servicePath];
+    ctx.restore();
+  }
+});
