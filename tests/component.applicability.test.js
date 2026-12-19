@@ -164,3 +164,33 @@ test('reassessment cannot resurrect an unproven component-specific primary cause
   assert.match(result.recommendedTests[0], /^If equipped/i);
   assert.equal(result.diagnosticConfidence.rating, 'LOW');
 });
+
+test('snake_case model labels cannot slip past the applicability guard (CI canary regression)', () => {
+  const guarded = applyComponentApplicabilityGuard({
+    primaryCause: 'unknown',
+    secondaryCauses: ['engine_mount_wear', 'driveshaft_or_cv_joint_issue', 'transfer_case_mount_wear'],
+    probability: [
+      { cause: 'engine_mount_wear', likelihood: 40 },
+      { cause: 'driveshaft_or_cv_joint_issue', likelihood: 35 },
+      { cause: 'rear_differential_noise', likelihood: 25 }
+    ],
+    recommendedTests: ['Inspect u_joint and driveshaft_center_support_bearing for play'],
+    additionalChecks: [],
+    notes: '',
+    diagnosticConfidence: { percentage: null, rating: 'UNKNOWN' }
+  }, manualSorentoBoundary(), { mechanicObservations: [] });
+
+  const qualified = /if equipped|specific component fitment not yet verified|configuration not verified/i;
+  const sensitive = /drive\s*shaft|driveshaft|transfer\s*case|transfer_case|differential|u[-_\s]?joint/i;
+  assert.equal(guarded.changed, true);
+  for (const cause of guarded.output.secondaryCauses) {
+    if (sensitive.test(cause)) assert.match(cause, qualified, cause);
+  }
+  for (const item of guarded.output.probability) {
+    if (sensitive.test(item.cause)) assert.match(item.cause, qualified, item.cause);
+  }
+  for (const text of guarded.output.recommendedTests) {
+    if (sensitive.test(text)) assert.match(text, /^If equipped on this exact vehicle configuration:/i, text);
+  }
+  assert.ok(guarded.output.secondaryCauses.includes('engine_mount_wear'), 'non-sensitive labels are left alone');
+});

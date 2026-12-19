@@ -151,9 +151,17 @@ function buildVehicleConfigurationBoundary(input = {}) {
   };
 }
 
+// Model output may use snake_case labels (driveshaft_or_cv_joint_issue). The
+// underscore is a regex word character, so a trailing \b would never match;
+// component matching runs on a copy with underscores read as spaces. The
+// returned text keeps its original wording.
+function matchableText(value) {
+  return String(value || '').replace(/_+/g, ' ');
+}
+
 function mechanicPresenceEvidence(rule, mechanicObservations = []) {
   return (Array.isArray(mechanicObservations) ? mechanicObservations : [])
-    .map(value => clean(value, 1200))
+    .map(value => matchableText(clean(value, 1200)))
     .some(text => rule.pattern.test(text) && PRESENCE_VERBS.test(text));
 }
 
@@ -166,8 +174,8 @@ function ruleEstablished(rule, boundary = {}, mechanicObservations = []) {
 }
 
 function unresolvedRules(text, boundary = {}, mechanicObservations = []) {
-  const value = clean(text, 1600);
-  if (!value) return [];
+  const value = matchableText(clean(text, 1600));
+  if (!value.trim()) return [];
   return COMPONENT_RULES.filter(rule => rule.pattern.test(value) && !ruleEstablished(rule, boundary, mechanicObservations));
 }
 
