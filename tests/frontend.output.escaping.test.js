@@ -335,3 +335,103 @@ test('static guard: every href/src built from data goes through safeHttpUrl and 
     }
   }
 });
+
+// Legacy index remains directly reachable during rollout. Exercise the actual
+// capture handler and the inline Clear/New Job confirmation together.
+function legacySafetyHarness({ cached = false, malformed = false } = {}) {
+  const els = new Map(), requests = [], store = new Map();
+  let capture, confirmAnswer = false, triageResolve = null, currentMode = 'hold';
+  const make = id => ({
+    id, value:'', dataset:{}, className:'', textContent:'', innerHTML:'', children:[],
+    classList:{add(){},remove(){}}, setAttribute(){}, focus(){}, scrollIntoView(){},
+    append(...nodes){for(const n of nodes){n.parentNode=this;this.children.push(n);if(n.id)els.set(n.id,n);}},
+    insertBefore(n){this.append(n);},
+    remove(){els.delete(this.id);if(this.parentNode)this.parentNode.children=this.parentNode.children.filter(n=>n!==this);}
+  });
+  const get = id => els.get(id) || null;
+  for(const id of ['skskSafetyLockHost','diagnoseResult','estimateResult','diagSymptoms','diagNotes','diagVin','btnDiagnose','btnClearJob','customerName']) els.set(id,make(id));
+  const panel=make('diagnoseTab'), shell=make('legacyShell');
+  panel.append(get('diagnoseResult'));
+  shell.append(panel);
+  if(cached)els.delete('skskSafetyLockHost');
+  get('diagSymptoms').value='brake pedal sinks';
+  get('diagSymptoms').dataset.aiTranslated='1';
+  const ctx = {
+    window:{SKSKEscape},document:{
+      getElementById:get,createElement:()=>make(''),querySelector:sel=>sel==='.shell'?shell:null,querySelectorAll:()=>[],
+      addEventListener(type,fn){if(type==='click')capture=fn;}
+    },
+    sessionStorage:{setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k),getItem:k=>store.get(k)||null},
+    localStorage:{removeItem(){}},confirm:()=>confirmAnswer,resetField(){},clearResultCard(){},saveForm(){},
+    API_BASE:'',setLoading:(button,on)=>{button.disabled=on},splitLines:v=>String(v||'').split('\n').filter(Boolean),splitList:()=>[],
+    activeVehicleForVin:()=>({}),translateCustomerSpeak:async()=>{},renderDiagnose(){},renderEstimate(){},lastEstimate:null,
+    fetchWithTimeout:async url=>{
+      requests.push(url);
+      if(url.endsWith('/api/safety-triage')&&currentMode==='deferred')return new Promise(resolve=>{triageResolve=()=>resolve({url,ok:true})});
+      return {url,ok:true};
+    },
+    readBody:async res=>res.url.endsWith('/api/safety-triage')?(malformed?{success:true}:{success:true,triggered:true,result:{safetyWarning:'Brake failure — arrange towing'}}):{success:true,jobId:'held-job',result:{driveDisposition:'DO_NOT_DRIVE',diagnosisGenerated:false}}
+  };
+  vm.runInNewContext(read('public/js/diag-estimate-lifecycle.js'),ctx);
+  const inline=read('public/index.html');
+  const start=inline.indexOf('function clearCurrentJob()');
+  const end=inline.indexOf("document.getElementById('btnClearJob').addEventListener",start);
+  assert.ok(start>=0&&end>start);
+  vm.runInNewContext(inline.slice(start,end)+';globalThis.clearForTest=clearCurrentJob;',ctx);
+  const click=id=>{
+    let stopped=false;
+    capture({target:{closest:sel=>sel==='#'+id?get(id):null},preventDefault(){},stopImmediatePropagation(){stopped=true;}});
+    if(!stopped&&id==='btnClearJob')ctx.clearForTest();
+  };
+  return {get,requests,store,click,async settle(){for(let i=0;i<5;i++)await flush()},setConfirm(v){confirmAnswer=v;},defer(){currentMode='deferred'},resolve(){triageResolve();}};
+}
+
+test('legacy safety lock is outside tabs and survives cancelled Clear/New Job', async()=>{
+  const h=legacySafetyHarness();
+  h.click('btnDiagnose');await h.settle();
+  const lock=h.get('skskSafetyLock');
+  assert.ok(lock);
+  assert.equal(h.get('skskSafetyLockText').textContent,'Brake failure — arrange towing');
+  h.store.set('sksk_active_diag_job','held-job');
+  h.click('btnClearJob');
+  assert.equal(h.get('skskSafetyLock'),lock,'cancelled clear cannot remove warning');
+  assert.equal(h.store.get('sksk_active_diag_job'),'held-job','cancelled clear cannot remove job context');
+  assert.equal(lock.parentNode.id,'skskSafetyLockHost','global warning remains visible on all tabs');
+  h.setConfirm(true);h.click('btnClearJob');
+  assert.equal(h.get('skskSafetyLock'),null);
+  assert.equal(h.store.has('sksk_active_diag_job'),false);
+  assert.equal(h.get('btnDiagnose').disabled,false);
+});
+
+test('legacy safety hold blocks retry and duplicate diagnosis; in-flight clear cannot race warning', async()=>{
+  const h=legacySafetyHarness();
+  h.defer();
+  h.click('btnDiagnose');h.click('btnDiagnose');
+  const pendingCalls=h.requests.length;
+  h.setConfirm(true);h.click('btnClearJob');
+  h.resolve();await h.settle();
+  assert.equal(pendingCalls,1,'single flight');
+  const lock=h.get('skskSafetyLock');assert.ok(lock);
+  const calls=h.requests.length;
+  h.get('diagSymptoms').value='rough idle';
+  h.click('btnDiagnose');await h.settle();
+  assert.equal(h.requests.length,calls,'retry cannot dispatch while held');
+  assert.equal(h.get('skskSafetyLock'),lock);
+  assert.equal(h.get('btnDiagnose').disabled,true);
+});
+
+
+test('legacy safety banner falls back to the global shell with cached older HTML', async()=>{
+  const h=legacySafetyHarness({cached:true});
+  h.click('btnDiagnose');await h.settle();
+  assert.equal(h.get('skskSafetyLock').parentNode.id,'legacyShell');
+  assert.equal(h.get('btnDiagnose').disabled,true);
+});
+
+test('legacy malformed safety preflight fails closed before diagnosis', async()=>{
+  const h=legacySafetyHarness({malformed:true});
+  h.click('btnDiagnose');await h.settle();
+  assert.deepEqual(h.requests,['/api/safety-triage']);
+  assert.match(h.get('diagnoseResult').innerHTML,/Safety check unavailable/);
+  assert.equal(h.get('btnDiagnose').disabled,false);
+});

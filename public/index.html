@@ -908,6 +908,9 @@
             <button type="button" class="btn-clear-job" id="btnClearJob">🧹 Clear / New Job</button>
         </div>
 
+        <!-- Page-wide safety hold, visible regardless of the selected workspace tab. -->
+        <div id="skskSafetyLockHost"></div>
+
         <section class="panel active" id="estimateTab">
 
             <div class="voice-bar">
@@ -1839,7 +1842,7 @@
         }
 
         function clearCurrentJob() {
-            if (!confirm('Clear the current Estimate, Diagnosis, and Invoice and start a new job?')) return;
+            if (!confirm('Clear the current Estimate, Diagnosis, and Invoice and start a separate job? This does not clear a safety restriction on the previous vehicle.')) return;
 
             try {
                 localStorage.removeItem('sksk_form');
@@ -1880,6 +1883,8 @@
 
             const first = document.getElementById('customerName');
             if (first) first.focus();
+            // Only a completed, confirmed New Job may release this page's prior hold.
+            window.SKSKLegacyLifecycle?.clearConfirmedJob();
         }
 
         document.getElementById('btnClearJob').addEventListener('click', clearCurrentJob);
