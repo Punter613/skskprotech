@@ -1938,14 +1938,13 @@ paths:
                 basis:
                   type: string
                 laborRate:
-                  type: number
+                  $ref: '#/components/schemas/QuickEstimateInputAmount'
                 taxRate:
-                  type: number
+                  $ref: '#/components/schemas/QuickEstimateInputTaxRate'
                 workItems:
                   type: array
                   items:
-                    type: object
-                    additionalProperties: true
+                    $ref: '#/components/schemas/QuickEstimateInputItem'
               additionalProperties: true
       responses:
         '201':
@@ -2012,14 +2011,13 @@ paths:
                 basis:
                   type: string
                 laborRate:
-                  type: number
+                  $ref: '#/components/schemas/QuickEstimateInputAmount'
                 taxRate:
-                  type: number
+                  $ref: '#/components/schemas/QuickEstimateInputTaxRate'
                 workItems:
                   type: array
                   items:
-                    type: object
-                    additionalProperties: true
+                    $ref: '#/components/schemas/QuickEstimateInputItem'
               additionalProperties: true
       responses:
         '201':
@@ -3096,6 +3094,35 @@ components:
       scheme: bearer
       description: 'Authorization: Bearer <test-access key>. Same key as TestApiKey.'
   schemas:
+    QuickEstimateInputAmount:
+      description: Finite nonnegative decimal input; numeric strings are accepted for compatibility. An omitted field uses its default, but explicit null, blank, Boolean, malformed, negative or unsafe amounts are rejected. Values are rounded to hundredths by the server.
+      oneOf:
+      - type: number
+        minimum: 0
+      - type: string
+        pattern: '^\s*[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$'
+    QuickEstimateInputTaxRate:
+      description: Finite nonnegative percentage from 0 through 100 inclusive, checked before rounding for either numbers or decimal strings. Omission uses the default; explicit invalid inputs are rejected.
+      oneOf:
+      - type: number
+        minimum: 0
+        maximum: 100
+      - type: string
+        pattern: '^\s*[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$'
+    QuickEstimateInputItem:
+      type: object
+      properties:
+        partsCost:
+          $ref: '#/components/schemas/QuickEstimateInputAmount'
+        laborHours:
+          $ref: '#/components/schemas/QuickEstimateInputAmount'
+        laborRate:
+          $ref: '#/components/schemas/QuickEstimateInputAmount'
+        shopSupplies:
+          $ref: '#/components/schemas/QuickEstimateInputAmount'
+        taxRate:
+          $ref: '#/components/schemas/QuickEstimateInputTaxRate'
+      additionalProperties: true
     Error:
       type: object
       properties:
