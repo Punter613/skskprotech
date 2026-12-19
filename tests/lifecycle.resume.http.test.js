@@ -1,0 +1,78 @@
+'use strict';
+
+// WF-004 Resume Job uses the existing shop-scoped GET /api/jobs/:id. This
+// proves, over real HTTP with the production access middleware, that a shop
+// key can resume only its own lifecycle and another shop's job id is a 404
+// that reveals nothing about the job or its customer. Hermetic: in-memory job
+// store, no Supabase client, no providers, loopback only.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const express = require('express');
+const db = require('../src/db');
+
+const ENV_KEYS = ['NODE_ENV', 'SKSK_SKIP_AUTH', 'SKSK_API_KEYS', 'SKSK_API_KEY', 'SKSK_SHOP_KEY_BINDINGS', 'SKSK_REQUIRE_PERSISTENCE', 'RENDER', 'IS_PULL_REQUEST'];
+
+test('resume lookup: own shop reads its job; another shop and anonymous callers are rejected', async () => {
+  const savedEnv = Object.fromEntries(ENV_KEYS.map(k => [k, process.env[k]]));
+  const savedSupabase = db.supabase;
+  const savedJobs = global.__jobs;
+  db.supabase = null;
+  global.__jobs = {};
+  process.env.NODE_ENV = 'test';
+  delete process.env.SKSK_SKIP_AUTH;
+  delete process.env.SKSK_API_KEY;
+  delete process.env.SKSK_REQUIRE_PERSISTENCE;
+  delete process.env.RENDER;
+  delete process.env.IS_PULL_REQUEST;
+  process.env.SKSK_API_KEYS = 'resume-alpha-key,resume-beta-key';
+  process.env.SKSK_SHOP_KEY_BINDINGS = JSON.stringify({ 'resume-alpha-key': 'shop_alpha', 'resume-beta-key': 'shop_beta' });
+
+  const { requireApiAccess } = require('../src/middleware/api.access');
+  const jobsRouter = require('../src/routes/jobs.protected');
+  const { createJob } = require('../src/services/job.lifecycle');
+  const app = express();
+  app.use(express.json());
+  app.use('/api/jobs', requireApiAccess, jobsRouter);
+  const server = http.createServer(app);
+  try {
+    const job = await createJob({
+      customer: { name: 'Alpha Customer', phone: '555-0199', email: 'alpha@example.test' },
+      vehicle: { year: 2014, make: 'Ford', model: 'F-150' }, vin: '1FTFW1ET1EFA00001', symptoms: ['Cranks, no start']
+    }, 'shop_alpha');
+
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${server.address().port}/api/jobs/`;
+    const call = async (id, key, extra = {}) => {
+      const response = await fetch(base + encodeURIComponent(id), { headers: { Accept: 'application/json', ...(key ? { 'X-SKSK-API-Key': key } : {}), ...extra } });
+      return { status: response.status, text: await response.text() };
+    };
+
+    const own = await call(job.jobId, 'resume-alpha-key');
+    assert.equal(own.status, 200);
+    const body = JSON.parse(own.text);
+    assert.equal(body.job.jobId, job.jobId);
+    assert.equal(body.job.shopId, 'shop_alpha');
+    assert.equal(body.status, 'DIAGNOSING');
+
+    const crossShop = await call(job.jobId, 'resume-beta-key');
+    assert.equal(crossShop.status, 404, 'another shop cannot resume this lifecycle');
+    assert.doesNotMatch(crossShop.text, /Alpha Customer|555-0199|alpha@example|1FTFW1ET1EFA00001|shop_alpha/);
+
+    const overridden = await call(job.jobId, 'resume-beta-key', { 'x-tenant-id': 'shop_alpha' });
+    assert.ok([403, 404].includes(overridden.status), 'a tenant header cannot borrow another shop scope');
+    assert.doesNotMatch(overridden.text, /Alpha Customer|555-0199/);
+
+    const anonymous = await call(job.jobId, null);
+    assert.equal(anonymous.status, 401);
+    assert.doesNotMatch(anonymous.text, /Alpha Customer/);
+
+    const wrongKey = await call(job.jobId, 'not-a-shop-key');
+    assert.equal(wrongKey.status, 401);
+  } finally {
+    await new Promise(resolve => server.listening ? server.close(resolve) : resolve());
+    db.supabase = savedSupabase;
+    global.__jobs = savedJobs;
+    for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});

@@ -1,0 +1,291 @@
+'use strict';
+
+// WF-004 Resume Job: the default lifecycle page reloads one job from the
+// shop-scoped GET /api/jobs/:id, hydrates the existing UI from server truth,
+// guards against stale responses, never persists job/customer data in browser
+// storage, keeps a persisted safety hold locked, and escapes server text.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const html = fs.readFileSync(path.join(__dirname, '../public/lifecycle.html'), 'utf8');
+const script = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>', html.indexOf('<script>')));
+
+function storageSpy(writes, name) {
+  const data = new Map();
+  return {
+    getItem: key => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => { writes.push([name, key, String(value)]); data.set(key, String(value)); },
+    removeItem: key => { writes.push([name, key, null]); data.delete(key); },
+    clear: () => { writes.push([name, '*', null]); data.clear(); }
+  };
+}
+
+function harness() {
+  const elements = new Map();
+  const get = id => {
+    if (!elements.has(id)) elements.set(id, {
+      id, value: '', textContent: '', innerHTML: '', hidden: false, disabled: false, className: '', dataset: {}, listeners: {}, placeholder: '',
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      addEventListener(event, listener) { this.listeners[event] = listener; },
+      replaceChildren() { this.innerHTML = ''; this.textContent = ''; }
+    });
+    return elements.get(id);
+  };
+  const resultRow = { value: '', dataset: { name: 'Stationary voltage drop' } };
+  const selectors = {
+    '.testResult': [resultRow],
+    '.testPass': [{ value: '' }],
+    '.testEvidenceRole': [{ value: 'NEUTRAL' }],
+    '.testConfirmedFault': [{ value: '' }]
+  };
+  const writes = [];
+  const localStorage = storageSpy(writes, 'localStorage');
+  const sessionStorage = storageSpy(writes, 'sessionStorage');
+  const requests = [];
+  const context = vm.createContext({
+    navigator: {}, location: { hostname: 'localhost' }, AbortController, setTimeout, clearTimeout, localStorage, sessionStorage,
+    window: { location: { href: '' }, addEventListener() {}, scrollTo() {}, localStorage, sessionStorage },
+    document: { getElementById: get, querySelector: () => null, querySelectorAll: selector => selectors[selector] || [] },
+    SKSKAuth: {
+      request(url, options = {}) {
+        return new Promise((resolve, reject) => {
+          requests.push({ url, method: options.method, body: options.body ? JSON.parse(options.body) : undefined,
+            respond(data, status = 200) { resolve({ ok: status < 400, status, text: async () => JSON.stringify(data) }); },
+            fail(error) { reject(error); } });
+        });
+      }
+    }
+  });
+  context.window.SKSKEscape = require('../public/js/sksk-escape.js');
+  const run = source => vm.runInContext(source, context);
+  run(script);
+  async function resume(id) {
+    get('resumeJobId').value = id;
+    return run("$('resumeJob').onclick()");
+  }
+  return { get, run, requests, writes, resume, resultRow };
+}
+
+const DIAG_AT = '2026-12-18T10:00:00.000Z';
+function testingJob(overrides = {}) {
+  return {
+    jobId: 'SKSK-20261218-AAA111', shopId: 'shop_alpha', status: 'TESTING', revision: 7,
+    customer: { name: 'Pat Customer', phone: '555-0101', email: 'pat@example.test' },
+    vehicle: { year: 2014, make: 'Ford', model: 'F-150', engine: '3.5L V6', vin: '1FTFW1ET1EFA00001', mileage: 150000 },
+    intake: { customerStates: ['Cranks, no start'], mechanicNotices: ['Battery replaced last week'], dtcEvidence: [{ code: 'P0340', source: 'SCAN_TOOL', verified: true }] },
+    diagnosis: {
+      revision: 2, recordedAt: DIAG_AT, stale: true, staleReason: 'NEW_TEST_EVIDENCE',
+      result: { primaryCause: 'Camshaft position sensor circuit', recommendedTests: ['Back-probe CMP signal while cranking', 'Inspect CMP connector'], diagnosticStatus: 'UNVERIFIED', diagnosisGenerated: true, repairAuthorized: false }
+    },
+    unverifiedDiagnosis: { state: 'UNVERIFIED_DIAGNOSIS', mostLikelyCause: 'Camshaft position sensor circuit', diagnosisRevision: 2, stale: true },
+    tests: [
+      { id: 'ev-old', name: 'Battery load test', result: '12.4 V under load', passed: true, evidenceRole: 'NEUTRAL', confirmedFault: '', recordedAt: '2026-12-18T09:00:00.000Z' },
+      { id: 'ev-new', name: 'CMP signal', result: 'No signal while cranking', passed: false, evidenceRole: 'CONFIRMS', confirmedFault: 'Camshaft position sensor circuit', recordedAt: '2026-12-18T11:00:00.000Z' }
+    ],
+    verification: null, verifiedCase: null, estimate: null, invoice: null,
+    ...overrides
+  };
+}
+const envelope = job => ({ success: true, status: job.status, job, result: job.diagnosis?.result || null, unverifiedDiagnosis: job.unverifiedDiagnosis || null, estimate: job.estimate || null, invoice: job.invoice || null });
+
+test('resume from TESTING hydrates stage, revision, diagnosis and saved tests with current/stale markers', async () => {
+  const h = harness();
+  const job = testingJob();
+  const pending = h.resume(job.jobId);
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.requests[0].method, 'GET');
+  assert.equal(h.requests[0].url, '/api/jobs/SKSK-20261218-AAA111');
+  h.requests[0].respond(envelope(job));
+  await pending;
+
+  assert.equal(h.run('jobId'), job.jobId);
+  assert.equal(h.get('jobBadge').textContent, job.jobId);
+  assert.equal(h.run('currentDiagnosisRevision'), 2);
+  assert.equal(h.run('testCount'), 2);
+  assert.deepEqual(JSON.parse(h.run('JSON.stringify(savedTests.map(t=>t.id))')), ['ev-old', 'ev-new']);
+  assert.equal(h.get('candidate').dataset.stale, '1');
+  assert.match(h.get('candidate').textContent, /Revision 2 · Camshaft position sensor circuit — STALE/);
+  assert.match(h.get('diagStatus').textContent, /Resumed SKSK-20261218-AAA111 · TESTING · job revision 7 · diagnosis revision 2/);
+  const out = h.get('testOut').innerHTML;
+  assert.match(out, /Battery load test[\s\S]*CURRENT — included in revision 2/);
+  assert.match(out, /CMP signal[\s\S]*NEW — not yet reassessed \(after revision 2\)/);
+  assert.match(h.get('tests').innerHTML, /Back-probe CMP signal while cranking/);
+  assert.match(h.get('unverifiedOut').innerHTML, /\(STALE\)/);
+  assert.equal(h.get('testCard').hidden, false);
+  assert.equal(h.get('verifyCard').hidden, false, 'persisted CONFIRMS evidence is verify-eligible after resume');
+  assert.equal(h.get('verify').disabled, false);
+  assert.equal(h.get('estimateCard').hidden, true);
+  assert.equal(h.run('furthestStage'), 2);
+  assert.equal(h.get('vin').value, job.vehicle.vin);
+  assert.equal(h.get('dtcSource').value, 'SCAN_TOOL');
+  assert.equal(h.run('diagnosisVehicleKey'), h.run('vehicleIdentityKey()'));
+  assert.deepEqual(h.writes, [], 'resumption writes nothing to localStorage/sessionStorage');
+});
+
+test('after resume, further evidence saves target the resumed job and merge with restored tests', async () => {
+  const h = harness();
+  const job = testingJob();
+  const pending = h.resume(job.jobId);
+  h.requests[0].respond(envelope(job));
+  await pending;
+
+  h.resultRow.value = '0.2 V drop on CMP ground';
+  const saving = h.run("$('saveTests').onclick()");
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.requests[1].url, '/api/jobs/SKSK-20261218-AAA111/tests');
+  assert.equal(h.requests[1].method, 'POST');
+  h.requests[1].respond({ test: { ...h.requests[1].body, recordedAt: '2026-12-18T12:00:00.000Z' } }, 201);
+  await saving;
+  assert.equal(h.run('testCount'), 3);
+  assert.deepEqual(JSON.parse(h.run('JSON.stringify(savedTests.slice(0,2).map(t=>t.id))')), ['ev-old', 'ev-new']);
+  assert.deepEqual(h.writes, []);
+});
+
+test('a delayed response for a previously requested job cannot replace the selected job', async () => {
+  const h = harness();
+  const jobA = testingJob();
+  const jobB = testingJob({ jobId: 'SKSK-20261218-BBB222', revision: 3, vehicle: { ...jobA.vehicle, vin: '2HGFC2F59JH000002', make: 'Honda', model: 'Civic' } });
+  const first = h.resume(jobA.jobId);
+  const second = h.resume(jobB.jobId);
+  h.requests[1].respond(envelope(jobB));
+  await second;
+  assert.equal(h.run('jobId'), jobB.jobId);
+  const before = JSON.stringify({ state: h.run('({jobId,savedTests,currentDiagnosisRevision,testCount})'), badge: h.get('jobBadge').textContent, vin: h.get('vin').value, status: h.get('diagStatus').textContent, resume: h.get('resumeStatus').textContent });
+  h.requests[0].respond(envelope(jobA));
+  await first;
+  const after = JSON.stringify({ state: h.run('({jobId,savedTests,currentDiagnosisRevision,testCount})'), badge: h.get('jobBadge').textContent, vin: h.get('vin').value, status: h.get('diagStatus').textContent, resume: h.get('resumeStatus').textContent });
+  assert.equal(after, before, 'the late job A response must not change the selected job B');
+  assert.equal(h.get('vin').value, '2HGFC2F59JH000002');
+});
+
+test('a delayed failure for an older request does not overwrite the current resume status', async () => {
+  const h = harness();
+  const jobB = testingJob({ jobId: 'SKSK-20261218-BBB222' });
+  const first = h.resume('SKSK-20261218-AAA111');
+  const second = h.resume(jobB.jobId);
+  h.requests[1].respond(envelope(jobB));
+  await second;
+  h.requests[0].respond({ success: false, error: 'Job not found' }, 404);
+  await first;
+  assert.equal(h.get('resumeStatus').textContent, 'Resumed SKSK-20261218-BBB222 from the server.');
+  assert.equal(h.run('jobId'), jobB.jobId);
+});
+
+test('New Job during an in-flight resume discards the late response', async () => {
+  const h = harness();
+  const pending = h.resume('SKSK-20261218-AAA111');
+  h.run('reset()');
+  h.requests[0].respond(envelope(testingJob()));
+  await pending;
+  assert.equal(h.run('jobId'), null);
+  assert.equal(h.get('jobBadge').textContent, 'NEW JOB');
+  assert.equal(h.get('vin').value, '');
+});
+
+test('persisted SAFETY_TRIAGE_ONLY hold is shown after resume and locks the same controls as a fresh run', async () => {
+  const fresh = harness();
+  fresh.run("safetyOnlyState();showSafetyLock(null,SAFETY_UNAVAILABLE)");
+  const locks = h => ({ safetyLock: h.get('safetyLock').hidden, jobId: h.run('jobId'), badge: h.get('jobBadge').textContent,
+    cards: ['testCard', 'verifyCard', 'estimateCard', 'invoiceCard'].map(id => h.get(id).hidden), furthest: h.run('furthestStage'),
+    note: h.get('safetyLockNote').textContent });
+
+  const h = harness();
+  const job = testingJob({ diagnosis: { revision: 1, recordedAt: DIAG_AT, result: {
+    driveDisposition: 'DO_NOT_DRIVE', diagnosticStatus: 'SAFETY_TRIAGE_ONLY', diagnosisGenerated: false, safetyTriage: 'DETERMINISTIC',
+    safetyAuthority: 'DETERMINISTIC_REPORTED_HOLD', safetyRisk: true, urgency: 'immediate', safetyWarning: 'Brake pedal goes to the floor. <b>Do not drive</b>.', repairAuthorized: false } },
+  tests: [], unverifiedDiagnosis: null });
+  const pending = h.resume(job.jobId);
+  h.requests[0].respond(envelope(job));
+  await pending;
+  assert.deepEqual(locks(h), locks(fresh));
+  assert.equal(h.get('safetyLock').hidden, false);
+  assert.equal(h.get('safetyLockText').textContent, 'Brake pedal goes to the floor. <b>Do not drive</b>.', 'warning is set as text, never HTML');
+  assert.match(h.get('diagStatus').textContent, /DO NOT DRIVE/);
+  assert.equal(h.run('jobId'), null, 'no lifecycle action can run against a safety-only hold');
+});
+
+test('persisted DO_NOT_DRIVE with a diagnosis keeps the lock and drops drive-required tests', async () => {
+  const h = harness();
+  const base = testingJob();
+  const job = testingJob({ diagnosis: { ...base.diagnosis, stale: false, result: { ...base.diagnosis.result,
+    driveDisposition: 'DO_NOT_DRIVE', safetyTriage: 'DETERMINISTIC', safetyWarning: 'Steering failure reported.',
+    recommendedTests: ['Road test at highway speed', 'Inspect steering linkage on lift'] } } });
+  const pending = h.resume(job.jobId);
+  h.requests[0].respond(envelope(job));
+  await pending;
+  assert.equal(h.get('safetyLock').hidden, false);
+  assert.equal(h.get('safetyLockText').textContent, 'Steering failure reported.');
+  assert.doesNotMatch(h.get('tests').innerHTML, /Road test/);
+  assert.match(h.get('tests').innerHTML, /Inspect steering linkage on lift/);
+  assert.match(h.get('diagStatus').textContent, /^DO NOT DRIVE — Resumed/);
+  assert.match(h.get('extra').placeholder, /must not be driven/);
+});
+
+test('verified and estimated state is restored as the existing UI renders it', async () => {
+  const h = harness();
+  const job = testingJob({ status: 'ESTIMATED', diagnosis: { ...testingJob().diagnosis, stale: false },
+    verification: { confirmed: true, confirmedCause: 'Camshaft position sensor circuit', diagnosisRevision: 2 },
+    verifiedCase: { fingerprint: 'vc-1' }, estimate: { diagnosis: 'Camshaft position sensor circuit', laborCost: 65, partsCost: 80, total: 145 } });
+  const pending = h.resume(job.jobId);
+  h.requests[0].respond(envelope(job));
+  await pending;
+  assert.equal(h.get('lockedCause').textContent, 'Camshaft position sensor circuit');
+  assert.equal(h.get('estimateCard').hidden, false);
+  assert.equal(h.get('invoiceCard').hidden, false);
+  assert.match(h.get('estimateOut').innerHTML, /145\.00/);
+  assert.match(h.get('verifyStatus').textContent, /VERIFIED_CASE already persisted at diagnosis revision 2/);
+  assert.equal(h.run('furthestStage'), 4);
+  assert.equal(h.run('lastEstimate.total'), 145);
+});
+
+test('server text is escaped wherever resume renders HTML', async () => {
+  const h = harness();
+  const evil = '<img src=x onerror=alert(1)>';
+  const base = testingJob();
+  const job = testingJob({
+    diagnosis: { ...base.diagnosis, result: { ...base.diagnosis.result, primaryCause: evil, recommendedTests: [evil] } },
+    unverifiedDiagnosis: { state: 'UNVERIFIED_DIAGNOSIS', mostLikelyCause: evil, diagnosisRevision: 2, stale: false },
+    tests: [{ id: 'x', name: evil, result: evil, evidenceRole: evil, confirmedFault: evil, recordedAt: DIAG_AT }]
+  });
+  const pending = h.resume(job.jobId);
+  h.requests[0].respond(envelope(job));
+  await pending;
+  for (const id of ['diagOut', 'tests', 'testOut', 'unverifiedOut', 'verifyEvidence']) {
+    assert.doesNotMatch(h.get(id).innerHTML, /<img/i, id + ' must not contain raw server markup');
+  }
+  assert.match(h.get('diagOut').innerHTML, /&lt;img/);
+  assert.match(h.get('testOut').innerHTML, /&lt;img/);
+});
+
+test('not-found, malformed id, and mismatched job responses load nothing', async () => {
+  const h = harness();
+  await h.resume('  ');
+  await h.resume('../../admin');
+  assert.equal(h.requests.length, 0, 'invalid job numbers never reach the server');
+
+  const missing = h.resume('SKSK-20261218-ZZZ999');
+  h.requests[0].respond({ success: false, error: 'Job not found' }, 404);
+  await missing;
+  assert.equal(h.get('resumeStatus').textContent, 'Resume failed: Job not found for this shop.');
+  assert.equal(h.run('jobId'), null);
+
+  const mismatch = h.resume('SKSK-20261218-AAA111');
+  h.requests[1].respond(envelope(testingJob({ jobId: 'SKSK-20261218-OTHER0' })));
+  await mismatch;
+  assert.match(h.get('resumeStatus').textContent, /different job; nothing was loaded/);
+  assert.equal(h.run('jobId'), null);
+  assert.deepEqual(h.writes, []);
+});
+
+test('resume code never touches browser storage and uses the shop-auth helper', () => {
+  const start = script.indexOf('const RESUME_JOB_ID=');
+  assert.ok(start > 0);
+  const block = script.slice(start);
+  assert.doesNotMatch(block, /localStorage|sessionStorage|document\.cookie|indexedDB/);
+  assert.match(block, /SKSKAuth\.request\(API\+path,\{method:'GET'/);
+  assert.match(html, /id="resumeJobId"/);
+  assert.match(html, /id="resumeJob"/);
+});
