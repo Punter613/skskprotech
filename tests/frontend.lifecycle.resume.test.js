@@ -390,3 +390,89 @@ test('new critical triage during retry still replaces the warning and fails clos
   assert.equal(h.run('jobId'), null, 'fresh critical triage must block all previous lifecycle actions');
   assert.match(h.get('diagStatus').textContent, /^DO NOT DRIVE/);
 });
+
+test('SAF-001C same held lifecycle cannot lose its warning on incomplete or contradictory successful resume', async () => {
+  for (const variant of ['missing', 'contradictory', 'failed-envelope']) {
+    const {h, job} = await resumeHeldJob();
+    const next = variant === 'missing' ? {...job, diagnosis: null} :
+      {...job, diagnosis: {...job.diagnosis, result: {...job.diagnosis.result,
+        driveDisposition: 'NO_RECORDED_HOLD', safetyTriage: null, safetyWarning: null}}};
+    const resume = h.resume(job.jobId);
+    assert.equal(h.get('safetyLock').hidden, false);
+    h.requests[1].respond({...envelope(next), ...(variant === 'failed-envelope' ? {success: false} : {})});
+    await resume;
+    assert.equal(h.get('safetyLock').hidden, false, variant);
+    assert.equal(h.get('safetyLockText').textContent, 'Steering failure reported.');
+    assert.equal(h.run('jobId'), job.jobId, 'failed refresh must not change the held job');
+    assert.match(h.get('resumeStatus').textContent, /failed|hold remains/i);
+  }
+});
+
+test('SAF-001C safety-only resumed job cannot masquerade as a distinct fresh episode', async () => {
+  for (const distinct of [false, true]) {
+    const h = harness();
+    const job = testingJob({diagnosis: { revision: 1, recordedAt: DIAG_AT, result: {
+      driveDisposition: 'DO_NOT_DRIVE', safetyTriage: 'DETERMINISTIC', diagnosticStatus: 'SAFETY_TRIAGE_ONLY',
+      diagnosisGenerated: false, safetyWarning: 'Brake pedal sinks.', repairAuthorized: false
+    } }, tests: [], unverifiedDiagnosis: null});
+    const resumed = h.resume(job.jobId);
+    h.requests[0].respond(envelope(job)); await resumed;
+    assert.equal(h.run('jobId'), null, 'diagnostic progression stays locked');
+    const { pending } = await retryAfterClearTriage(h);
+    const resultId = distinct ? 'SKSK-20261219-DISTINCT' : job.jobId;
+    h.requests[2].respond({success:true, jobId:resultId, result:{
+      diagnosisGenerated:true, diagnosticStatus:'UNVERIFIED', repairAuthorized:false,
+      primaryCause:'Fresh symptom assessment', recommendedTests:['Stationary observation']
+    }});
+    await pending;
+    assert.equal(h.get('safetyLock').hidden, distinct, 'only a distinct complete episode may replace the hold');
+    assert.equal(h.run('jobId'), distinct ? resultId : null);
+    assert.doesNotMatch(h.get('diagStatus').textContent, /safe to drive/i);
+  }
+});
+
+test('SAF-001C failed diagnosis state still renders an explicitly persisted hold and locks progression', async () => {
+  const h = harness();
+  const base = testingJob();
+  const job = testingJob({status:'DIAG_FAILED', diagnosis:{...base.diagnosis, result:{
+    ...base.diagnosis.result, driveDisposition:'DO_NOT_DRIVE', safetyTriage:'DETERMINISTIC',
+    safetyWarning:'Steering failure reported.'
+  }}});
+  const pending=h.resume(job.jobId);
+  h.requests[0].respond(envelope(job));await pending;
+  assert.equal(h.get('safetyLock').hidden,false);
+  assert.equal(h.get('safetyLockText').textContent,'Steering failure reported.');
+  assert.equal(h.run('jobId'),null);
+  assert.equal(h.get('verifyCard').hidden,true);
+  assert.equal(h.get('estimateCard').hidden,true);
+});
+
+test('SAF-001C freshly persisted safety-only diagnosis retains identity for a retry and resume', async () => {
+  const h=harness();
+  const job=testingJob({diagnosis:{revision:1,recordedAt:DIAG_AT,result:{
+    driveDisposition:'DO_NOT_DRIVE',safetyTriage:'DETERMINISTIC',diagnosticStatus:'SAFETY_TRIAGE_ONLY',
+    diagnosisGenerated:false,safetyWarning:'Brake pedal sinks.',repairAuthorized:false
+  }},tests:[],unverifiedDiagnosis:null});
+  h.get('symptoms').value='Brake pedal sinks.';
+  const first=h.run("$('diag').onclick()");
+  h.requests[0].respond({success:true,triggered:true,result:job.diagnosis.result});
+  await new Promise(resolve=>setImmediate(resolve));
+  h.requests[1].respond({success:true,jobId:job.jobId,result:job.diagnosis.result});
+  await first;
+  assert.equal(h.run('jobId'),null);
+  assert.equal(h.get('safetyLock').hidden,false);
+  const retry=h.run("$('diag').onclick()");
+  h.requests[2].respond({success:true,triggered:false});
+  await new Promise(resolve=>setImmediate(resolve));
+  h.requests[3].respond({success:true,jobId:job.jobId,result:{
+    diagnosisGenerated:true,diagnosticStatus:'UNVERIFIED',primaryCause:'Not a distinct episode'
+  }});
+  await retry;
+  assert.equal(h.run('jobId'),null);
+  assert.equal(h.get('safetyLock').hidden,false);
+  const refresh=h.resume(job.jobId);
+  h.requests[4].respond(envelope({...job,diagnosis:null}));await refresh;
+  assert.equal(h.get('safetyLock').hidden,false);
+  assert.equal(h.get('safetyLockText').textContent,'Brake pedal sinks.');
+  assert.deepEqual(h.writes,[],'hold identity is memory-only, not browser storage');
+});

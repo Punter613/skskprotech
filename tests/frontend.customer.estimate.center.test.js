@@ -453,3 +453,33 @@ test('B3 verified revision builder submits document-only changes and resets to o
   assert.equal(h.get('taxRate').disabled, false);
   assert.equal(h.get('basis').value, 'CUSTOMER_REQUEST');
 });
+
+test('SAF-001C an explicitly contradictory same-lifecycle no-hold refresh is not safety clearance', async () => {
+  const h=estimateCenterHarness();
+  const loaded=h.load('HELD');h.requests[0].respond(loadedCenter('HELD','DO_NOT_DRIVE'));await loaded;
+  const refresh=h.load('HELD');h.requests[1].respond(loadedCenter('HELD','NO_RECORDED_HOLD'));await refresh;
+  assert.match(h.get('jobSafetyStatus').textContent,/Last loaded lifecycle HELD: DO NOT DRIVE/);
+  assert.match(h.get('jobSafetyStatus').textContent,/current status unavailable/);
+  assert.equal(h.run('current'),null);
+  assert.equal(h.get('docsCard').hidden,true);
+  assert.equal(h.get('printContent').innerHTML,'');
+  assert.equal(h.printCount(),0);
+  const restored=h.load('HELD');h.requests[2].respond(loadedCenter('HELD','DO_NOT_DRIVE'));await restored;
+  assert.equal(h.run('current.lifecycleNumber'),'HELD');
+  h.run('printEstimate(current.quickEstimates[0])');
+  assert.match(h.get('printContent').innerHTML,/DO NOT DRIVE/);
+});
+
+test('SAF-001C a failed distinct-lifecycle lookup retains only the last selected held record as stale', async () => {
+  const h=estimateCenterHarness();
+  const loaded=h.load('HELD');h.requests[0].respond(loadedCenter('HELD','DO_NOT_DRIVE'));await loaded;
+  const missing=h.load('OTHER');h.requests[1].respond({success:false,error:'Not found'},404);await missing;
+  assert.match(h.get('jobSafetyStatus').textContent,/Last loaded lifecycle HELD: DO NOT DRIVE/);
+  assert.match(h.get('jobSafetyStatus').textContent,/current status unavailable/);
+  assert.equal(h.run('current'),null);
+  assert.equal(h.get('docsCard').hidden,true);
+  const next=h.load('OTHER');h.requests[2].respond(loadedCenter('OTHER','NO_RECORDED_HOLD'));await next;
+  assert.match(h.get('jobSafetyStatus').textContent,/Lifecycle OTHER: No safety hold is recorded/);
+  assert.match(h.get('jobSafetyStatus').textContent,/not a safe-to-drive determination/);
+  assert.doesNotMatch(h.get('jobSafetyStatus').textContent,/HELD|DO NOT DRIVE/);
+});
