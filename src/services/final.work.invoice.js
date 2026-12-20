@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const { createExactCentCodec } = require('./authorized.money');
 const { getJob, patchJob } = require('./job.lifecycle');
 const {
   workOrders,
@@ -17,38 +18,11 @@ function clean(value, max = 1000) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
-const MAX_SAFE_CENTS = BigInt(Number.MAX_SAFE_INTEGER);
-
 function invalidMoney() {
   return fail('Invoice source contains an invalid or unrepresentable monetary value.', 'INVALID_INVOICE_MONEY');
 }
 
-// Authorized snapshots are already denominated in cents. Never round, coerce,
-// or default them during billing: that would create a new unauthorized price.
-function invoiceCents(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw invalidMoney();
-  const [mantissa, exponent = '0'] = String(value).split('e');
-  const [whole, fraction = ''] = mantissa.split('.');
-  const digits = BigInt(whole + fraction);
-  const shift = Number(exponent) + 2 - fraction.length;
-  let cents;
-  if (shift >= 0) {
-    cents = digits * 10n ** BigInt(shift);
-  } else {
-    const divisor = 10n ** BigInt(-shift);
-    if (digits % divisor !== 0n) throw invalidMoney();
-    cents = digits / divisor;
-  }
-  if (cents > MAX_SAFE_CENTS) throw invalidMoney();
-  return cents;
-}
-
-function fromInvoiceCents(cents) {
-  if (cents > MAX_SAFE_CENTS) throw invalidMoney();
-  const amount = Number(cents) / 100;
-  if (invoiceCents(amount) !== cents) throw invalidMoney();
-  return amount;
-}
+const { toCents: invoiceCents, fromCents: fromInvoiceCents } = createExactCentCodec(invalidMoney);
 
 function clone(value) {
   return value == null ? value : JSON.parse(JSON.stringify(value));

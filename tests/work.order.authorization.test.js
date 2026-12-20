@@ -300,3 +300,120 @@ test('FIN-004 request key binds normalized authorized item scope', async () => {
   }
   assert.equal((await listWorkOrders(job.jobId)).length, 1);
 });
+
+async function authorizeAll(job, estimate) {
+  await recordCustomerDecisions(job.jobId, estimate.estimateId, estimate.revision,
+    estimate.workItems.map(item => ({ itemId: item.itemId, decision: 'AUTHORIZED' })));
+}
+
+async function patchAuthorizedPrices(jobId, changes) {
+  // Synthetic persisted legacy quote, not input accepted by the new quote route.
+  const job = await getJob(jobId);
+  const versions = job.customerEstimateCenter.quickEstimates.map(version => ({
+    ...version,
+    workItems: version.workItems.map((item, index) => ({ ...item, ...changes[index] }))
+  }));
+  await patchJob(jobId, { customerEstimateCenter: { ...job.customerEstimateCenter, quickEstimates: versions } });
+}
+
+test('Work Order rejects malformed persisted authorized monetary fields instead of defaulting or rounding them', async () => {
+  for (const field of ['partsCost', 'laborRate', 'laborCost', 'shopSupplies', 'tax', 'estimatedTotal']) {
+    for (const value of [undefined, null, '', false, '0', -1, 0.001, 1e100]) {
+      resetJobs();
+      const { job, estimate } = await makeEstimate();
+      await authorizeAll(job, estimate);
+      await patchAuthorizedPrices(job.jobId, [{ [field]: value }]);
+      const before = await getJob(job.jobId);
+      await assert.rejects(createWorkOrder(job.jobId, {
+        estimateId: estimate.estimateId, revision: estimate.revision, itemIds: ['LI-001']
+      }), error => error.code === 'INVALID_WORK_ORDER_MONEY' && error.statusCode === 409,
+      field + ': ' + String(value));
+      assert.deepEqual(await getJob(job.jobId), before);
+    }
+  }
+});
+
+test('Work Order cannot snapshot an inconsistent explicit authorized total', async () => {
+  const { job, estimate } = await makeEstimate();
+  await authorizeAll(job, estimate);
+  await patchAuthorizedPrices(job.jobId, [{ estimatedTotal: 0 }]);
+  const before = await getJob(job.jobId);
+  await assert.rejects(createWorkOrder(job.jobId, {
+    estimateId: estimate.estimateId, revision: estimate.revision, itemIds: ['LI-001']
+  }), error => error.code === 'AUTHORIZED_PRICE_SNAPSHOT_INVALID' && error.statusCode === 409);
+  assert.deepEqual(await getJob(job.jobId), before);
+});
+
+test('Work Order rejects malformed stored labor hours or tax rate rather than silently changing authorization', async () => {
+  for (const [field, value] of [['laborHours', null], ['laborHours', -1], ['laborHours', '2'],
+    ['taxRate', null], ['taxRate', '0'], ['taxRate', 101]]) {
+    resetJobs();
+    const { job, estimate } = await makeEstimate();
+    await authorizeAll(job, estimate);
+    await patchAuthorizedPrices(job.jobId, [{ [field]: value }]);
+    const before = await getJob(job.jobId);
+    await assert.rejects(createWorkOrder(job.jobId, {
+      estimateId: estimate.estimateId, revision: estimate.revision, itemIds: ['LI-001']
+    }), error => error.code === 'AUTHORIZED_PRICE_SNAPSHOT_INVALID' && error.statusCode === 409);
+    assert.deepEqual(await getJob(job.jobId), before);
+  }
+});
+
+test('Work Order execution totals preserve decimal cents, explicit zero and individual authorized prices', async () => {
+  const { job, estimate } = await makeEstimate([
+    { description: 'A', partsCost: 0.1, laborHours: 1, laborRate: 0.2, taxRate: 6, shopSupplies: 0.03 },
+    { description: 'B', partsCost: 0.1, laborHours: 1, laborRate: 0.2, taxRate: 6, shopSupplies: 0.03 },
+    { description: 'Zero', partsCost: 0, laborHours: 0, laborRate: 0, taxRate: 0, shopSupplies: 0 }
+  ]);
+  await authorizeAll(job, estimate);
+  const input = { estimateId: estimate.estimateId, revision: estimate.revision };
+  const { workOrder: order } = await createWorkOrder(job.jobId, input);
+  for (const [i, item] of order.workItems.entries()) {
+    for (const field of Object.keys(item.pricingSnapshot)) {
+      assert.equal(item.pricingSnapshot[field], estimate.workItems[i][field], field);
+    }
+  }
+  const expected = { authorizedPlanned: 0.7, completed: 0, cancelled: 0, remaining: 0.7 };
+  assert.deepEqual(order.totals, expected);
+  await updateWorkItemState(job.jobId, order.workOrderId, 'WOI-001', { state: 'IN_PROGRESS' });
+  const completed = await updateWorkItemState(job.jobId, order.workOrderId, 'WOI-001', { state: 'COMPLETED', completionNote: 'Finished A' });
+  assert.deepEqual(completed.totals, { authorizedPlanned: 0.7, completed: 0.35, cancelled: 0, remaining: 0.35 });
+  const cancelled = await updateWorkItemState(job.jobId, order.workOrderId, 'WOI-002', { state: 'CANCELLED' });
+  assert.deepEqual(cancelled.totals, { authorizedPlanned: 0.7, completed: 0.35, cancelled: 0.35, remaining: 0 });
+  assert.deepEqual((await createWorkOrder(job.jobId, input)).workOrder, cancelled);
+});
+
+test('Work Order rollup refuses unsafe or unrepresentable cent sums', async () => {
+  const { summarizeExecutionTotals } = require('../src/services/work.order');
+  const line = amount => ({ pricingSnapshot: { estimatedTotal: amount }, state: 'READY' });
+  for (const amounts of [[45035996273705, 45035996273705], [80000000000000, 0.01]]) {
+    assert.throws(() => summarizeExecutionTotals(amounts.map(line)),
+      error => error.code === 'INVALID_WORK_ORDER_MONEY' && error.statusCode === 409);
+  }
+  const { job, estimate } = await makeEstimate();
+  await authorizeAll(job, estimate);
+  const price = amount => ({ partsCost: amount, laborRate: 0, laborHours: 0, laborCost: 0,
+    shopSupplies: 0, taxRate: 0, tax: 0, estimatedTotal: amount });
+  await patchAuthorizedPrices(job.jobId, [price(80000000000000), price(0.01)]);
+  const before = await getJob(job.jobId);
+  await assert.rejects(createWorkOrder(job.jobId, {
+    estimateId: estimate.estimateId, revision: estimate.revision, itemIds: ['LI-001','LI-002']
+  }), error => error.code === 'INVALID_WORK_ORDER_MONEY' && error.statusCode === 409);
+  assert.deepEqual(await getJob(job.jobId), before);
+});
+
+test('Work Order and summary do not add a cent to a large representable authorized amount', async () => {
+  const { workOrderSummary } = require('../src/services/work.order');
+  const { job, estimate } = await makeEstimate();
+  await authorizeAll(job, estimate);
+  const amount = 45035996273700.02;
+  await patchAuthorizedPrices(job.jobId, [{ partsCost: amount, laborHours: 0, laborRate: 0,
+    laborCost: 0, shopSupplies: 0, taxRate: 0, tax: 0, estimatedTotal: amount }]);
+  const { workOrder } = await createWorkOrder(job.jobId, {
+    estimateId: estimate.estimateId, revision: estimate.revision, itemIds: ['LI-001']
+  });
+  assert.equal(workOrder.workItems[0].pricingSnapshot.partsCost, amount);
+  assert.equal(workOrder.workItems[0].pricingSnapshot.estimatedTotal, amount);
+  assert.equal(workOrder.totals.authorizedPlanned, amount);
+  assert.equal(workOrderSummary(await getJob(job.jobId))[0].authorizedPlanned, amount);
+});

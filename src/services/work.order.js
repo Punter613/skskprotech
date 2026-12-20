@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const { createExactCentCodec } = require('./authorized.money');
 const { getJob, patchJob } = require('./job.lifecycle');
 
 const WORK_ORDER_SCHEMA_VERSION = 1;
@@ -44,6 +45,44 @@ function fail(message, code = 'WORK_ORDER_CONFLICT', statusCode = 409) {
   error.code = code;
   error.statusCode = statusCode;
   return error;
+}
+
+const { toCents: workOrderCents, fromCents: fromWorkOrderCents } = createExactCentCodec(() =>
+  fail('Work Order source contains an invalid or unrepresentable monetary value.', 'INVALID_WORK_ORDER_MONEY')
+);
+
+function authorizedPricingSnapshot(item) {
+  const fields = ['partsCost', 'laborRate', 'laborCost', 'shopSupplies', 'tax', 'estimatedTotal'];
+  const cents = Object.fromEntries(fields.map(field => [field, workOrderCents(item[field])]));
+  if (cents.estimatedTotal !== cents.partsCost + cents.laborCost + cents.shopSupplies + cents.tax) {
+    throw fail('Authorized estimate line price does not balance.', 'AUTHORIZED_PRICE_SNAPSHOT_INVALID');
+  }
+  if (typeof item.laborHours !== 'number' || !Number.isFinite(item.laborHours) || item.laborHours < 0 ||
+      typeof item.taxRate !== 'number' || !Number.isFinite(item.taxRate) || item.taxRate < 0 || item.taxRate > 100) {
+    throw fail('Authorized estimate labor hours or tax rate is invalid.', 'AUTHORIZED_PRICE_SNAPSHOT_INVALID');
+  }
+  return {
+    partsCost: fromWorkOrderCents(cents.partsCost),
+    laborHours: item.laborHours,
+    laborRate: fromWorkOrderCents(cents.laborRate),
+    laborCost: fromWorkOrderCents(cents.laborCost),
+    shopSupplies: fromWorkOrderCents(cents.shopSupplies),
+    taxRate: item.taxRate,
+    tax: fromWorkOrderCents(cents.tax),
+    estimatedTotal: fromWorkOrderCents(cents.estimatedTotal)
+  };
+}
+
+// Legacy read-only summary fallback is retained for malformed historical
+// fields, but valid stored cents must never be rounded again.
+function summaryMoney(value) {
+  try {
+    workOrderCents(value);
+    return value;
+  } catch (error) {
+    if (error.code !== 'INVALID_WORK_ORDER_MONEY') throw error;
+    return money(value);
+  }
 }
 
 function withWorkOrderMutationLock(jobId, operation) {
@@ -208,14 +247,14 @@ function assertScopeIntegrity(order = {}) {
 
 function summarizeExecutionTotals(items = []) {
   const totals = items.reduce((acc, item) => {
-    const value = money(item.pricingSnapshot?.estimatedTotal);
+    const value = workOrderCents(item.pricingSnapshot?.estimatedTotal);
     acc.authorizedPlanned += value;
     if (item.state === 'COMPLETED') acc.completed += value;
     if (item.state === 'CANCELLED') acc.cancelled += value;
     if (!['COMPLETED', 'CANCELLED'].includes(item.state)) acc.remaining += value;
     return acc;
-  }, { authorizedPlanned: 0, completed: 0, cancelled: 0, remaining: 0 });
-  return Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, money(value)]));
+  }, { authorizedPlanned: 0n, completed: 0n, cancelled: 0n, remaining: 0n });
+  return Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, fromWorkOrderCents(value)]));
 }
 
 function deriveWorkOrderStatus(items = []) {
@@ -252,16 +291,7 @@ function buildWorkOrder(job, target, selected, input = {}) {
     notes: clean(item.notes, 800),
     packageId: clean(item.packageId, 80),
     packagePolicy: normalizePackagePolicy(item.packagePolicy),
-    pricingSnapshot: {
-      partsCost: money(item.partsCost),
-      laborHours: Number(item.laborHours) || 0,
-      laborRate: money(item.laborRate),
-      laborCost: money(item.laborCost),
-      shopSupplies: money(item.shopSupplies),
-      taxRate: Number(item.taxRate) || 0,
-      tax: money(item.tax),
-      estimatedTotal: money(item.estimatedTotal)
-    },
+    pricingSnapshot: authorizedPricingSnapshot(item),
     authorizationSnapshot: {
       decision: 'AUTHORIZED',
       decisionAt: item.decisionAt,
@@ -500,9 +530,9 @@ function workOrderSummary(job = {}) {
     status: order.status,
     sourceEstimate: clone(order.sourceEstimate),
     diagnosticTruthStatus: order.diagnosticTruthSnapshot?.status || 'NOT_VERIFIED',
-    authorizedPlanned: money(order.totals?.authorizedPlanned),
-    completed: money(order.totals?.completed),
-    remaining: money(order.totals?.remaining),
+    authorizedPlanned: summaryMoney(order.totals?.authorizedPlanned),
+    completed: summaryMoney(order.totals?.completed),
+    remaining: summaryMoney(order.totals?.remaining),
     createdAt: order.createdAt,
     updatedAt: order.updatedAt
   }));
