@@ -103,7 +103,7 @@ router.post('/:id/quick/:estimateId/revise', async (req, res) => {
     if (!estimate) return fail(res, 404, 'Lifecycle number not found', { lifecycleNumber: req.params.id });
     return res.status(201).json({ success: true, lifecycleNumber: req.params.id, estimate });
   } catch (err) {
-    return fail(res, 409, err.message, { lifecycleNumber: req.params.id, ...(err.code === 'JOB_REVISION_CONFLICT' ? { code: err.code } : {}) });
+    return fail(res, 409, err.message, { lifecycleNumber: req.params.id, ...(['JOB_REVISION_CONFLICT', 'ESTIMATE_REVISION_CONFLICT'].includes(err.code) ? { code: err.code } : {}) });
   }
 });
 

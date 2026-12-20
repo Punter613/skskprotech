@@ -441,3 +441,81 @@ test('invalid quick estimate create and revision fail atomically while explicit 
     assert.equal((await read()).customerEstimateCenter.quickEstimates[0].status,'SUPERSEDED');
   });
 });
+
+
+test('B3 revision: retained heterogeneous rates and line identities survive deletion and addition', async () => {
+  await withServer(async base => {
+    const created = await request(base, '/api/jobs/estimate-center/job', 'POST', {});
+    assert.equal(created.status, 201);
+    const id = created.body.jobId, center = '/api/jobs/estimate-center/' + id;
+    const quote = await request(base, center + '/quick', 'POST', { workItems: [
+      { description: 'First line', laborRate: 80, laborHours: 1, taxRate: 0 },
+      { description: 'Second line', laborRate: 120, laborHours: 2, taxRate: 7.5 },
+      { description: 'Complimentary', laborRate: 0, laborHours: 1, taxRate: 100, partsCost: 1 }
+    ] });
+    assert.equal(quote.status, 201);
+    const r1 = quote.body.estimate;
+    const decided = await request(base, center + '/quick/QE-001/1/decisions', 'POST', {
+      decisions: [{ itemId: 'LI-002', decision: 'AUTHORIZED' }]
+    });
+    assert.equal(decided.status, 200);
+    const revised = await request(base, center + '/quick/QE-001/revise', 'POST', {
+      baseRevision: 1, workItems: [
+        { itemId: 'LI-003', description: 'Complimentary', laborHours: 1, partsCost: 1 },
+        { description: 'New part', partsCost: 10 },
+        { itemId: 'LI-002', description: 'Second line', laborHours: 2 }
+      ]
+    });
+    assert.equal(revised.status, 201, JSON.stringify(revised.body));
+    const r2 = revised.body.estimate;
+    assert.deepEqual(r2.workItems.map(i => [i.itemId, i.laborRate, i.taxRate, i.estimatedTotal]), [
+      ['LI-003', 0, 100, 2], ['LI-004', 0, 0, 10], ['LI-002', 120, 7.5, 258]
+    ]);
+    assert.equal(r2.totals.identified, 270);
+    assert.equal(r2.totals.authorized, 0);
+    assert.ok(r2.workItems.every(i => i.decision === 'PROPOSED' && i.decisionAt === null));
+    const loaded = (await request(base, center)).body;
+    const old = loaded.quickEstimates.find(e => e.revision === 1);
+    assert.equal(old.status, 'SUPERSEDED');
+    assert.deepEqual(old.workItems.map(i => [i.itemId, i.laborRate, i.taxRate, i.estimatedTotal]),
+      r1.workItems.map(i => [i.itemId, i.laborRate, i.taxRate, i.estimatedTotal]));
+    assert.equal(old.workItems[1].decision, 'AUTHORIZED');
+  });
+});
+
+test('B3 revision: stale base and retired item IDs reject without changing the persisted job', async () => {
+  await withServer(async base => {
+    const created = await request(base, '/api/jobs/estimate-center/job', 'POST', {});
+    const id = created.body.jobId, center = '/api/jobs/estimate-center/' + id;
+    const quote = await request(base, center + '/quick', 'POST', { workItems: [
+      { description: 'Remove me', partsCost: 12 }, { description: 'Keep me', partsCost: 34 }
+    ] });
+    assert.equal(quote.status, 201);
+    const revised = await request(base, center + '/quick/QE-001/revise', 'POST', {
+      baseRevision: 1, workItems: [{ itemId: 'LI-002', description: 'Keep me', partsCost: 34 }]
+    });
+    assert.equal(revised.status, 201);
+    const read = async () => (await request(base, '/api/jobs/' + id)).body.job;
+    const before = await read();
+    const stale = await request(base, center + '/quick/QE-001/revise', 'POST', { baseRevision: 1 });
+    assert.equal(stale.status, 409, JSON.stringify(stale.body));
+    assert.equal(stale.body.code, 'ESTIMATE_REVISION_CONFLICT');
+    assert.deepEqual(await read(), before);
+    const retired = await request(base, center + '/quick/QE-001/revise', 'POST', {
+      baseRevision: 2, workItems: [{ itemId: 'LI-001', description: 'Recycled ID' }]
+    });
+    assert.equal(retired.status, 409);
+    assert.deepEqual(await read(), before);
+    const duplicate = await request(base, center + '/quick/QE-001/revise', 'POST', {
+      baseRevision: 2, workItems: [{ itemId: 'LI-002', description: 'A' }, { itemId: 'LI-002', description: 'B' }]
+    });
+    assert.equal(duplicate.status, 409);
+    assert.deepEqual(await read(), before);
+    const newRevision = await request(base, center + '/quick/QE-001/revise', 'POST', {
+      baseRevision: 2, workItems: [{ description: 'Genuinely new line', laborHours: 1, laborRate: 25 }]
+    });
+    assert.equal(newRevision.status, 201);
+    assert.equal(newRevision.body.estimate.workItems[0].itemId, 'LI-003');
+    assert.equal(newRevision.body.estimate.totals.identified, 25);
+  });
+});

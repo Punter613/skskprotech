@@ -1983,7 +1983,7 @@ paths:
       tags:
       - estimate-center
       summary: Revise a quick estimate
-      description: Creates the next revision of a quick estimate.
+      description: Creates the next proposed revision of a quick estimate. Retained item IDs preserve line identity; new lines omit itemId to receive a fresh ID that does not reuse any historical line of this estimate. Retired IDs are rejected. Explicit line and document default rates apply as supplied; retained lines with no applicable rate input inherit their prior rates. Prior customer decisions do not carry into the revision. Supply baseRevision to reject stale edits.
       operationId: reviseQuickEstimate
       security:
       - ShopApiKey: []
@@ -2010,6 +2010,10 @@ paths:
             schema:
               type: object
               properties:
+                baseRevision:
+                  type: integer
+                  minimum: 1
+                  description: The exact loaded estimate revision. A stale value returns 409 ESTIMATE_REVISION_CONFLICT; optional for legacy clients.
                 title:
                   type: string
                 basis:

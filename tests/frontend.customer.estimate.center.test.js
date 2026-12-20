@@ -395,3 +395,40 @@ test('DOT-FIN-01: invoice rail honors server eligibility and prints canonical li
   assert.match(h.get('printContent').innerHTML, /<td>\$37\.54<\/td>/);
   assert.match(h.get('printContent').innerHTML, /Final total:<\/b> \$37\.54/);
 });
+
+
+test('B3 revision builder retains row identity and heterogeneous rates when removing and adding rows', () => {
+  const h = estimateCenterHarness();
+  const appended = [];
+  h.get('builderItems').appendChild = row => appended.push(row);
+  h.run("loadBuilderFromEstimate({estimateId:'QE-001',revision:4,basis:'CUSTOMER_REQUEST',title:'Quote',workItems:[{itemId:'LI-001',laborRate:80,taxRate:0},{itemId:'LI-002',laborRate:120,taxRate:7.5}]})");
+  assert.deepEqual(appended.map(row => row.dataset.itemId), ['LI-001', 'LI-002']);
+  assert.match(appended[0].innerHTML, /class="taxRateOverride"[^>]*value="0"/);
+  assert.match(appended[1].innerHTML, /class="laborRateOverride"[^>]*value="120"/);
+  assert.match(appended[1].innerHTML, /class="taxRateOverride"[^>]*value="7.5"/);
+  h.run('addBuilderItem()');
+  assert.equal(appended[2].dataset.itemId, undefined);
+  // These rows represent the exact two surviving/added DOM nodes, not indices
+  // in the original estimate. Blank override fields use the current defaults.
+  const retained = h.makeRow(), added = h.makeRow();
+  retained.dataset.itemId = 'LI-002';
+  retained.querySelector('.desc').value = 'Retained line';
+  retained.querySelector('.laborRateOverride').value = '120';
+  retained.querySelector('.taxRateOverride').value = '7.5';
+  added.querySelector('.desc').value = 'New line';
+  h.get('laborRate').value = '65';
+  h.get('taxRate').value = '0';
+  h.run("revising={revision:4,workItems:[{itemId:'LI-001',laborRate:80,taxRate:0},{itemId:'LI-002',laborRate:120,taxRate:7.5}]}");
+  const body = JSON.parse(h.run('JSON.stringify(builderPayload())'));
+  assert.equal(body.baseRevision, 4);
+  assert.equal(body.workItems[0].itemId, 'LI-002');
+  assert.equal(body.workItems[0].laborRate, 120);
+  assert.equal(body.workItems[0].taxRate, 7.5);
+  assert.equal(body.workItems[1].itemId, undefined);
+  assert.equal(body.workItems[1].laborRate, 65);
+  assert.equal(body.workItems[1].taxRate, 0);
+  retained.querySelector('.laborRateOverride').value = '0';
+  assert.equal(h.run('builderPayload().workItems[0].laborRate'), 0);
+  retained.querySelector('.taxRateOverride').value = '101';
+  assert.throws(() => h.run('builderPayload()'), /work item 1 tax rate/i);
+});
