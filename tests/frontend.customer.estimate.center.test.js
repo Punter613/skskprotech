@@ -432,3 +432,24 @@ test('B3 revision builder retains row identity and heterogeneous rates when remo
   retained.querySelector('.taxRateOverride').value = '101';
   assert.throws(() => h.run('builderPayload()'), /work item 1 tax rate/i);
 });
+
+test('B3 verified revision builder submits document-only changes and resets to ordinary quote mode', () => {
+  const h = estimateCenterHarness();
+  h.run("loadBuilderFromEstimate({estimateId:'QE-001',revision:2,basis:'VERIFIED_REPAIR',sourceVerifiedEstimateFingerprint:'fixture',title:'Verified quote',totals:{identified:450},workItems:[{itemId:'LI-001',laborRate:100,taxRate:0,laborCost:250,estimatedTotal:450}]})");
+  assert.equal(h.get('builderItems').hidden, true);
+  assert.equal(h.get('addItem').hidden, true);
+  assert.equal(h.get('basis').disabled, true);
+  assert.equal(h.get('laborRate').disabled, true);
+  assert.equal(h.get('taxRate').disabled, true);
+  h.get('estimateTitle').value = 'Reissued quote';
+  assert.deepEqual(JSON.parse(h.run('JSON.stringify(builderPayload())')), { baseRevision: 2, title: 'Reissued quote' });
+  assert.match(h.get('builderStatus').textContent, /verified.*price.*450\.00/i);
+  assert.equal(h.get('basis').value, 'VERIFIED_REPAIR');
+  h.run('resetBuilder()');
+  assert.equal(h.get('builderItems').hidden, false);
+  assert.equal(h.get('addItem').hidden, false);
+  assert.equal(h.get('basis').disabled, false);
+  assert.equal(h.get('laborRate').disabled, false);
+  assert.equal(h.get('taxRate').disabled, false);
+  assert.equal(h.get('basis').value, 'CUSTOMER_REQUEST');
+});

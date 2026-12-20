@@ -239,6 +239,9 @@ async function createEstimateOnlyLifecycle(input = {}, shopId = '') {
 async function createQuickEstimate(jobId, input = {}, shopId = '') {
   const job = await getJob(jobId, shopId);
   if (!job) return null;
+  if (normalizeBasis(input.basis) === 'VERIFIED_REPAIR') {
+    throw new Error('Use the canonical verified estimate handoff for VERIFIED_REPAIR.');
+  }
   const estimate = buildQuickEstimate(job, input);
   await patchJob(jobId, {
     customerEstimateCenter: {
@@ -283,18 +286,9 @@ function verifiedHandoffPricing(snapshot) {
   };
 }
 
-async function handoffVerifiedEstimate(jobId, shopId = '') {
-  const job = await getJob(jobId, shopId);
-  if (!job) return null;
-  if (!job.estimate || !job.verifiedCase) throw new Error('Verified repair estimate is required before customer authorization handoff');
-
-  const snapshot = assertVerifiedEstimateSnapshot(job.estimate, job);
-  const sourceFingerprint = snapshot.fingerprint;
-  const existing = quickEstimates(job).find(estimate =>
-    estimate.basis === 'VERIFIED_REPAIR' && estimate.sourceVerifiedEstimateFingerprint === sourceFingerprint
-  );
-  if (existing) return { created: false, estimate: existing };
-
+// The persisted verified snapshot is the sole authority for this line.
+// A document-only revision can reissue it, never reprice or widen its scope.
+function buildVerifiedHandoffDocument(job, snapshot, options = {}) {
   const resolution = snapshot.repairResolution || {};
   const operation = resolution.operations?.[0];
   const description = clean(operation?.description || operation?.cause || snapshot.diagnosis || 'Verified repair', 600);
@@ -307,7 +301,7 @@ async function handoffVerifiedEstimate(jobId, shopId = '') {
     : ' Verified labor total preserved as recorded.';
   const estimate = buildQuickEstimateDocument(job, {
     basis: 'VERIFIED_REPAIR',
-    title: 'Verified repair — customer authorization'
+    title: options.title ?? 'Verified repair — customer authorization'
   }, [{
     itemId: 'LI-001',
     description,
@@ -317,11 +311,25 @@ async function handoffVerifiedEstimate(jobId, shopId = '') {
     decision: 'PROPOSED',
     decisionAt: null,
     decisionNote: ''
-  }]);
-  estimate.sourceVerifiedEstimateFingerprint = sourceFingerprint;
+  }], options);
+  estimate.sourceVerifiedEstimateFingerprint = snapshot.fingerprint;
   estimate.verifiedCaseFingerprint = snapshot.verifiedCaseFingerprint;
   estimate.repairResolutionFingerprint = snapshot.repairResolutionFingerprint;
   estimate.disclaimer = 'This customer authorization document is derived from the persisted verified repair estimate. The persisted verified prices, including recorded labor adjustments, are preserved; this handoff adds no tax or fees. Customer authorization approves the listed repair scope and price; it does not alter the underlying diagnostic evidence or VERIFIED_CASE.';
+  return estimate;
+}
+
+async function handoffVerifiedEstimate(jobId, shopId = '') {
+  const job = await getJob(jobId, shopId);
+  if (!job) return null;
+  if (!job.estimate || !job.verifiedCase) throw new Error('Verified repair estimate is required before customer authorization handoff');
+
+  const snapshot = assertVerifiedEstimateSnapshot(job.estimate, job);
+  const existing = quickEstimates(job).filter(estimate =>
+    estimate.basis === 'VERIFIED_REPAIR' && estimate.sourceVerifiedEstimateFingerprint === snapshot.fingerprint
+  ).sort((a, b) => Number(b.revision) - Number(a.revision))[0];
+  if (existing) return { created: false, estimate: existing };
+  const estimate = buildVerifiedHandoffDocument(job, snapshot);
 
   await patchJob(jobId, {
     customerEstimateCenter: {
@@ -330,6 +338,47 @@ async function handoffVerifiedEstimate(jobId, shopId = '') {
     }
   }, shopId, { expectedRevision: Number(job?.revision) || 0 });
   return { created: true, estimate };
+}
+
+function isVerifiedEstimateFamily(job, estimateId) {
+  return quickEstimates(job).some(estimate => estimate.estimateId === estimateId &&
+    (estimate.basis === 'VERIFIED_REPAIR' || estimate.sourceVerifiedEstimateFingerprint));
+}
+
+function verifiedDocumentRevision(job, previous, input, revision) {
+  // Do not reinterpret edits as new canonical pricing or silently demote a
+  // verified quote into a preliminary one. Route changed work through a new
+  // verified estimate or a separate preliminary/customer-request quote.
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+      Object.keys(input).some(key => !['title', 'baseRevision'].includes(key))) {
+    throw new Error('Verified repair revisions can change only the document title. Reprice in the verified estimate flow; quote additional work separately.');
+  }
+  if (input.title !== undefined && (typeof input.title !== 'string' || !clean(input.title, 300))) {
+    throw new Error('Verified repair revision requires a non-blank title when supplied.');
+  }
+  if (job.invoice || (job.workOrderCenter?.workOrders || []).some(order =>
+    order.sourceEstimate?.estimateId === previous.estimateId)) {
+    throw new Error('Verified repair revision is locked once a Work Order or Final Invoice exists.');
+  }
+  const snapshot = assertVerifiedEstimateSnapshot(job.estimate, job);
+  const estimate = buildVerifiedHandoffDocument(job, snapshot, {
+    estimateId: previous.estimateId, revision, title: input.title ?? previous.title
+  });
+  if (previous.basis !== estimate.basis ||
+      previous.sourceVerifiedEstimateFingerprint !== estimate.sourceVerifiedEstimateFingerprint ||
+      previous.verifiedCaseFingerprint !== estimate.verifiedCaseFingerprint ||
+      previous.repairResolutionFingerprint !== estimate.repairResolutionFingerprint) {
+    throw new Error('Verified repair revision source is missing or changed; use the current verified estimate handoff.');
+  }
+  const line = estimate.workItems[0];
+  const prior = previous.workItems?.[0];
+  const decisionFields = new Set(['decision', 'decisionAt', 'decisionNote']);
+  if (!Array.isArray(previous.workItems) || previous.workItems.length !== 1 ||
+      !prior || Object.entries(line).some(([key, value]) => !decisionFields.has(key) && prior[key] !== value) ||
+      Object.entries(totalsForItems(previous.workItems)).some(([key, value]) => previous.totals?.[key] !== value)) {
+    throw new Error('Verified repair revision requires historical scope and pricing reconciliation before reissue.');
+  }
+  return estimate;
 }
 
 // Existing item IDs represent line identity, not the array position. Reserve
@@ -403,14 +452,22 @@ async function reviseQuickEstimate(jobId, estimateId, input = {}, shopId = '') {
     throw error;
   }
   const revision = Number(previous.revision) + 1;
-  const sourceItems = revisionItems(job, previous, input);
-  const estimate = buildQuickEstimate(job, {
-    basis: input.basis ?? previous.basis,
-    title: input.title ?? previous.title,
-    laborRate: input.laborRate,
-    taxRate: input.taxRate,
-    workItems: sourceItems
-  }, { estimateId, revision });
+  let estimate;
+  if (isVerifiedEstimateFamily(job, estimateId)) {
+    estimate = verifiedDocumentRevision(job, previous, input, revision);
+  } else {
+    if (normalizeBasis(input.basis ?? previous.basis) === 'VERIFIED_REPAIR') {
+      throw new Error('Use the canonical verified estimate handoff for VERIFIED_REPAIR.');
+    }
+    const sourceItems = revisionItems(job, previous, input);
+    estimate = buildQuickEstimate(job, {
+      basis: input.basis ?? previous.basis,
+      title: input.title ?? previous.title,
+      laborRate: input.laborRate,
+      taxRate: input.taxRate,
+      workItems: sourceItems
+    }, { estimateId, revision });
+  }
 
   const now = new Date().toISOString();
   const versions = quickEstimates(job).map(version => {

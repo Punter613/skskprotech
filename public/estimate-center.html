@@ -21,7 +21,7 @@
 
 <section class="card" id="jobCard" hidden><div class="title">Loaded Customer / Vehicle</div><div id="jobSummary"></div><div id="relationshipSummary" class="status" hidden></div><div class="actions"><button class="btn" id="createReturnVisit">↩ Create Return Visit</button></div><div id="returnVisitStatus" class="status">A return visit creates a new lifecycle number. This historical job is never rewritten.</div></section>
 
-<section class="card" id="builderCard" hidden><div class="title">Quick / Preliminary Estimate</div><p class="muted">Build one or more work items. Each item can later be Authorized, Deferred, or Declined independently. Once a Work Order is created, that revision's decisions are locked; added or changed work requires a new revision and fresh customer authorization. Preliminary estimates never become diagnostic truth.</p><div class="grid3"><div class="field"><label>Estimate Basis</label><select id="basis"><option value="CUSTOMER_REQUEST">Customer Request</option><option value="PRELIMINARY_INSPECTION">Preliminary Inspection</option></select></div><div class="field"><label>Default Labor Rate ($/hr)</label><input id="laborRate" type="number" value="65" min="0" step="0.01"></div><div class="field"><label>Default Tax Rate (%)</label><input id="taxRate" type="number" value="0" min="0" max="100" step="0.01"></div></div><div class="field"><label>Estimate Title</label><input id="estimateTitle" value="Preliminary customer estimate"></div><div id="builderItems"></div><div class="actions"><button class="btn" id="addItem">＋ Add Work Item</button><button class="btn primary" id="saveEstimate">💾 Save Quick Estimate</button><button class="btn" id="cancelRevision" hidden>Cancel Revision</button></div><div id="builderStatus" class="status">Add the work the shop is pricing. The backend calculates totals deterministically.</div></section>
+<section class="card" id="builderCard" hidden><div class="title" id="builderHeading">Quick / Preliminary Estimate</div><p class="muted">Build one or more work items. Each item can later be Authorized, Deferred, or Declined independently. Once a Work Order is created, that revision's decisions are locked; added or changed work requires a new revision and fresh customer authorization. Preliminary estimates never become diagnostic truth.</p><div class="grid3"><div class="field"><label>Estimate Basis</label><select id="basis"><option value="CUSTOMER_REQUEST">Customer Request</option><option value="PRELIMINARY_INSPECTION">Preliminary Inspection</option><option value="VERIFIED_REPAIR" disabled hidden>Verified Repair</option></select></div><div class="field"><label>Default Labor Rate ($/hr)</label><input id="laborRate" type="number" value="65" min="0" step="0.01"></div><div class="field"><label>Default Tax Rate (%)</label><input id="taxRate" type="number" value="0" min="0" max="100" step="0.01"></div></div><div class="field"><label>Estimate Title</label><input id="estimateTitle" value="Preliminary customer estimate"></div><div id="builderItems"></div><div class="actions"><button class="btn" id="addItem">＋ Add Work Item</button><button class="btn primary" id="saveEstimate">💾 Save Quick Estimate</button><button class="btn" id="cancelRevision" hidden>Cancel Revision</button></div><div id="builderStatus" class="status">Add the work the shop is pricing. The backend calculates totals deterministically.</div></section>
 
 <section class="card" id="docsCard" hidden><div class="title">Estimate / Invoice History</div><div id="docs"></div></section>
 
@@ -44,7 +44,10 @@ function quoteOverrideField(el,label,fallback,max=Infinity){
   if(!el.validity?.badInput&&String(el.value??'').trim()==='')return fallback;
   return quoteField(el,label,max);
 }
+function isVerifiedRevision(est){return !!est&&(est.basis==='VERIFIED_REPAIR'||!!est.sourceVerifiedEstimateFingerprint||!!current?.quickEstimates?.some(e=>e.estimateId===est.estimateId&&(e.basis==='VERIFIED_REPAIR'||e.sourceVerifiedEstimateFingerprint)))}
+function verifiedBuilderMode(locked){$('builderHeading').textContent=locked?'Verified Repair Document Revision':'Quick / Preliminary Estimate';$('basis').disabled=locked;$('laborRate').disabled=locked;$('taxRate').disabled=locked;$('builderItems').hidden=locked;$('addItem').hidden=locked}
 function builderPayload(){
+  if(isVerifiedRevision(revising))return{baseRevision:Number(revising.revision),title:$('estimateTitle').value};
   const laborRate=quoteField($('laborRate'),'Labor rate'),taxRate=quoteField($('taxRate'),'Tax rate',100);
   const workItems=[...document.querySelectorAll('[data-builder-item]')].map((el,i)=>({
     itemId:el.dataset.itemId||undefined,description:el.querySelector('.desc').value,priority:el.querySelector('.priority').value,
@@ -54,8 +57,20 @@ function builderPayload(){
   }));
   return{basis:$('basis').value,title:$('estimateTitle').value,laborRate,taxRate,workItems,...(revising?{baseRevision:Number(revising.revision)}:{})};
 }
-function loadBuilderFromEstimate(est){revising=est;$('basis').value=est.basis;$('estimateTitle').value=est.title;$('laborRate').value=est.workItems?.[0]?.laborRate??65;$('taxRate').value=est.workItems?.[0]?.taxRate??0;$('builderItems').innerHTML='';(est.workItems||[]).forEach(addBuilderItem);$('cancelRevision').hidden=false;setStatus('builderStatus',`Creating revision ${Number(est.revision)+1} of ${est.estimateId}. The prior revision will remain readable. Existing line rates are retained; blank line rates use the defaults.`,'warn');$('builderCard').scrollIntoView({behavior:'smooth'})}
-function resetBuilder(defaults=false){revising=null;if(defaults){$('basis').value='CUSTOMER_REQUEST';$('laborRate').value=65;$('taxRate').value=0;}$('builderItems').innerHTML='';addBuilderItem();$('cancelRevision').hidden=true;$('estimateTitle').value='Preliminary customer estimate';setStatus('builderStatus','Add the work the shop is pricing. The backend calculates totals deterministically.')}
+function loadBuilderFromEstimate(est){
+  revising=est;const verified=isVerifiedRevision(est);verifiedBuilderMode(verified);
+  $('estimateTitle').value=est.title;$('builderItems').innerHTML='';$('cancelRevision').hidden=false;
+  if(verified){
+    $('basis').value='VERIFIED_REPAIR';$('laborRate').value=est.workItems?.[0]?.laborRate??'';$('taxRate').value=est.workItems?.[0]?.taxRate??'';
+    const total=typeof est.totals?.identified==='number'&&Number.isFinite(est.totals.identified)?` (${dollars(est.totals.identified)})`:'';
+    setStatus('builderStatus',`Creating revision ${Number(est.revision)+1} of ${est.estimateId}. Verified scope and price${total} are locked. Change only the title; reprice in the verified estimate flow or quote additional work separately. Fresh customer authorization is required.`,'warn');
+  }else{
+    $('basis').value=est.basis;$('laborRate').value=est.workItems?.[0]?.laborRate??65;$('taxRate').value=est.workItems?.[0]?.taxRate??0;(est.workItems||[]).forEach(addBuilderItem);
+    setStatus('builderStatus',`Creating revision ${Number(est.revision)+1} of ${est.estimateId}. The prior revision will remain readable. Existing line rates are retained; blank line rates use the defaults.`,'warn');
+  }
+  $('builderCard').scrollIntoView({behavior:'smooth'})
+}
+function resetBuilder(defaults=false){const verified=isVerifiedRevision(revising);revising=null;verifiedBuilderMode(false);if(defaults||verified){$('basis').value='CUSTOMER_REQUEST';$('laborRate').value=65;$('taxRate').value=0;}$('builderItems').innerHTML='';addBuilderItem();$('cancelRevision').hidden=true;$('estimateTitle').value='Preliminary customer estimate';setStatus('builderStatus','Add the work the shop is pricing. The backend calculates totals deterministically.')}
 // A read invalidates the prior selection immediately, even for the same lifecycle.
 function captureSelection(data=current){return{data,seq:loadSeq}}
 function selectionIsCurrent(ctx){return !loadingLifecycle&&current===ctx.data&&loadSeq===ctx.seq}
@@ -142,14 +157,15 @@ $('createJob').onclick=()=>{
   const body={customer:{name:$('newName').value,phone:$('newPhone').value},vehicle:{year:$('newYear').value,make:$('newMake').value,model:$('newModel').value,vin:$('newVin').value,mileage:Number($('newMileage').value)||0},requestedService:$('newRequest').value};
   return mutateSelection(ctx,'Create estimate-only lifecycle','/api/jobs/estimate-center/job',body,d=>{const id=confirmedCreation(d);return{id,message:`Created ${id}. You can now build the preliminary estimate.`}});
 };
-$('addItem').onclick=()=>{if(current&&!loadingLifecycle&&!pendingMutation)addBuilderItem()};
+$('addItem').onclick=()=>{if(current&&!loadingLifecycle&&!pendingMutation&&!isVerifiedRevision(revising))addBuilderItem()};
 $('cancelRevision').onclick=()=>{if(current&&!loadingLifecycle&&!pendingMutation)resetBuilder()};
 $('saveEstimate').onclick=()=>{
   const ctx=captureSelection(),id=ctx.data?.lifecycleNumber;if(!id||!selectionIsCurrent(ctx)||pendingMutation)return;
   if(revising&&!ctx.data.quickEstimates.some(e=>e.estimateId===revising.estimateId&&e.revision===revising.revision&&e.status!=='SUPERSEDED')){setStatus('builderStatus','Selected revision changed. Cancel and choose the current estimate revision.','bad');return}
   let payload;try{payload=builderPayload()}catch(e){setStatus('builderStatus',e.message,'bad');return}
   const path=revising?`/api/jobs/estimate-center/${encodeURIComponent(id)}/quick/${encodeURIComponent(revising.estimateId)}/revise`:`/api/jobs/estimate-center/${encodeURIComponent(id)}/quick`;
-  return mutateSelection(ctx,`Save estimate for ${id}`,path,payload,d=>({id,message:`Saved ${confirmedEstimate(d,id)} for lifecycle ${id}. Preliminary quote only — no diagnostic verification was created.`}),()=>resetBuilder());
+  const verified=isVerifiedRevision(revising);
+  return mutateSelection(ctx,`Save estimate for ${id}`,path,payload,d=>({id,message:`Saved ${confirmedEstimate(d,id)} for lifecycle ${id}. ${verified?'Verified scope and price unchanged; fresh customer authorization required.':'Preliminary quote only — no diagnostic verification was created.'}`}),()=>resetBuilder());
 };
 resetBuilder(true);syncMutationControls();const requestedJob=new URLSearchParams(window.location.search).get('job');if(requestedJob)loadLifecycle(requestedJob);
 </script></body></html>
