@@ -132,8 +132,9 @@ async function loadLifecycle(id){
     const d=await request(`/api/jobs/estimate-center/${encodeURIComponent(id)}`);
     if(seq!==loadSeq)return;
     if(d?.success!==true||d.lifecycleNumber!==id||!Array.isArray(d.quickEstimates))throw new Error('Invalid lifecycle response');
-    // An old backend or malformed payload cannot erase a previously recorded hold.
-    if(lastSafetyRecord?.lifecycleNumber===id&&lastSafetyRecord.safetyDisposition==='DO_NOT_DRIVE'&&!['DO_NOT_DRIVE','NO_RECORDED_HOLD'].includes(d.safetyDisposition))throw new Error('Current safety status unavailable');
+    // Neither a missing nor contradictory projection can release a known
+    // hold on the same lifecycle. Commercial readback confers no clearance.
+    if(lastSafetyRecord?.lifecycleNumber===id&&lastSafetyRecord.safetyDisposition==='DO_NOT_DRIVE'&&d.safetyDisposition!=='DO_NOT_DRIVE')throw new Error('Current safety status unavailable or inconsistent; previous hold remains.');
     current=d;$('lifeBadge').textContent=d.lifecycleNumber;$('lookup').value=d.lifecycleNumber;$('jobSummary').innerHTML=jobSummary(d);
     lastSafetyRecord={lifecycleNumber:d.lifecycleNumber,safetyDisposition:d.safetyDisposition};renderSafetyNotice(lastSafetyRecord);
     renderRelationshipHistory(d);$('jobCard').hidden=false;$('builderCard').hidden=false;renderDocs(d);
@@ -141,7 +142,9 @@ async function loadLifecycle(id){
   }catch(e){
     if(seq!==loadSeq)return;
     current=null;$('lifeBadge').textContent='NO JOB LOADED';$('jobCard').hidden=true;$('builderCard').hidden=true;$('docsCard').hidden=true;
-    if(lastSafetyRecord?.lifecycleNumber===id&&lastSafetyRecord.safetyDisposition==='DO_NOT_DRIVE')renderSafetyNotice(lastSafetyRecord,true);
+    // Failed lookup of any ID did not establish a different current lifecycle.
+    // Keep the explicitly labelled last loaded hold, never attach it to that ID.
+    if(lastSafetyRecord?.safetyDisposition==='DO_NOT_DRIVE')renderSafetyNotice(lastSafetyRecord,true);
     else{lastSafetyRecord=null;renderSafetyNotice(null)}
     setStatus('lookupStatus',e.message,'bad');
   }finally{if(seq===loadSeq){loadingLifecycle=false;syncMutationControls()}}
