@@ -3,6 +3,7 @@
 const { createJob, getJob, patchJob } = require('./job.lifecycle');
 const { assertPersistenceConfigured } = require('../db');
 const { assertVerifiedEstimateSnapshot } = require('../core/evidence/verified.estimate.snapshot');
+const { createExactCentCodec } = require('./authorized.money');
 
 const QUICK_ESTIMATE_TYPE = 'QUICK_ESTIMATE';
 const QUICK_ESTIMATE_BASES = new Set(['CUSTOMER_REQUEST', 'PRELIMINARY_INSPECTION', 'VERIFIED_REPAIR']);
@@ -157,9 +158,6 @@ function statusFromDecisions(items = [], fallback = 'PRESENTED') {
 }
 
 function buildQuickEstimate(job, input = {}, options = {}) {
-  const now = new Date().toISOString();
-  const estimateId = options.estimateId || `QE-${String(nextEstimateSequence(job)).padStart(3, '0')}`;
-  const revision = Number(options.revision || 1);
   const laborRate = quoteAmount(input.laborRate, 'laborRate');
   const taxRate = quoteAmount(input.taxRate, 'taxRate', 0, 100);
   const rawItems = Array.isArray(input.workItems) ? input.workItems : [];
@@ -167,6 +165,15 @@ function buildQuickEstimate(job, input = {}, options = {}) {
   if (rawItems.length > 30) throw new Error('Quick estimate supports up to 30 work items');
 
   const workItems = rawItems.map((item, index) => normalizeWorkItem(item, index, { laborRate, taxRate }));
+  return buildQuickEstimateDocument(job, input, workItems, options);
+}
+
+// Internal document assembly accepts only server-normalized lines. Public
+// Quick Estimate and revision inputs still go through normalizeWorkItem.
+function buildQuickEstimateDocument(job, input, workItems, options = {}) {
+  const now = new Date().toISOString();
+  const estimateId = options.estimateId || `QE-${String(nextEstimateSequence(job)).padStart(3, '0')}`;
+  const revision = Number(options.revision || 1);
   const itemIds = new Set();
   for (const item of workItems) {
     if (itemIds.has(item.itemId)) throw new Error(`Duplicate work item id: ${item.itemId}`);
@@ -242,6 +249,40 @@ async function createQuickEstimate(jobId, input = {}, shopId = '') {
   return estimate;
 }
 
+function invalidVerifiedPricing() {
+  return new Error('Verified estimate pricing snapshot is inconsistent or contains an invalid monetary value.');
+}
+const { toCents: verifiedCents, fromCents: fromVerifiedCents } = createExactCentCodec(invalidVerifiedPricing);
+
+function verifiedHandoffPricing(snapshot) {
+  const labor = snapshot.repairResolution?.labor;
+  const laborHours = labor?.hours;
+  if (typeof laborHours !== 'number' || !Number.isFinite(laborHours) ||
+      laborHours < 0 || laborHours > 40 || laborHours !== snapshot.estimatedHours) {
+    throw invalidVerifiedPricing();
+  }
+  const rate = verifiedCents(labor.hourlyRate);
+  const parts = verifiedCents(snapshot.partsCost);
+  const laborCost = verifiedCents(snapshot.laborCost);
+  const total = verifiedCents(snapshot.total);
+  if (parts !== verifiedCents(snapshot.repairResolution?.partsTotal) || total !== parts + laborCost) {
+    throw invalidVerifiedPricing();
+  }
+  // A canonical verified estimate already includes its labor adjustments.
+  // Carry its monetary amounts forward, rather than multiplying base hours
+  // and rate again. This handoff does not invent a tax or additional charge.
+  return {
+    partsCost: fromVerifiedCents(parts),
+    laborHours,
+    laborRate: fromVerifiedCents(rate),
+    laborCost: fromVerifiedCents(laborCost),
+    shopSupplies: 0,
+    taxRate: 0,
+    tax: 0,
+    estimatedTotal: fromVerifiedCents(total)
+  };
+}
+
 async function handoffVerifiedEstimate(jobId, shopId = '') {
   const job = await getJob(jobId, shopId);
   if (!job) return null;
@@ -257,25 +298,30 @@ async function handoffVerifiedEstimate(jobId, shopId = '') {
   const resolution = snapshot.repairResolution || {};
   const operation = resolution.operations?.[0];
   const description = clean(operation?.description || operation?.cause || snapshot.diagnosis || 'Verified repair', 600);
-  const estimate = buildQuickEstimate(job, {
+  if (!description) throw new Error('Work item 1 requires a description');
+  const pricing = verifiedHandoffPricing(snapshot);
+  const rust = snapshot.rustAdjustment;
+  const laborNote = rust?.applied === true && typeof rust.multiplier === 'number' &&
+    Number.isFinite(rust.multiplier) && rust.multiplier > 1
+    ? ` Recorded rust adjustment multiplier ${rust.multiplier}; verified labor total preserved.`
+    : ' Verified labor total preserved as recorded.';
+  const estimate = buildQuickEstimateDocument(job, {
     basis: 'VERIFIED_REPAIR',
-    title: 'Verified repair — customer authorization',
-    laborRate: resolution.labor?.hourlyRate || 0,
-    taxRate: 0,
-    workItems: [{
-      itemId: 'LI-001',
-      description,
-      priority: snapshot.priority === 'high' ? 'CRITICAL' : snapshot.priority === 'medium' ? 'WARNING' : 'ROUTINE',
-      partsCost: snapshot.partsCost,
-      laborHours: resolution.labor?.hours || snapshot.estimatedHours || 0,
-      laborRate: resolution.labor?.hourlyRate || 0,
-      notes: `Verified diagnostic scope. VERIFIED_CASE ${snapshot.verifiedCaseFingerprint}.`
-    }]
-  });
+    title: 'Verified repair — customer authorization'
+  }, [{
+    itemId: 'LI-001',
+    description,
+    priority: snapshot.priority === 'high' ? 'CRITICAL' : snapshot.priority === 'medium' ? 'WARNING' : 'ROUTINE',
+    notes: `Verified diagnostic scope. VERIFIED_CASE ${snapshot.verifiedCaseFingerprint}.${laborNote}`,
+    ...pricing,
+    decision: 'PROPOSED',
+    decisionAt: null,
+    decisionNote: ''
+  }]);
   estimate.sourceVerifiedEstimateFingerprint = sourceFingerprint;
   estimate.verifiedCaseFingerprint = snapshot.verifiedCaseFingerprint;
   estimate.repairResolutionFingerprint = snapshot.repairResolutionFingerprint;
-  estimate.disclaimer = 'This customer authorization document is derived from the persisted verified repair estimate. Customer authorization approves the listed repair scope and price; it does not alter the underlying diagnostic evidence or VERIFIED_CASE.';
+  estimate.disclaimer = 'This customer authorization document is derived from the persisted verified repair estimate. The persisted verified prices, including recorded labor adjustments, are preserved; this handoff adds no tax or fees. Customer authorization approves the listed repair scope and price; it does not alter the underlying diagnostic evidence or VERIFIED_CASE.';
 
   await patchJob(jobId, {
     customerEstimateCenter: {
