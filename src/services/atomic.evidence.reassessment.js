@@ -15,6 +15,7 @@ const {
   reassessmentReason,
   reassessDiagnosis,
   lockReassessmentSafety,
+  hasPersistedSafetyHold,
   jobDtcEvidence,
   trustedJobDtcs
 } = require('./diagnostic.reassessment');
@@ -71,9 +72,12 @@ async function persistEvidenceBatch(jobId, evidence = [], shopId = '') {
 
 async function applyReassessment(jobId, current, reason, reassessDiagnosisFn, shopId = '') {
   const provenanceRefreshRequired = needsDtcProvenanceReassessment(current);
-  const candidate = await reassessDiagnosisFn(current);
+  // Apply the existing deterministic safety policy before the provider.
+  // A held case has no candidate to generate; quota must not suppress a hold.
+  const hold = lockReassessmentSafety(current, null);
+  const candidate = hold || await reassessDiagnosisFn(current);
   if (!candidate) throw new Error('Diagnostic reassessment produced no replacement diagnosis');
-  const reassessed = lockReassessmentSafety(current, candidate);
+  const reassessed = hold || lockReassessmentSafety(current, candidate);
 
   const previousDiagnosis = current.diagnosis;
   const revision = Math.max(1, Number(previousDiagnosis.revision) || 1) + 1;
@@ -114,7 +118,7 @@ async function applyReassessment(jobId, current, reason, reassessDiagnosisFn, sh
       staleReason: null,
       staleAt: null
     }
-  }, shopId, { expectedRevision: Number(current?.revision) || 0 });
+  }, shopId, { expectedRevision: Number(current?.revision) || 0, requireDurable: hasPersistedSafetyHold(reassessed) });
 }
 
 function failClosedAfterEvidence(error, saveResult, reason) {
@@ -167,6 +171,19 @@ async function atomicUnverifiedDiagnosis(jobId, evidence = [], options = {}, sho
     }
     if (current.diagnosis?.stale === true || hasNewEvidenceSinceDiagnosis(current)) {
       throw failClosedAfterEvidence(new Error('Diagnosis remains stale after reassessment'), saveResult, reason);
+    }
+
+    // A safety-only result is a successful restriction, not a new diagnosis.
+    // Retain the established 409 contract and report the committed evidence.
+    if (hasPersistedSafetyHold(current.diagnosis?.result)) {
+      throw Object.assign(new Error('DO NOT DRIVE — safety hold remains active. No fresh diagnosis is available.'), {
+        code: 'SAFETY_HOLD_ACTIVE', statusCode: 409,
+        safetyDisposition: 'DO_NOT_DRIVE',
+        evidenceSaved: saveResult.saved.length > 0,
+        evidenceSavedCount: saveResult.saved.length, evidenceReusedCount: saveResult.reused.length,
+        savedEvidence: saveResult.saved, reusedEvidence: saveResult.reused,
+        diagnosisStale: current.diagnosis?.stale === true, reassessmentReason: reason
+      });
     }
 
     const job = await recordUnverifiedDiagnosis(jobId, shopId);

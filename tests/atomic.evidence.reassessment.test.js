@@ -253,23 +253,42 @@ test('unverified diagnosis groups concurrent oil-leak candidates without verifyi
   assert.equal(out.estimateReady, false);
 });
 
-test('atomic persistence re-locks an unsafe replacement diagnosis', async () => {
+test('atomic reassessment retains a prior hold without dispatching or generating a cause', async () => {
   resetJobs();
   const job = await seedJob('SKSK-ATOMIC-SAFETY');
   await patchJob(job.jobId,{diagnosis:{...job.diagnosis,result:{...job.diagnosis.result,driveDisposition:'DO_NOT_DRIVE',safetyWarning:'Arrange towing.',repairAuthorized:false}}});
-  const response = await atomicUnverifiedDiagnosis(job.jobId,[roadEvidence()],{
-    reassessDiagnosisFn:async()=>({primaryCause:'Coil',driveDisposition:'OK_TO_DRIVE',repairAuthorized:true,recommendedTests:['Drive home']})
-  });
+  let dispatches = 0;
+  await assert.rejects(atomicUnverifiedDiagnosis(job.jobId,[roadEvidence()],{
+    reassessDiagnosisFn:async()=>{dispatches++;return {primaryCause:'Coil',driveDisposition:'OK_TO_DRIVE',repairAuthorized:true,recommendedTests:['Drive home']};}
+  }), error => error.code === 'SAFETY_HOLD_ACTIVE' && error.safetyDisposition === 'DO_NOT_DRIVE' && error.evidenceSavedCount === 1);
+  assert.equal(dispatches,0);
   const stored = await getJob(job.jobId);
-  for(const result of [response.job.diagnosis.result,stored.diagnosis.result]){
-    assert.equal(result.driveDisposition,'DO_NOT_DRIVE');
-    assert.equal(result.repairAuthorized,false);
-    assert.equal(result.diagnosisGenerated,false);
-    assert.match(result.safetyWarning,/towing/);
-    assert.deepEqual(result.repairSteps,[]);
-  }
+  const result = stored.diagnosis.result;
+  assert.equal(result.driveDisposition,'DO_NOT_DRIVE');
+  assert.equal(result.repairAuthorized,false);
+  assert.equal(result.diagnosisGenerated,false);
+  assert.equal(result.primaryCause,'');
+  assert.match(result.safetyWarning,/towing/);
+  assert.deepEqual(result.repairSteps,[]);
   assert.equal(stored.diagnosis.revision,2);
-  assert.equal(response.job.unverifiedDiagnosis.repairAuthorized,false);
+  assert.ok(!stored.unverifiedDiagnosis || stored.unverifiedDiagnosis.stale);
+});
+
+test('prior precautionary model signal is retained without false deterministic authority', async () => {
+  resetJobs();
+  const job = await seedJob('SKSK-ATOMIC-PRECAUTION');
+  const { modelSafetyHoldResult } = require('../src/core/orchestrator/safety.authority');
+  const original = modelSafetyHoldResult();
+  await patchJob(job.jobId,{diagnosis:{...job.diagnosis,result:original}});
+  await assert.rejects(atomicUnverifiedDiagnosis(job.jobId,[roadEvidence()],{
+    reassessDiagnosisFn:async()=>{throw new Error('Provider must not dispatch');}
+  }), error => error.code === 'SAFETY_HOLD_ACTIVE');
+  const stored = await getJob(job.jobId);
+  assert.equal(stored.diagnosis.result.safetyAuthority,'MODEL_SIGNAL_PRECAUTIONARY_HOLD');
+  assert.equal(stored.diagnosis.result.safetyTriage,'PRECAUTIONARY');
+  assert.equal(stored.diagnosis.result.driveDisposition,'DO_NOT_DRIVE');
+  assert.equal(stored.diagnosis.result.primaryCause,'');
+  assert.match(stored.diagnosis.result.safetyWarning,/not been independently verified/);
 });
 
 test('single and atomic batch share exact evidence identity across both retry directions', async () => {

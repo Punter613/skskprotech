@@ -806,7 +806,7 @@ paths:
       tags:
       - jobs
       summary: Save a batch of test evidence atomically
-      description: Persists several test results in one serialized mutation and marks the prior diagnosis stale. 201 when new evidence was saved, 200 when all were reused.
+      description: Persists several test results in one serialized mutation and marks the prior diagnosis stale. 201 when new evidence was saved, 200 when all were reused. The response projects the persisted safety disposition; NO_RECORDED_HOLD is not clearance to drive.
       operationId: recordJobTestBatch
       security:
       - ShopApiKey: []
@@ -851,6 +851,11 @@ paths:
                     example: true
                   jobId:
                     type: string
+                  safetyDisposition:
+                    type: string
+                    enum:
+                    - DO_NOT_DRIVE
+                    - NO_RECORDED_HOLD
                   evidenceSavedCount:
                     type: integer
                   evidenceReusedCount:
@@ -872,6 +877,11 @@ paths:
                     type: string
                   status:
                     type: string
+                  safetyDisposition:
+                    type: string
+                    enum:
+                    - DO_NOT_DRIVE
+                    - NO_RECORDED_HOLD
                   evidenceSavedCount:
                     type: integer
                   evidenceReusedCount:
@@ -906,7 +916,7 @@ paths:
       tags:
       - jobs
       summary: Get an unverified diagnosis
-      description: Optionally saves unsaved evidence, reassesses from the persisted case, then returns an UNVERIFIED_DIAGNOSIS. Never authorizes repair and never unlocks Estimate (estimateReady is always false).
+      description: Optionally saves unsaved evidence, reassesses from the persisted case, then returns an UNVERIFIED_DIAGNOSIS. An active safety hold returns 409 SAFETY_HOLD_ACTIVE with safetyDisposition DO_NOT_DRIVE and saved/reused evidence metadata; no diagnostic candidate is issued. NO_RECORDED_HOLD is not clearance to drive. Never authorizes repair and never unlocks Estimate (estimateReady is always false).
       operationId: requestUnverifiedDiagnosis
       security:
       - ShopApiKey: []
@@ -947,6 +957,11 @@ paths:
                     type: string
                   status:
                     type: string
+                  safetyDisposition:
+                    type: string
+                    enum:
+                    - DO_NOT_DRIVE
+                    - NO_RECORDED_HOLD
                   diagnosisState:
                     type: string
                     example: UNVERIFIED_DIAGNOSIS

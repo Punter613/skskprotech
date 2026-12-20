@@ -44,6 +44,7 @@ function harness() {
     meaningfulResult: value => !!value.trim(),
     esc: value => String(value),
     renderVerifyEvidence() { renderCount++; },
+    applyReassessmentHold: () => false, // exercised with real lifecycle script in frontend.lifecycle.resume.test.js
     verificationEligibleTests: () => context.savedTests.filter(item => item.evidenceRole === 'CONFIRMS' && item.confirmedFault),
     stage: value => stages.push(value),
     setStatus: (...args) => statuses.push(args),

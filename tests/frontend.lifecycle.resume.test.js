@@ -30,7 +30,8 @@ function harness() {
       id, value: '', textContent: '', innerHTML: '', hidden: false, disabled: false, className: '', dataset: {}, listeners: {}, placeholder: '',
       classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
       addEventListener(event, listener) { this.listeners[event] = listener; },
-      replaceChildren() { this.innerHTML = ''; this.textContent = ''; }
+      replaceChildren() { this.innerHTML = ''; this.textContent = ''; },
+      closest() { return { insertAdjacentElement() {} }; }
     });
     return elements.get(id);
   };
@@ -48,7 +49,7 @@ function harness() {
   const context = vm.createContext({
     navigator: {}, location: { hostname: 'localhost' }, AbortController, AbortSignal, setTimeout, clearTimeout, localStorage, sessionStorage,
     window: { navigator: {}, location: { href: '' }, addEventListener() {}, scrollTo() {}, localStorage, sessionStorage },
-    document: { getElementById: get, querySelector: () => null, querySelectorAll: selector => selectors[selector] || [] },
+    document: { getElementById: get, querySelector: () => null, querySelectorAll: selector => selectors[selector] || [], createElement: () => ({style:{}}) },
     SKSKAuth: {
       request(url, options = {}) {
         return new Promise((resolve, reject) => {
@@ -475,4 +476,108 @@ test('SAF-001C freshly persisted safety-only diagnosis retains identity for a re
   assert.equal(h.get('safetyLock').hidden,false);
   assert.equal(h.get('safetyLockText').textContent,'Brake pedal sinks.');
   assert.deepEqual(h.writes,[],'hold identity is memory-only, not browser storage');
+});
+
+const atomicScript = fs.readFileSync(path.join(__dirname, '../public/js/atomic-evidence-ui.js'), 'utf8');
+
+test('S1: atomic reassessment 409 establishes the persisted hold and removes stale diagnostic lanes', async () => {
+  const h = harness();
+  h.run(atomicScript);
+  const job = testingJob();
+  const resumed = h.resume(job.jobId);
+  h.requests[0].respond(envelope(job));
+  await resumed;
+  assert.equal(h.get('safetyLock').hidden, true);
+  h.resultRow.value = 'Brake pedal sinks to floor';
+  const pending = h.get('unverifiedDiagnosis').onclick();
+  const evidence = h.requests[1].body.evidence[0];
+  h.requests[1].respond({success:false, code:'SAFETY_HOLD_ACTIVE', safetyDisposition:'DO_NOT_DRIVE',
+    error:'Safety hold active', savedEvidence:[evidence], evidenceSavedCount:1, diagnosisStale:false},409);
+  await pending;
+  assert.equal(h.get('safetyLock').hidden,false);
+  assert.match(h.get('safetyLockText').textContent,/do not drive/i);
+  assert.equal(h.run('safetyLifecycleId'),job.jobId);
+  assert.equal(h.run('jobId'),null);
+  assert.equal(h.resultRow.value,'');
+  for (const id of ['testCard','verifyCard','estimateCard','invoiceCard']) assert.equal(h.get(id).hidden,true,id);
+  for (const id of ['diagOut','tests','unverifiedOut','estimateOut','invoiceOut']) assert.equal(h.get(id).innerHTML,'',id);
+  assert.match(h.get('diagStatus').textContent,/DO NOT DRIVE/);
+  // A contradictory same-lifecycle reload cannot erase the newly established hold.
+  const inconsistent = h.resume(job.jobId);
+  h.requests[2].respond(envelope(job));
+  await inconsistent;
+  assert.equal(h.get('safetyLock').hidden,false);
+  assert.equal(h.run('jobId'),null);
+});
+
+test('S1: known hold cannot be released by an ordinary reassessment reply', async () => {
+  const h = harness();
+  h.run(atomicScript);
+  const base = testingJob();
+  const job = {...base, diagnosis:{...base.diagnosis, result:{...base.diagnosis.result,
+    driveDisposition:'DO_NOT_DRIVE', safetyTriage:'DETERMINISTIC', safetyWarning:'Prior brake warning'}}};
+  const resumed = h.resume(job.jobId);
+  h.requests[0].respond(envelope(job));
+  await resumed;
+  assert.equal(h.get('safetyLock').hidden,false);
+  const pending = h.get('unverifiedDiagnosis').onclick();
+  h.requests[1].respond({success:true, safetyDisposition:'NO_RECORDED_HOLD', diagnosisState:'UNVERIFIED_DIAGNOSIS',
+    unverifiedDiagnosis:{mostLikelyCause:'UNTRUSTED NEW CANDIDATE'},diagnosisRevision:3});
+  await pending;
+  assert.equal(h.get('safetyLock').hidden,false);
+  assert.equal(h.get('safetyLockText').textContent,'Prior brake warning');
+  assert.equal(h.run('safetyLifecycleId'),job.jobId);
+  assert.equal(h.get('verifyCard').hidden,true);
+  assert.doesNotMatch(h.get('unverifiedOut').innerHTML,/UNTRUSTED NEW CANDIDATE/);
+});
+
+test('S1: replacement job ignores a late held reassessment response', async () => {
+  const h = harness();
+  h.run(atomicScript);
+  const job = testingJob();
+  const resumed = h.resume(job.jobId);
+  h.requests[0].respond(envelope(job));
+  await resumed;
+  const pending = h.get('unverifiedDiagnosis').onclick();
+  const next = testingJob({jobId:'SKSK-20261218-BBB222'});
+  const switched = h.resume(next.jobId);
+  h.requests[2].respond(envelope(next));
+  await switched;
+  h.requests[1].respond({success:false,code:'SAFETY_HOLD_ACTIVE',safetyDisposition:'DO_NOT_DRIVE'},409);
+  await pending;
+  assert.equal(h.run('jobId'),next.jobId);
+  assert.equal(h.get('safetyLock').hidden,true);
+});
+
+
+test('S1: legacy inline reassessment fallback also locks when the server returns a hold', async () => {
+  const h = harness();
+  const job = testingJob();
+  const resumed = h.resume(job.jobId);
+  h.requests[0].respond(envelope(job));
+  await resumed;
+  const pending = h.get('unverifiedDiagnosis').onclick();
+  h.requests[1].respond({success:false,code:'SAFETY_HOLD_ACTIVE',safetyDisposition:'DO_NOT_DRIVE',error:'Safety hold active'},409);
+  await pending;
+  assert.equal(h.get('safetyLock').hidden,false);
+  assert.equal(h.run('safetyLifecycleId'),job.jobId);
+  assert.equal(h.get('verifyCard').hidden,true);
+});
+
+test('S1: batch acknowledgement from a newly held lifecycle retains evidence server-side but cannot advance Verify', async () => {
+  const h = harness();
+  h.run(atomicScript);
+  const job = testingJob();
+  const resumed = h.resume(job.jobId);
+  h.requests[0].respond(envelope(job));
+  await resumed;
+  h.resultRow.value = 'Recorded observation';
+  const pending = h.get('saveTests').onclick();
+  const evidence = h.requests[1].body.evidence[0];
+  h.requests[1].respond({success:true,safetyDisposition:'DO_NOT_DRIVE',tests:[evidence],evidenceSavedCount:1},201);
+  await pending;
+  assert.equal(h.resultRow.value,'');
+  assert.equal(h.get('safetyLock').hidden,false);
+  assert.equal(h.run('safetyLifecycleId'),job.jobId);
+  assert.equal(h.get('verifyCard').hidden,true);
 });
