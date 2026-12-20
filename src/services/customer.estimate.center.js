@@ -332,15 +332,78 @@ async function handoffVerifiedEstimate(jobId, shopId = '') {
   return { created: true, estimate };
 }
 
+// Existing item IDs represent line identity, not the array position. Reserve
+// IDs from every revision of this estimate, including removed lines; an
+// omitted ID creates a new line and can never alias a surviving/retired one.
+function revisionItems(job, previous, input) {
+  if (input.workItems !== undefined && !Array.isArray(input.workItems)) {
+    throw new Error('Revision workItems must be an array');
+  }
+  const source = input.workItems?.length ? input.workItems : previous.workItems;
+  if (!Array.isArray(source) || !source.length || source.length > 30) {
+    throw new Error('Quick estimate revision requires 1–30 work items');
+  }
+  const current = new Map();
+  for (const item of previous.workItems || []) {
+    const id = item?.itemId;
+    if (typeof id !== 'string' || !id || id !== clean(id, 80) || current.has(id)) {
+      throw new Error('Source revision contains invalid or ambiguous work-item IDs');
+    }
+    current.set(id, item);
+  }
+  const historicalIds = new Set(quickEstimates(job)
+    .filter(estimate => estimate.estimateId === previous.estimateId)
+    .flatMap(estimate => (estimate.workItems || []).map(item => clean(item.itemId, 80)))
+    .filter(Boolean));
+  const explicit = new Set();
+  for (const item of source) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Invalid revision work item');
+    if (item.itemId === undefined) continue;
+    const id = item.itemId;
+    if (typeof id !== 'string' || !id || id !== clean(id, 80)) {
+      throw new Error('Revision itemId must be a non-blank string of at most 80 characters');
+    }
+    if (explicit.has(id)) throw new Error(`Duplicate work item id: ${id}`);
+    if (historicalIds.has(id) && !current.has(id)) throw new Error(`Retired work item ID cannot be reused: ${id}`);
+    explicit.add(id);
+  }
+  const used = new Set([...historicalIds, ...explicit]);
+  let sequence = 1;
+  return source.map(item => {
+    let id = item.itemId;
+    if (id === undefined) {
+      do { id = `LI-${String(sequence++).padStart(3, '0')}`; } while (used.has(id));
+      used.add(id);
+    }
+    const prior = current.get(id);
+    return {
+      ...item,
+      itemId: id,
+      // Explicit line or document defaults still apply as supplied; absent
+      // rates on a retained line must not silently become zero.
+      ...(prior && item.laborRate === undefined && input.laborRate === undefined ? { laborRate: prior.laborRate } : {}),
+      ...(prior && item.taxRate === undefined && input.taxRate === undefined ? { taxRate: prior.taxRate } : {})
+    };
+  });
+}
+
 async function reviseQuickEstimate(jobId, estimateId, input = {}, shopId = '') {
-  const job = await getJob(jobId, shopId);
+  const job = await getJob(jobId, shopId, { fresh: true });
   if (!job) return null;
   const previous = latestEstimate(job, estimateId);
   if (!previous) throw new Error('Quick estimate not found');
   if (previous.status === 'SUPERSEDED') throw new Error('Cannot revise a superseded estimate revision directly');
 
+  // Older clients may omit this field. Estimate Center binds edits to the
+  // exact loaded revision so a stale tab cannot revise a newer document.
+  if (input.baseRevision !== undefined &&
+      (!Number.isSafeInteger(input.baseRevision) || input.baseRevision < 1 || input.baseRevision !== Number(previous.revision))) {
+    const error = new Error('Estimate revision changed; reload the latest revision before saving.');
+    error.code = 'ESTIMATE_REVISION_CONFLICT';
+    throw error;
+  }
   const revision = Number(previous.revision) + 1;
-  const sourceItems = input.workItems?.length ? input.workItems : previous.workItems;
+  const sourceItems = revisionItems(job, previous, input);
   const estimate = buildQuickEstimate(job, {
     basis: input.basis ?? previous.basis,
     title: input.title ?? previous.title,
