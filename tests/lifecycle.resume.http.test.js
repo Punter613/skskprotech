@@ -69,6 +69,56 @@ test('resume lookup: own shop reads its job; another shop and anonymous callers 
 
     const wrongKey = await call(job.jobId, 'not-a-shop-key');
     assert.equal(wrongKey.status, 401);
+
+    // DOT-FIN-01: the new held-TESTING billing lane must retain shop scope
+    // through the production access middleware on both creation and replay.
+    const { recordDiagnosis, getJob } = require('../src/services/job.lifecycle');
+    const held = await createJob({ customer: { name: 'Synthetic held shop alpha' } }, 'shop_alpha');
+    await recordDiagnosis(held.jobId, {
+      diagnosticStatus: 'SAFETY_TRIAGE_ONLY', diagnosisGenerated: false,
+      driveDisposition: 'DO_NOT_DRIVE', safetyTriage: 'DETERMINISTIC',
+      safetyAuthority: 'DETERMINISTIC_REPORTED_HOLD', safetyRisk: true,
+      urgency: 'immediate', repairAuthorized: false, primaryCause: ''
+    }, null, 'shop_alpha');
+    const commercial = async (suffix, payload, key = 'resume-alpha-key') => {
+      const response = await fetch(base + suffix, {
+        method: payload === undefined ? 'GET' : 'POST',
+        headers: { 'content-type': 'application/json', 'X-SKSK-API-Key': key },
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) })
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    const center = 'estimate-center/' + held.jobId;
+    assert.equal((await commercial(center + '/quick', {
+      basis: 'PRELIMINARY_INSPECTION', workItems: [{ description: 'Stationary inspection', partsCost: 35 }], taxRate: 7.25
+    })).status, 201);
+    assert.equal((await commercial(center + '/quick/QE-001/1/decisions', {
+      decisions: [{ itemId: 'LI-001', decision: 'AUTHORIZED' }]
+    })).status, 200);
+    const work = await commercial(held.jobId + '/work-orders', { estimateId: 'QE-001', revision: 1, itemIds: ['LI-001'] });
+    assert.equal(work.status, 201);
+    const state = held.jobId + '/work-orders/' + work.body.workOrder.workOrderId + '/items/WOI-001/state';
+    assert.equal((await commercial(state, { state: 'IN_PROGRESS' })).status, 200);
+    assert.equal((await commercial(state, { state: 'COMPLETED', completionNote: 'Stationary inspection performed' })).status, 200);
+    const invoicePath = held.jobId + '/final-invoice';
+    const heldBefore = await getJob(held.jobId, 'shop_alpha');
+    assert.equal((await commercial(invoicePath, {}, 'resume-beta-key')).status, 404);
+    assert.deepEqual(await getJob(held.jobId, 'shop_alpha'), heldBefore);
+    assert.equal((await commercial(center)).body.finalInvoiceEligible, true);
+    const billed = await commercial(invoicePath, {});
+    assert.equal(billed.status, 201);
+    assert.equal(billed.body.invoice.total, 37.54);
+    const heldAfter = await getJob(held.jobId, 'shop_alpha');
+    assert.equal(heldAfter.status, 'TESTING');
+    assert.deepEqual(heldAfter.diagnosis, heldBefore.diagnosis);
+    assert.equal((await commercial(invoicePath, undefined, 'resume-beta-key')).status, 404);
+    assert.equal((await commercial(invoicePath, {}, 'resume-beta-key')).status, 404);
+    assert.equal((await commercial(center, undefined, 'resume-beta-key')).status, 404);
+    const alphaReplay = await commercial(invoicePath, {});
+    assert.equal(alphaReplay.status, 200);
+    assert.deepEqual(alphaReplay.body.invoice, billed.body.invoice);
+    assert.deepEqual(await getJob(held.jobId, 'shop_alpha'), heldAfter);
+
   } finally {
     await new Promise(resolve => server.listening ? server.close(resolve) : resolve());
     db.supabase = savedSupabase;

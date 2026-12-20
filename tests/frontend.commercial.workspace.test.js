@@ -14,8 +14,8 @@ test('commercial workspace exposes one continuous persisted job rail',()=>{
   assert.match(html,/data\.workOrderDocuments\|\|\[\]/);
   assert.match(html,/currentEstimates=estimates\.filter\(e=>e\.status!==\'SUPERSEDED\'\)/);
   assert.match(html,/hasEstimate=currentEstimates\.length>0\|\|!!data\.verifiedEstimate/);
-  assert.match(html,/terminalStates=new Set\(\[\'COMPLETED\',\'BLOCKED\',\'CANCELLED\'\]\)/);
-  assert.match(html,/invoiceEligible=workTerminal&&completedWork/);
+  assert.match(html,/terminalStates=new Set\(\[\'COMPLETED\',\'CANCELLED\'\]\)/);
+  assert.match(html,/invoiceEligible=data\.finalInvoiceEligible===true&&workTerminal&&completedWork/);
   assert.match(html,/invoiced=!!data\.invoice/);
 });
 

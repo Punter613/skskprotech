@@ -88,6 +88,7 @@ test('verified rust-adjusted labor and total survive authorization, Work Order, 
   const { invoice } = await createFinalInvoice(job.jobId);
   assert.equal(invoice.totals.labor, 250);
   assert.equal(invoice.total, 450);
+  assert.equal((await getJob(job.jobId)).status, 'INVOICED');
   assert.deepEqual((await getJob(job.jobId)).estimate, job.estimate);
   const replay = await handoffVerifiedEstimate(job.jobId);
   assert.equal(replay.created, false);

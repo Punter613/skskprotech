@@ -2,7 +2,8 @@
 
 const crypto = require('crypto');
 const { createExactCentCodec } = require('./authorized.money');
-const { getJob, patchJob } = require('./job.lifecycle');
+const { getJob, patchJob, assertPatchStatusTransition } = require('./job.lifecycle');
+const { isSafetyOnlyHoldResult } = require('../core/evidence/diagnostic.candidate');
 const {
   workOrders,
   assertScopeIntegrity,
@@ -283,6 +284,52 @@ function attachBillingMarkers(orders, invoice) {
   });
 }
 
+// A safety-only TESTING lifecycle can settle separately authorized commercial
+// work without closing the diagnostic lifecycle. The persisted quote basis and
+// immutable Work Order truth snapshot distinguish this from verified repair.
+// This is a billing decision about recorded completed work, not permission to
+// perform work, drive the vehicle, or a claim that the work was mechanically safe.
+function finalInvoiceJobStatus(job, completed) {
+  if (job.status === 'TESTING' && isSafetyOnlyHoldResult(job.diagnosis?.result) &&
+      !job.verifiedCase && !job.verification && !job.estimate &&
+      completed.length > 0 && completed.every(({ order, item }) =>
+        order.sourceEstimate?.type === 'QUICK_ESTIMATE' &&
+        ['CUSTOMER_REQUEST', 'PRELIMINARY_INSPECTION'].includes(order.sourceEstimate?.basis) &&
+        order.diagnosticTruthSnapshot?.status === 'NOT_VERIFIED' &&
+        order.diagnosticTruthSnapshot?.verifiedCasePresent === false &&
+        order.diagnosticTruthSnapshot?.physicallyVerified === false &&
+        order.diagnosticTruthSnapshot?.scopeMatchEstablished === false &&
+        item.truthBasis?.source === 'QUICK_ESTIMATE' &&
+        item.truthBasis?.diagnosticTruthStatus === 'NOT_VERIFIED' &&
+        item.truthBasis?.physicallyVerified === false &&
+        item.truthBasis?.scopeMatchEstablished === false
+      )) {
+    return job.status;
+  }
+
+  // Keep the established ESTIMATED and estimate-only lanes, and reject all
+  // other illegal transitions with the same lifecycle authority as patchJob.
+  assertPatchStatusTransition(job.status, 'INVOICED', job, {
+    invoice: { type: FINAL_INVOICE_TYPE, status: 'FINAL' }
+  });
+  return 'INVOICED';
+}
+
+// Read-only point-in-time eligibility for Estimate Center, not a reservation
+// or an authorization. Creation rechecks every condition under its mutation
+// lock and revision-checked write.
+function finalInvoiceEligible(job) {
+  if (!job || job.invoice) return false;
+  try {
+    const { completed } = collectInvoiceableWork(job);
+    finalInvoiceJobStatus(job, completed);
+    totalsForLines(completed.map(buildInvoiceLine));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function createFinalInvoice(jobId, input = {}, shopId = '') {
   return withWorkOrderMutationLock(jobId, async () => {
     const job = await getJob(jobId, shopId);
@@ -298,9 +345,10 @@ async function createFinalInvoice(jobId, input = {}, shopId = '') {
 
     const { orders, completed } = collectInvoiceableWork(job);
     const invoice = buildFinalInvoice(job, completed, input);
+    const status = finalInvoiceJobStatus(job, completed);
     const updatedOrders = attachBillingMarkers(orders, invoice);
     const persisted = await patchJob(jobId, {
-      status: 'INVOICED',
+      status,
       invoice,
       workOrderCenter: {
         ...(job.workOrderCenter || {}),
@@ -330,6 +378,7 @@ module.exports = {
   collectInvoiceableWork,
   totalsForLines,
   buildFinalInvoice,
+  finalInvoiceEligible,
   createFinalInvoice,
   getFinalInvoice
 };
