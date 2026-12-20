@@ -148,3 +148,144 @@ test('ordinary Quick Estimate input cannot supply a trusted price override or cu
   assert.equal(quote.workItems[0].estimatedTotal,125);
   assert.equal(quote.workItems[0].decision,'PROPOSED');
 });
+
+async function withCommercialHttp(job, run) {
+  const express = require('express');
+  const app = express();
+  app.use(express.json());
+  app.use('/api/jobs', require('../src/routes/jobs.protected'));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
+  const base = 'http://127.0.0.1:' + server.address().port + '/api/jobs';
+  const center = '/estimate-center/' + job.jobId;
+  const request = async (path, body) => {
+    const res = await fetch(base + path, body === undefined ? {} : {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  try { await run(request, center); }
+  finally { await new Promise(resolve => server.close(resolve)); }
+}
+
+test('B3 verified title revision preserves canonical rust-adjusted cents through real HTTP and billing', async () => {
+  const job = await seededVerifiedEstimate({ rustMultiplier: 1.25 });
+  await withCommercialHttp(job, async (request, center) => {
+    const first = await request(center + '/from-verified-estimate', {});
+    assert.equal(first.status, 201);
+    const r1 = first.body.estimate;
+    const decided = await request(center + '/quick/QE-001/1/decisions', {
+      decisions: [{ itemId: 'LI-001', decision: 'DEFERRED', note: 'Review quote' }]
+    });
+    assert.equal(decided.status, 200);
+    const revised = await request(center + '/quick/QE-001/revise', { baseRevision: 1, title: 'Reissued verified repair quote' });
+    assert.equal(revised.status, 201, JSON.stringify(revised.body));
+    const r2 = revised.body.estimate;
+    assert.equal(r2.basis, 'VERIFIED_REPAIR');
+    assert.equal(r2.revision, 2);
+    for (const key of ['sourceVerifiedEstimateFingerprint','verifiedCaseFingerprint','repairResolutionFingerprint','disclaimer']) {
+      assert.equal(r2[key], r1[key]);
+    }
+    assert.deepEqual(r2.workItems, r1.workItems);
+    assert.equal(r2.totals.identified, 450);
+    assert.equal(r2.totals.labor, 250);
+    assert.equal(r2.totals.authorized, 0);
+    assert.equal(r2.totals.tax, 0);
+    const stored = (await request(center)).body.quickEstimates;
+    const old = stored.find(e => e.revision === 1);
+    assert.equal(old.status, 'SUPERSEDED');
+    assert.equal(old.workItems[0].decision, 'DEFERRED');
+    assert.equal(old.totals.identified, 450);
+    const replay = await request(center + '/from-verified-estimate', {});
+    assert.equal(replay.status, 200);
+    assert.deepEqual(replay.body.estimate, r2);
+    const auth = await request(center + '/quick/QE-001/2/decisions', {
+      decisions: [{ itemId: 'LI-001', decision: 'AUTHORIZED' }]
+    });
+    assert.equal(auth.status, 200);
+    const wo = await request('/' + job.jobId + '/work-orders', { estimateId: 'QE-001', revision: 2 });
+    assert.equal(wo.status, 201);
+    assert.equal(wo.body.workOrder.workItems[0].pricingSnapshot.laborCost, 250);
+    assert.equal(wo.body.workOrder.totals.authorizedPlanned, 450);
+    const before = await getJob(job.jobId);
+    assert.equal((await request(center + '/quick/QE-001/revise', { baseRevision: 2, title: 'Duplicate scope' })).status, 409);
+    assert.deepEqual(await getJob(job.jobId), before);
+    const state = '/' + job.jobId + '/work-orders/WO-001/items/WOI-001/state';
+    assert.equal((await request(state, { state: 'IN_PROGRESS' })).status, 200);
+    assert.equal((await request(state, { state: 'COMPLETED', completionNote: 'Synthetic completed repair' })).status, 200);
+    const invoice = await request('/' + job.jobId + '/final-invoice', {});
+    assert.equal(invoice.status, 201, JSON.stringify(invoice.body));
+    assert.equal(invoice.body.invoice.total, 450);
+    assert.equal(invoice.body.invoice.totals.labor, 250);
+    assert.deepEqual((await getJob(job.jobId)).estimate, job.estimate);
+  });
+});
+
+test('B3 verified revision cannot reprice, replace scope, change basis, or invent tax', async () => {
+  const job = await seededVerifiedEstimate({ rustMultiplier: 1.25 });
+  await withCommercialHttp(job, async (request, center) => {
+    const first = await request(center + '/from-verified-estimate', {});
+    assert.equal(first.status, 201);
+    const before = await getJob(job.jobId);
+    for (const body of [
+      { taxRate: 8 }, { laborRate: 200 }, { basis: 'CUSTOMER_REQUEST' },
+      { workItems: [{ itemId: 'LI-001', description: 'Changed scope', laborHours: 2, laborRate: 100, partsCost: 200 }] },
+      { workItems: [] }, { workItems: null }, { laborCost: 999 }, { sourceVerifiedEstimateFingerprint: 'fabricated' }
+    ]) {
+      const result = await request(center + '/quick/QE-001/revise', { baseRevision: 1, ...body });
+      assert.equal(result.status, 409, JSON.stringify(body));
+      assert.deepEqual(await getJob(job.jobId), before);
+    }
+    const ordinary = await request(center + '/quick', { basis: 'CUSTOMER_REQUEST', workItems: [{ description:'Additional customer work', partsCost: 10 }] });
+    assert.equal(ordinary.status, 201);
+    const after = await getJob(job.jobId);
+    assert.equal((await request(center + '/quick', { basis: 'VERIFIED_REPAIR', workItems: [{ description: 'Unverified' }] })).status, 409);
+    assert.equal((await request(center + '/quick/QE-002/revise', { baseRevision: 1, basis: 'VERIFIED_REPAIR' })).status, 409);
+    assert.deepEqual(await getJob(job.jobId), after);
+  });
+});
+
+test('B3 verified revision rejects inconsistent historical pricing, lost lineage, and superseded canonical source', async () => {
+  for (const missingLineage of [false, true]) {
+    const job = await seededVerifiedEstimate({ rustMultiplier: 1.25 });
+    const { estimate } = await handoffVerifiedEstimate(job.jobId);
+    const altered = JSON.parse(JSON.stringify(estimate));
+    altered.workItems[0].laborCost = 200;
+    altered.workItems[0].estimatedTotal = 400;
+    altered.totals.labor = 200;
+    altered.totals.identified = 400;
+    let revisions = [altered];
+    if (missingLineage) {
+      const old = { ...estimate, status: 'SUPERSEDED' };
+      altered.revision = 2;
+      altered.documentNumber = 'QE-001-R2';
+      altered.basis = 'CUSTOMER_REQUEST';
+      delete altered.sourceVerifiedEstimateFingerprint;
+      delete altered.verifiedCaseFingerprint;
+      delete altered.repairResolutionFingerprint;
+      revisions = [old, altered];
+    }
+    await patchJob(job.jobId, { customerEstimateCenter: { quickEstimates: revisions } });
+    const before = await getJob(job.jobId);
+    await withCommercialHttp(job, async (request, center) => {
+      const result = await request(center + '/quick/QE-001/revise', { baseRevision: altered.revision, title: 'No silent reconciliation' });
+      assert.equal(result.status, 409);
+      assert.deepEqual(await getJob(job.jobId), before);
+    });
+  }
+  const job = await seededVerifiedEstimate({ rustMultiplier: 1.25 });
+  await handoffVerifiedEstimate(job.jobId);
+  const replacement = buildVerifiedEstimateSnapshot(job, { ...job.estimate, diagnosis: 'New verified estimate source' });
+  assert.notEqual(replacement.fingerprint, job.estimate.fingerprint);
+  await patchJob(job.jobId, { estimate: replacement });
+  const before = await getJob(job.jobId);
+  await withCommercialHttp(job, async (request, center) => {
+    const result = await request(center + '/quick/QE-001/revise', { baseRevision: 1, title: 'Stale source' });
+    assert.equal(result.status, 409);
+    assert.deepEqual(await getJob(job.jobId), before);
+    const current = await request(center + '/from-verified-estimate', {});
+    assert.equal(current.status, 201);
+    assert.equal(current.body.estimate.sourceVerifiedEstimateFingerprint, replacement.fingerprint);
+    assert.equal(current.body.estimate.totals.identified, 450);
+  });
+});

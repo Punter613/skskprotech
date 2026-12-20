@@ -684,16 +684,35 @@ test('HTTP lifecycle: legacy partial VERIFIED cannot estimate before exact recov
 async function prepareInspectionInvoice(base, id, basis = 'CUSTOMER_REQUEST') {
   const center = '/api/jobs/estimate-center/' + id;
   const path = '/api/jobs/' + id;
-  const quote = await post(base, center + '/quick', {
+  const input = {
     basis, laborRate: 100, taxRate: 7.25,
     workItems: [
       { description: 'Stationary inspection', laborHours: 0.35 },
       { description: 'Deferred inspection', partsCost: 20 }
     ]
-  });
-  assert.equal(quote.status, 201, JSON.stringify(quote.body));
-  assert.equal(quote.body.estimate.workItems[0].estimatedTotal, 37.54);
-  assert.equal(quote.body.estimate.workItems[1].estimatedTotal, 21.45);
+  };
+  const beforeQuote = (await get(base, path)).body.job;
+  const quote = await post(base, center + '/quick', input);
+  let estimate;
+  if (basis === 'VERIFIED_REPAIR') {
+    // Generic creation now refuses a claimed verified basis. Preserve the
+    // original DOT-FIN-01 downstream test against a historical stored quote
+    // from before that guard, rather than weakening the invoice assertion.
+    assert.equal(quote.status, 409, JSON.stringify(quote.body));
+    assert.deepEqual((await get(base, path)).body.job, beforeQuote);
+    const { buildQuickEstimate } = require('../src/services/customer.estimate.center');
+    const { patchJob } = require('../src/services/job.lifecycle');
+    const historical = buildQuickEstimate(beforeQuote, input);
+    await patchJob(id, { customerEstimateCenter: { quickEstimates: [historical] } });
+    estimate = (await get(base, center)).body.quickEstimates[0];
+    assert.equal(estimate.basis, 'VERIFIED_REPAIR');
+    assert.equal(estimate.sourceVerifiedEstimateFingerprint, undefined);
+  } else {
+    assert.equal(quote.status, 201, JSON.stringify(quote.body));
+    estimate = quote.body.estimate;
+  }
+  assert.equal(estimate.workItems[0].estimatedTotal, 37.54);
+  assert.equal(estimate.workItems[1].estimatedTotal, 21.45);
   const decisions = await post(base, center + '/quick/QE-001/1/decisions', {
     decisions: [{ itemId: 'LI-001', decision: 'AUTHORIZED' }, { itemId: 'LI-002', decision: 'DEFERRED' }]
   });
