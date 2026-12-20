@@ -4,6 +4,7 @@ const express = require('express');
 const router = express.Router();
 const { getJob, createReturnVisit, findReturnVisits } = require('../services/job.lifecycle');
 const { workOrderSummary, workOrders } = require('../services/work.order');
+const { finalInvoiceEligible } = require('../services/final.work.invoice');
 const {
   createEstimateOnlyLifecycle,
   createQuickEstimate,
@@ -58,6 +59,7 @@ router.get('/:id', async (req, res) => {
   return res.json({
     success: true,
     ...estimateCenterSummary(job),
+    finalInvoiceEligible: finalInvoiceEligible(job),
     relationship: job.relationship || null,
     returnVisits: returnVisits.map(visit => ({
       lifecycleNumber: visit.jobId,

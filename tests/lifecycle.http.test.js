@@ -679,3 +679,120 @@ test('HTTP lifecycle: legacy partial VERIFIED cannot estimate before exact recov
     assert.equal(estimated.status,200);
   });
 });
+
+
+async function prepareInspectionInvoice(base, id, basis = 'CUSTOMER_REQUEST') {
+  const center = '/api/jobs/estimate-center/' + id;
+  const path = '/api/jobs/' + id;
+  const quote = await post(base, center + '/quick', {
+    basis, laborRate: 100, taxRate: 7.25,
+    workItems: [
+      { description: 'Stationary inspection', laborHours: 0.35 },
+      { description: 'Deferred inspection', partsCost: 20 }
+    ]
+  });
+  assert.equal(quote.status, 201, JSON.stringify(quote.body));
+  assert.equal(quote.body.estimate.workItems[0].estimatedTotal, 37.54);
+  assert.equal(quote.body.estimate.workItems[1].estimatedTotal, 21.45);
+  const decisions = await post(base, center + '/quick/QE-001/1/decisions', {
+    decisions: [{ itemId: 'LI-001', decision: 'AUTHORIZED' }, { itemId: 'LI-002', decision: 'DEFERRED' }]
+  });
+  assert.equal(decisions.status, 200, JSON.stringify(decisions.body));
+  const deferred = await post(base, path + '/work-orders', { estimateId: 'QE-001', revision: 1, itemIds: ['LI-002'] });
+  assert.equal(deferred.status, 409, JSON.stringify(deferred.body));
+  const order = await post(base, path + '/work-orders', { estimateId: 'QE-001', revision: 1, itemIds: ['LI-001'] });
+  assert.equal(order.status, 201, JSON.stringify(order.body));
+  const state = path + '/work-orders/' + order.body.workOrder.workOrderId + '/items/WOI-001/state';
+  const early = await post(base, path + '/final-invoice', {});
+  assert.equal(early.status, 409);
+  assert.equal(early.body.code, 'WORK_REMAINS_OPEN');
+  assert.equal((await get(base, path + '/final-invoice')).status, 404);
+  const blocked = await post(base, state, { state: 'BLOCKED', blockedReason: 'Awaiting stationary inspection access' });
+  assert.equal(blocked.status, 200);
+  assert.equal((await get(base, center)).body.finalInvoiceEligible, false);
+  assert.equal((await post(base, path + '/final-invoice', {})).body.code, 'WORK_REMAINS_OPEN');
+  const started = await post(base, state, { state: 'IN_PROGRESS' });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  const completed = await post(base, state, { state: 'COMPLETED', completionNote: 'Stationary inspection completed; vehicle not driven.' });
+  assert.equal(completed.status, 200, JSON.stringify(completed.body));
+  return { path, center, state };
+}
+
+test('DOT-FIN-01: safety-only TESTING lifecycle can bill authorized completed independent work without changing diagnostic truth', async () => {
+  await withServer(async base => {
+    const diagnosed = await post(base, '/api/diagnose', { ...fixture, customerStates: ['brake pedal sinks to floor'] });
+    assert.equal(diagnosed.status, 200, JSON.stringify(diagnosed.body));
+    assert.equal(diagnosed.body.result.diagnosticStatus, 'SAFETY_TRIAGE_ONLY');
+    const { path, center, state } = await prepareInspectionInvoice(base, diagnosed.body.jobId);
+    const before = (await get(base, path)).body.job;
+    assert.equal(before.status, 'TESTING');
+    assert.equal(before.diagnosis.result.driveDisposition, 'DO_NOT_DRIVE');
+    const { patchJob } = require('../src/services/job.lifecycle');
+    await assert.rejects(patchJob(before.jobId, { status: 'INVOICED', invoice: { type: 'FINAL_INVOICE', status: 'FINAL' } }), /Illegal job status transition/);
+    assert.deepEqual((await get(base, path)).body.job, before);
+    const ready = (await get(base, center)).body;
+    const invoice = await post(base, path + '/final-invoice', {
+      requestId: 'stationary-final', verifiedCase: { stage: 'VERIFIED' }, status: 'INVOICED', driveDisposition: 'OK_TO_DRIVE'
+    });
+    assert.equal(invoice.status, 201, JSON.stringify(invoice.body));
+    assert.equal(ready.finalInvoiceEligible, true);
+    assert.equal(invoice.body.invoice.total, 37.54);
+    assert.equal(invoice.body.invoice.totals.tax, 2.54);
+    assert.equal(invoice.body.invoice.lineItems.length, 1);
+    assert.equal(invoice.body.invoice.lineItems[0].sourceEstimateItemId, 'LI-001');
+    assert.equal(invoice.body.invoice.lineItems[0].diagnosticTruth.physicallyVerified, false);
+    const after = (await get(base, path)).body.job;
+    assert.equal(after.revision, before.revision + 1);
+    assert.equal(after.status, 'TESTING');
+    for (const key of ['diagnosis', 'unverifiedDiagnosis', 'tests', 'verification', 'verifiedCase', 'estimate', 'customerEstimateCenter']) {
+      assert.deepEqual(after[key], before[key], key);
+    }
+    assert.equal(after.workOrderCenter.workOrders[0].workItems[0].billing.invoiceNumber, invoice.body.invoice.invoiceNumber);
+    assert.equal((await get(base, center)).body.safetyDisposition, 'DO_NOT_DRIVE');
+    assert.equal((await get(base, center)).body.finalInvoiceEligible, false);
+    assert.deepEqual((await get(base, path + '/final-invoice')).body.invoice, invoice.body.invoice);
+    const retry = await post(base, path + '/final-invoice', { requestId: 'retry' });
+    assert.equal(retry.status, 200);
+    assert.deepEqual(retry.body.invoice, invoice.body.invoice);
+    assert.equal((await post(base, state, { state: 'COMPLETED' })).status, 409);
+    assert.equal((await post(base, path + '/work-orders', { estimateId: 'QE-001', revision: 1, itemIds: ['LI-001'] })).status, 409);
+    assert.equal((await post(base, path + '/verify', { confirmed: true, confirmedCause: CONFIRMED_COIL_FAULT, conclusion: 'No fabricated proof' })).status, 409);
+    assert.deepEqual((await get(base, path)).body.job, after, 'replay and rejected mutations do not change the job');
+    assert.equal(aiCalls, 0);
+  });
+});
+
+test('DOT-FIN-01: ineligible TESTING paths reject invoice without mutation, including claimed verified-repair basis', async () => {
+  await withServer(async base => {
+    for (const [customerStates, basis] of [
+      [fixture.customerStates, 'CUSTOMER_REQUEST'],
+      [['brake pedal sinks to floor'], 'VERIFIED_REPAIR']
+    ]) {
+      const diagnosed = await post(base, '/api/diagnose', { ...fixture, customerStates });
+      assert.equal(diagnosed.status, 200, JSON.stringify(diagnosed.body));
+      const { path, center } = await prepareInspectionInvoice(base, diagnosed.body.jobId, basis);
+      const before = (await get(base, path)).body.job;
+      assert.equal(before.status, 'TESTING');
+      const result = await post(base, path + '/final-invoice', { basis: 'CUSTOMER_REQUEST', stationary: true });
+      assert.equal(result.status, 409, JSON.stringify(result.body));
+      assert.equal((await get(base, center)).body.finalInvoiceEligible, false);
+      assert.equal((await get(base, path + '/final-invoice')).status, 404);
+      assert.deepEqual((await get(base, path)).body.job, before);
+    }
+  });
+});
+
+test('DOT-FIN-01: estimate-only commercial control retains INVOICED and identical authorized cents', async () => {
+  await withServer(async base => {
+    const created = await post(base, '/api/jobs/estimate-center/job', { customer: { name: 'Synthetic estimate-only control' } });
+    assert.equal(created.status, 201);
+    const { path, center } = await prepareInspectionInvoice(base, created.body.jobId, 'PRELIMINARY_INSPECTION');
+    const ready = (await get(base, center)).body;
+    const billed = await post(base, path + '/final-invoice', {});
+    assert.equal(billed.status, 201, JSON.stringify(billed.body));
+    assert.equal(billed.body.invoice.total, 37.54);
+    assert.equal(billed.body.invoice.lineItems.length, 1);
+    assert.equal((await get(base, path)).body.job.status, 'INVOICED');
+    assert.equal(ready.finalInvoiceEligible, true);
+  });
+});

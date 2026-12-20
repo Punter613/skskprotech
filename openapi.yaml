@@ -1564,7 +1564,7 @@ paths:
       tags:
       - invoice
       summary: Create the final invoice
-      description: Builds the Final Invoice only from Work Order lines that are AUTHORIZED and COMPLETED. 201 when created, 200 when it already existed. Returns JSON; there is no PDF generation.
+      description: Builds the Final Invoice only from Work Order lines that are AUTHORIZED and COMPLETED. A safety-only TESTING lifecycle may settle separately authorized customer-request or preliminary-inspection scope without changing diagnostic stage or clearing the safety hold; verified-repair scope remains subject to the existing diagnostic transition rules. This grants no driving or work clearance. 201 when created, 200 when it already existed. Returns JSON; there is no PDF generation.
       operationId: createFinalInvoice
       security:
       - ShopApiKey: []
@@ -1728,6 +1728,9 @@ paths:
                     example: true
                   lifecycleNumber:
                     type: string
+                  finalInvoiceEligible:
+                    type: boolean
+                    description: Point-in-time eligibility for final billing based on persisted authorized and completed work, valid prices and diagnostic stage. False if an invoice already exists. Not authorization or driving clearance; creation revalidates.
                   safetyDisposition:
                     type: string
                     enum:
@@ -1752,6 +1755,7 @@ paths:
                 required:
                 - success
                 - safetyDisposition
+                - finalInvoiceEligible
                 additionalProperties: true
         '401':
           $ref: '#/components/responses/Unauthorized'

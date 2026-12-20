@@ -360,3 +360,38 @@ test('builder preserves explicit zero labor, 100 percent tax and valid numeric l
   h.requests[1].respond({success:true,lifecycleNumber:'A',estimate:{documentNumber:'A-QE'}});await tick();
   h.requests[2].respond(loadedCenter('A','NO_RECORDED_HOLD'));await save;
 });
+
+
+test('DOT-FIN-01: invoice rail honors server eligibility and prints canonical line cents under hold', async () => {
+  const h = estimateCenterHarness();
+  const data = loadedCenter('HELD', 'DO_NOT_DRIVE');
+  data.jobStatus = 'TESTING';
+  data.invoice = null;
+  data.workOrderDocuments[0].workItems = [{ state: 'COMPLETED' }];
+  data.finalInvoiceEligible = false;
+  const pending = h.load('HELD');
+  h.requests[0].respond(data);
+  await pending;
+  assert.doesNotMatch(h.get('commercialInvoice').className, /active|done/);
+  h.run("updateCommercialRail({...current, finalInvoiceEligible:true})");
+  assert.match(h.get('commercialInvoice').className, /active/);
+  h.run("updateCommercialRail({...current,finalInvoiceEligible:true,workOrderDocuments:[{workItems:[{state:'COMPLETED'},{state:'BLOCKED'}]}]})");
+  assert.doesNotMatch(h.get('commercialInvoice').className, /active|done/);
+  h.run("updateCommercialRail({...current, finalInvoiceEligible:undefined})");
+  assert.doesNotMatch(h.get('commercialInvoice').className, /active|done/);
+  const finalized = loadedCenter('HELD', 'DO_NOT_DRIVE');
+  finalized.jobStatus = 'TESTING';
+  finalized.finalInvoiceEligible = false;
+  finalized.invoice.total = 37.54;
+  finalized.invoice.lineItems = [{ description: 'Stationary inspection', sourceWorkOrderId: 'WO-1', pricingSnapshot: { total: 37.54 } }];
+  const reload = h.load('HELD');
+  h.requests[1].respond(finalized);
+  await reload;
+  assert.match(h.get('commercialInvoice').className, /done/);
+  assert.match(h.get('docs').innerHTML, /\$37\.54/);
+  assert.doesNotMatch(h.get('docs').innerHTML, /\$0\.00<\/b>/);
+  h.run('printFinalInvoice(current.invoice)');
+  assert.match(h.get('printContent').innerHTML, /DO NOT DRIVE/);
+  assert.match(h.get('printContent').innerHTML, /<td>\$37\.54<\/td>/);
+  assert.match(h.get('printContent').innerHTML, /Final total:<\/b> \$37\.54/);
+});
