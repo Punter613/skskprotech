@@ -280,3 +280,115 @@ test('legacy final invoice identifiers and billing markers survive retrieval and
   assert.deepEqual(await createFinalInvoice(jobId), { created: false, invoice: legacy });
   assert.deepEqual((await getJob(jobId)).workOrderCenter.workOrders, orders);
 });
+
+function invoiceSnapshotFixture(pricingOverride = {}) {
+  return {
+    order: { workOrderId: 'WO-001' },
+    item: {
+      workItemId: 'WOI-001',
+      pricingSnapshot: {
+        partsCost: 0.1, laborCost: 0.2, laborRate: 0.2, laborHours: 1,
+        shopSupplies: 0.03, taxRate: 6, tax: 0.02, estimatedTotal: 0.35,
+        ...pricingOverride
+      },
+      authorizationSnapshot: { decision: 'AUTHORIZED', decisionAt: '2026-12-19' },
+      completedAt: '2026-12-19', completionNote: 'Completed'
+    }
+  };
+}
+
+test('final invoice never reconstructs an explicitly zero or absent authorized price', () => {
+  const { buildFinalInvoice } = require('../src/services/final.work.invoice');
+  for (const estimatedTotal of [0, undefined, null, '', false]) {
+    assert.throws(
+      () => buildFinalInvoice({ jobId: 'SYNTHETIC' }, [invoiceSnapshotFixture({ estimatedTotal })]),
+      error => error.statusCode === 409 && ['AUTHORIZED_PRICE_SNAPSHOT_INVALID', 'INVALID_INVOICE_MONEY'].includes(error.code)
+    );
+  }
+  const zero = buildFinalInvoice({ jobId: 'SYNTHETIC' }, [invoiceSnapshotFixture({
+    partsCost: 0, laborCost: 0, laborRate: 0, shopSupplies: 0, tax: 0, estimatedTotal: 0
+  })]);
+  assert.equal(zero.total, 0);
+});
+
+test('final invoice rejects malformed or sub-cent persisted money rather than repricing it', () => {
+  const { buildFinalInvoice } = require('../src/services/final.work.invoice');
+  for (const field of ['partsCost', 'laborCost', 'laborRate', 'shopSupplies', 'tax', 'estimatedTotal']) {
+    for (const value of [undefined, null, '', false, '0', {}, [], -1, 0.001, 1e100]) {
+      assert.throws(
+        () => buildFinalInvoice({ jobId: 'SYNTHETIC' }, [invoiceSnapshotFixture({ [field]: value })]),
+        error => error.statusCode === 409 && error.code === 'INVALID_INVOICE_MONEY',
+        field + ': ' + String(value)
+      );
+    }
+  }
+});
+
+test('final invoice sums completed snapshot cents exactly and refuses unsafe or lossy totals', () => {
+  const { buildFinalInvoice, totalsForLines } = require('../src/services/final.work.invoice');
+  const result = buildFinalInvoice({ jobId: 'SYNTHETIC' }, Array.from({ length: 3 }, () => invoiceSnapshotFixture()));
+  assert.deepEqual(result.totals, { parts: 0.3, labor: 0.6, shopSupplies: 0.09, tax: 0.06, total: 1.05, subtotal: 0.99 });
+  const line = amount => ({ pricingSnapshot: { partsCost: amount, laborCost: 0, shopSupplies: 0, tax: 0, total: amount } });
+  for (const amounts of [[45035996273705, 45035996273705], [80000000000000, 0.01]]) {
+    // The second sum is inside the safe integer-cent range but cannot
+    // be represented as a decimal dollar Number without losing a cent.
+    assert.throws(() => totalsForLines(amounts.map(line)), error => error.statusCode === 409 && error.code === 'INVALID_INVOICE_MONEY');
+  }
+});
+
+test('final invoice preserves authorized decimal and tax snapshots through completion and replay', async () => {
+  resetJobs();
+  const job = await createEstimateOnlyLifecycle({
+    customer: { name: 'Decimal invoice fixture' },
+    vehicle: { year: 2018, make: 'Honda', model: 'Accord' },
+    requestedService: 'Synthetic work'
+  });
+  const quote = await createQuickEstimate(job.jobId, {
+    laborRate: 0.2, taxRate: 6, workItems: [
+      { description: 'First', partsCost: 0.1, laborHours: 1, shopSupplies: 0.03 },
+      { description: 'Second', partsCost: 0.1, laborHours: 1, shopSupplies: 0.03 }
+    ]
+  });
+  await recordCustomerDecisions(job.jobId, quote.estimateId, quote.revision,
+    ['LI-001', 'LI-002'].map(itemId => ({ itemId, decision: 'AUTHORIZED' })));
+  const { workOrder } = await createWorkOrder(job.jobId, {
+    estimateId: quote.estimateId, revision: quote.revision, itemIds: ['LI-001', 'LI-002']
+  });
+  for (const item of workOrder.workItems) await startAndComplete(job.jobId, workOrder.workOrderId, item.workItemId, 'Synthetic completion');
+  const { invoice } = await createFinalInvoice(job.jobId);
+  assert.deepEqual(invoice.totals, { parts: 0.2, labor: 0.4, shopSupplies: 0.06, tax: 0.04, total: 0.7, subtotal: 0.66 });
+  assert.deepEqual((await createFinalInvoice(job.jobId)).invoice, invoice);
+  assert.deepEqual(await getFinalInvoice(job.jobId), invoice);
+});
+
+test('inconsistent but fingerprinted authorized price cannot persist an invoice or billing marks', async () => {
+  resetJobs();
+  const { jobId, workOrder } = await seedCommercialLifecycle('INVALID-PRICE');
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-001', 'Brake service completed.');
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-002', 'Alignment completed.');
+  const job = await getJob(jobId);
+  const orders = JSON.parse(JSON.stringify(job.workOrderCenter.workOrders));
+  const order = orders[0];
+  order.workItems[0].pricingSnapshot.estimatedTotal = 0;
+  // Synthetic legacy snapshot: its fingerprint is internally consistent,
+  // but its authorized total does not equal the recorded components.
+  const scopeFields = ['workItemId', 'sourceItemId', 'description', 'priority', 'notes', 'packageId',
+    'packagePolicy', 'pricingSnapshot', 'authorizationSnapshot', 'truthBasis'];
+  const payload = {
+    schemaVersion: order.schemaVersion, lifecycleNumber: order.lifecycleNumber,
+    sourceEstimate: order.sourceEstimate, truthPolicy: order.truthPolicy,
+    diagnosticTruthSnapshot: order.diagnosticTruthSnapshot,
+    workItems: order.workItems.map(item => Object.fromEntries(scopeFields.map(key => [key, item[key]])))
+  };
+  const stable = value => Array.isArray(value) ? value.map(stable) :
+    value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])])) : value;
+  order.scopeFingerprint = require('node:crypto').createHash('sha256')
+    .update(JSON.stringify(stable(payload))).digest('hex');
+  require('../src/services/work.order').assertScopeIntegrity(order);
+  await patchJob(jobId, { workOrderCenter: { ...job.workOrderCenter, workOrders: orders } });
+  const before = await getJob(jobId);
+  await assert.rejects(createFinalInvoice(jobId), error => error.code === 'AUTHORIZED_PRICE_SNAPSHOT_INVALID' && error.statusCode === 409);
+  assert.deepEqual(await getJob(jobId), before);
+  assert.equal(before.invoice, null);
+  assert.equal(before.workOrderCenter.workOrders[0].workItems[0].billing, undefined);
+});
