@@ -17,10 +17,37 @@ function clean(value, max = 1000) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
-function money(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n) || n < 0) throw fail('Invoice source contains an invalid monetary value.', 'INVALID_INVOICE_MONEY');
-  return Math.round(n * 100) / 100;
+const MAX_SAFE_CENTS = BigInt(Number.MAX_SAFE_INTEGER);
+
+function invalidMoney() {
+  return fail('Invoice source contains an invalid or unrepresentable monetary value.', 'INVALID_INVOICE_MONEY');
+}
+
+// Authorized snapshots are already denominated in cents. Never round, coerce,
+// or default them during billing: that would create a new unauthorized price.
+function invoiceCents(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw invalidMoney();
+  const [mantissa, exponent = '0'] = String(value).split('e');
+  const [whole, fraction = ''] = mantissa.split('.');
+  const digits = BigInt(whole + fraction);
+  const shift = Number(exponent) + 2 - fraction.length;
+  let cents;
+  if (shift >= 0) {
+    cents = digits * 10n ** BigInt(shift);
+  } else {
+    const divisor = 10n ** BigInt(-shift);
+    if (digits % divisor !== 0n) throw invalidMoney();
+    cents = digits / divisor;
+  }
+  if (cents > MAX_SAFE_CENTS) throw invalidMoney();
+  return cents;
+}
+
+function fromInvoiceCents(cents) {
+  if (cents > MAX_SAFE_CENTS) throw invalidMoney();
+  const amount = Number(cents) / 100;
+  if (invoiceCents(amount) !== cents) throw invalidMoney();
+  return amount;
 }
 
 function clone(value) {
@@ -139,14 +166,14 @@ function completionActor(item = {}) {
 
 function buildInvoiceLine(entry, index) {
   const { order, item } = entry;
-  const pricing = clone(item.pricingSnapshot || {});
-  const parts = money(pricing.partsCost || 0);
-  const labor = money(pricing.laborCost || 0);
-  const shopSupplies = money(pricing.shopSupplies || 0);
-  const tax = money(pricing.tax || 0);
-  const total = money(pricing.estimatedTotal || (parts + labor + shopSupplies + tax));
-  const expected = money(parts + labor + shopSupplies + tax);
-  if (total !== expected) {
+  const pricing = item.pricingSnapshot || {};
+  const parts = invoiceCents(pricing.partsCost);
+  const labor = invoiceCents(pricing.laborCost);
+  const shopSupplies = invoiceCents(pricing.shopSupplies);
+  const tax = invoiceCents(pricing.tax);
+  const total = invoiceCents(pricing.estimatedTotal);
+  const laborRate = invoiceCents(pricing.laborRate);
+  if (total !== parts + labor + shopSupplies + tax) {
     throw fail(
       `Authorized pricing snapshot no longer balances for ${order.workOrderId}/${item.workItemId}.`,
       'AUTHORIZED_PRICE_SNAPSHOT_INVALID'
@@ -162,14 +189,14 @@ function buildInvoiceLine(entry, index) {
     description: clean(item.description, 600),
     priority: clean(item.priority, 40) || 'ROUTINE',
     pricingSnapshot: {
-      partsCost: parts,
+      partsCost: fromInvoiceCents(parts),
       laborHours: Number(pricing.laborHours) || 0,
-      laborRate: money(pricing.laborRate || 0),
-      laborCost: labor,
-      shopSupplies,
+      laborRate: fromInvoiceCents(laborRate),
+      laborCost: fromInvoiceCents(labor),
+      shopSupplies: fromInvoiceCents(shopSupplies),
       taxRate: Number(pricing.taxRate) || 0,
-      tax,
-      total
+      tax: fromInvoiceCents(tax),
+      total: fromInvoiceCents(total)
     },
     authorization: {
       decision: 'AUTHORIZED',
@@ -194,24 +221,24 @@ function buildInvoiceLine(entry, index) {
 function totalsForLines(lines = []) {
   const totals = lines.reduce((acc, line) => {
     const pricing = line.pricingSnapshot || {};
-    acc.parts += money(pricing.partsCost || 0);
-    acc.labor += money(pricing.laborCost || 0);
-    acc.shopSupplies += money(pricing.shopSupplies || 0);
-    acc.tax += money(pricing.tax || 0);
-    acc.total += money(pricing.total || 0);
+    acc.parts += invoiceCents(pricing.partsCost);
+    acc.labor += invoiceCents(pricing.laborCost);
+    acc.shopSupplies += invoiceCents(pricing.shopSupplies);
+    acc.tax += invoiceCents(pricing.tax);
+    acc.total += invoiceCents(pricing.total);
     return acc;
-  }, { parts: 0, labor: 0, shopSupplies: 0, tax: 0, total: 0 });
-  totals.subtotal = money(totals.parts + totals.labor + totals.shopSupplies);
-  for (const key of Object.keys(totals)) totals[key] = money(totals[key]);
-  if (money(totals.subtotal + totals.tax) !== totals.total) {
+  }, { parts: 0n, labor: 0n, shopSupplies: 0n, tax: 0n, total: 0n });
+  totals.subtotal = totals.parts + totals.labor + totals.shopSupplies;
+  if (totals.subtotal + totals.tax !== totals.total) {
     throw fail('Final invoice totals do not balance to completed authorized line snapshots.', 'FINAL_INVOICE_TOTAL_MISMATCH');
   }
-  return totals;
+  return Object.fromEntries(Object.entries(totals).map(([key, cents]) => [key, fromInvoiceCents(cents)]));
 }
 
 function buildFinalInvoice(job, completed, input = {}) {
   const finalizedAt = new Date().toISOString();
   const lineItems = completed.map(buildInvoiceLine);
+  const totals = totalsForLines(lineItems);
   const sourceOrders = [...new Map(completed.map(({ order }) => [order.workOrderId, order])).values()];
   const invoice = {
     schemaVersion: FINAL_INVOICE_SCHEMA_VERSION,
@@ -232,8 +259,8 @@ function buildFinalInvoice(job, completed, input = {}) {
       scopeFingerprint: order.scopeFingerprint
     })),
     lineItems,
-    totals: totalsForLines(lineItems),
-    total: totalsForLines(lineItems).total,
+    totals,
+    total: totals.total,
     diagnosticTruthBoundary: {
       policy: 'AUTHORIZATION_AND_COMPLETION_DO_NOT_CREATE_DIAGNOSTIC_PROOF',
       note: 'This invoice proves what was authorized, completed, and billed. Diagnostic verification remains a separate fact recorded on the lifecycle.'
