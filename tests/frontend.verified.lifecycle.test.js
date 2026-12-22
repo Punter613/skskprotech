@@ -304,7 +304,7 @@ test('lifecycle safety triage shows a persistent DO NOT DRIVE lock and still run
   // The old flow returned early on triage.triggered, so the safety-first diagnosis never showed.
   assert.doesNotMatch(html, /if\(triage\.triggered\)\{[^}]*return\}/);
   assert.match(html, /if\(triage\.triggered\)\{[^}]*locked=true;showSafetyLock\(/);
-  assert.ok(html.indexOf('showSafetyLock(triage.result?.safetyWarning') < html.indexOf('d=await runDiagnoseRequest(p)'));
+  assert.ok(html.indexOf('showSafetyLock(triage.result?.safetyWarning') < html.indexOf('d=await runDiagnoseRequest(intent.body)'));
   // Banner lives outside the workspace cards and has no dismiss control.
   const lock = html.match(/<section class="card" id="safetyLock" role="alert" hidden>[\s\S]*?<\/section>/);
   assert.ok(lock, 'safety lock section present');
@@ -316,7 +316,7 @@ test('lifecycle safety triage shows a persistent DO NOT DRIVE lock and still run
   // Provider failure or diagnosisGenerated:false keeps the banner and says so; no job state remains.
   assert.match(html, /Diagnosis unavailable right now; safety guidance above stands\./);
   assert.match(html, /if\(locked&&rawResult\.diagnosisGenerated===false\)\{safetyOnlyState\(\);showSafetyLock\(null,SAFETY_UNAVAILABLE\)/);
-  assert.match(html, /catch\(e\)\{if\(requestEpoch!==vehicleEpoch\|\|requestVehicleKey!==vehicleIdentityKey\(\)\)return;if\(!locked\)\{if\(priorHold\)\{showSafetyLock\(null,SAFETY_UNAVAILABLE\);[^}]*\}/);
+  assert.match(html, /catch\(e\)\{settleDiagnosisIntent\(intent,\{status:e\.status,data:e\.data\}\);if\(requestEpoch!==vehicleEpoch\|\|requestVehicleKey!==vehicleIdentityKey\(\)\)return;const recovered=diagnosisCreationRecovery\(e\);if\(recovered\)\{applyDiagnosisRecovery\(recovered,locked\|\|priorHold\);return\}if\(!locked\)\{if\(priorHold\)\{showSafetyLock\(null,SAFETY_UNAVAILABLE\);[^}]*\}/);
   assert.match(html, /if\(e.status!==503\|\|e.code!=='PROVIDER_CAPACITY'\)throw e;/);
   assert.match(html, /return\}safetyOnlyState\(\);showSafetyLock\(null,SAFETY_UNAVAILABLE\)/);
   // Drive-required steps are filtered client-side under the lock.
