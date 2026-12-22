@@ -4,9 +4,11 @@ The Estimate Center is the commercial-document lane for pricing work before, dur
 
 ## Lifecycle number is the parent key
 
-Every quick estimate is attached to an SKSK lifecycle number (`SKSK-YYYYMMDD-XXXXXX`). Entering that lifecycle number returns the customer, vehicle, all quick-estimate revisions, the canonical verified repair estimate if one exists, and the final invoice if one exists.
+Every quick estimate is attached to an SKSK lifecycle number. Ordinary creation uses `SKSK-YYYYMMDD-XXXXXX`; estimate-only API clients opting into idempotent creation receive an opaque `SKSK-Q-<32 hex characters>` number, stable across retries and dates. Entering that lifecycle number returns the customer, vehicle, all quick-estimate revisions, the canonical verified repair estimate if one exists, and the final invoice if one exists.
 
 An estimate-only lifecycle can be created when the customer only wants pricing. Creating it does **not** create a diagnosis, `VERIFIED_CASE`, verified repair estimate, or invoice authorization.
+
+For POST /api/jobs/estimate-center/job, an optional opaque requestId (or idempotencyKey alias) binds the first successful creation to its normalized intake and server-authoritative shop. Use a random per-intent key (up to 160 ASCII letters, digits, periods, underscores, colons or hyphens) and retain it if a response is lost. Identical retries return the existing lifecycle read-only (200); conflicting intake returns 409. No key creates a new ordinary lifecycle (201). The raw key is not stored and client-supplied jobId/shopId do not select identity. The estimate-only marker and creation binding share the first durable insert; no second write or configured-storage fallback.
 
 ## Estimate types
 

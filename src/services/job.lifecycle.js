@@ -332,6 +332,90 @@ async function createJob(input = {}, shopId = '') {
   return persist(job, job.shopId, { create: true });
 }
 
+// Only estimate-only creation opts into a stable request identity. The
+// existing job_id unique constraint arbitrates competing inserts across
+// processes; no process-local reservation or second metadata write.
+function estimateJobRequestKey(input) {
+  const invalid = () => {
+    const error = new Error('Invalid estimate-only creation request key or conflicting aliases');
+    error.code = 'INVALID_ESTIMATE_JOB_REQUEST_KEY';
+    error.statusCode = 400;
+    return error;
+  };
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid();
+  const parse = value => {
+    if (value === undefined) return '';
+    if (typeof value !== 'string' || !value.length || value.length > 160 || /[^A-Za-z0-9._:-]/.test(value)) throw invalid();
+    return value;
+  };
+  const requestId = parse(input.requestId);
+  const alias = parse(input.idempotencyKey);
+  if (requestId && alias && requestId !== alias) throw invalid();
+  return requestId || alias;
+}
+
+function estimateJobHash(value) {
+  // Canonicalize only the persisted normalized intake snapshot, not arbitrary
+  // request keys or insertion timestamps. Array order remains meaningful.
+  const json = JSON.stringify(value, (_, entry) =>
+    entry && typeof entry === 'object' && !Array.isArray(entry)
+      ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]]))
+      : entry);
+  return crypto.createHash('sha256').update(json).digest('hex');
+}
+
+function replayEstimateJob(existing, proposal) {
+  if (existing.jobId !== proposal.jobId || existing.intake?.estimateOnly !== true ||
+      existing.creationRequest?.kind !== 'ESTIMATE_ONLY' ||
+      existing.creationRequest?.version !== 1 ||
+      existing.creationRequest?.intakeFingerprint !== proposal.creationRequest.intakeFingerprint) {
+    const error = new Error('The estimate-only creation request key was already used with a different intake');
+    error.code = 'ESTIMATE_JOB_IDEMPOTENCY_KEY_REUSED';
+    error.statusCode = 409;
+    throw error;
+  }
+  return { created: false, job: existing };
+}
+
+async function createEstimateOnlyJob(input = {}, shopId = '') {
+  assertPersistenceConfigured();
+  const key = estimateJobRequestKey(input);
+  const owner = normalizeShopId(shopId);
+  // Keyed IDs have their own deterministic namespace, independent of date.
+  // This preserves the existing date-based ID format for unkeyed jobs and
+  // uses the existing unique job_id constraint without any new migration.
+  const jobId = key
+    ? `SKSK-Q-${estimateJobHash(['ESTIMATE_ONLY_V1', owner, key]).slice(0, 32).toUpperCase()}`
+    : undefined;
+  const job = buildNewJob({ ...input, jobId, shopId: undefined }, owner);
+  job.intake = {
+    ...job.intake,
+    estimateOnly: true,
+    requestedService: clean(input.requestedService || input.title).slice(0, 600)
+  };
+
+  if (key) {
+    job.creationRequest = {
+      kind: 'ESTIMATE_ONLY',
+      version: 1,
+      intakeFingerprint: estimateJobHash({ customer: job.customer, vehicle: job.vehicle, intake: job.intake })
+    };
+    const existing = await getJob(job.jobId, owner, { fresh: true });
+    if (existing) return replayEstimateJob(existing, job);
+  }
+
+  try {
+    return { created: true, job: await persist(job, owner, { create: true, requireDurable: true }) };
+  } catch (error) {
+    // A concurrent insert may win after the fresh read. A unique violation
+    // never authorizes modifying an existing row; re-read in the same shop.
+    if (!key || error?.code !== 'JOB_REVISION_CONFLICT') throw error;
+    const existing = await getJob(job.jobId, owner, { fresh: true });
+    if (!existing) throw error;
+    return replayEstimateJob(existing, job);
+  }
+}
+
 async function findReturnVisits(priorJobId, shopId = '') {
   if (!priorJobId) return [];
   const ownerShopId = normalizeShopId(shopId);
@@ -831,6 +915,7 @@ function clonePlain(value) {
 module.exports = {
   makeJobId,
   createJob,
+  createEstimateOnlyJob,
   getJob,
   patchJob,
   createReturnVisit,

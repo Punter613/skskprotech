@@ -859,3 +859,67 @@ test('S1 return-visit first durable insert carries the restriction from fresh pr
     assert.equal(await ctx.lifecycle.getJob(child.jobId,'other_shop',{fresh:true}),null);
   } finally {ctx.restore();}
 });
+
+
+test('B1 estimate job: initial insert is atomic and lost acknowledgement replays durable identity after cache loss', async () => {
+  const db = statefulSupabase();
+  const ctx = loadLifecycle(db, false);
+  const servicePath = require.resolve('../src/services/customer.estimate.center');
+  const oldService = require.cache[servicePath];
+  delete require.cache[servicePath];
+  try {
+    const { createEstimateOnlyLifecycle } = require(servicePath);
+    const body = { ...intake, requestId:'stable-estimate-creation', requestedService:'Customer inspection',
+      jobId:'untrusted-client-job-id', shopId:'untrusted-client-shop' };
+    const shop = 'creation_shop';
+    const create = () => createEstimateOnlyLifecycle(body, shop);
+    db.failNextInsert();
+    await assert.rejects(create(), error => error.code === 'PERSISTENCE_WRITE_FAILED');
+    assert.equal(db.rows.size, 0);
+    assert.equal(Object.keys(global.__jobs).length, 0);
+    db.loseNextInsertResponse();
+    await assert.rejects(create(), error => error.code === 'PERSISTENCE_WRITE_FAILED');
+    assert.equal(db.rows.size, 1);
+    const committed = copy([...db.rows.values()][0].payload);
+    assert.equal(committed.revision, 1);
+    assert.equal(committed.intake.estimateOnly, true);
+    assert.equal(committed.intake.requestedService, 'Customer inspection');
+    assert.equal(committed.shopId, shop);
+    assert.notEqual(committed.jobId, body.jobId);
+    assert.equal(db.updates.length, 0);
+    assert.equal(Object.keys(global.__jobs).length, 0);
+    global.__jobs = {};
+    assert.deepEqual(await create(), committed);
+    assert.equal(db.rows.size, 1);
+    assert.equal(db.updates.length, 0);
+    db.failNextRead();
+    await assert.rejects(create(), error => error.code === 'PERSISTENCE_READ_FAILED');
+    assert.equal(db.rows.size, 1);
+    const foreign = await createEstimateOnlyLifecycle(body, 'other_shop');
+    assert.notEqual(foreign.jobId, committed.jobId);
+    assert.equal(foreign.shopId, 'other_shop');
+    assert.equal(await ctx.lifecycle.getJob(committed.jobId, 'other_shop', {fresh:true}), null);
+    assert.equal(db.rows.size, 2);
+    assert.deepEqual(db.rows.get(committed.jobId).payload, committed);
+    const parallel = { ...body, requestId: 'parallel-create' };
+    const outcomes = await Promise.all([
+      createEstimateOnlyLifecycle(parallel, shop),
+      createEstimateOnlyLifecycle(parallel, shop)
+    ]);
+    assert.deepEqual(outcomes[0], outcomes[1]);
+    assert.equal(db.rows.size, 3);
+    assert.equal(db.updates.length, 0);
+    const unkeyed = { ...intake, requestedService: 'Unkeyed control' };
+    db.failNextInsert();
+    await assert.rejects(createEstimateOnlyLifecycle(unkeyed, shop), error => error.code === 'PERSISTENCE_WRITE_FAILED');
+    assert.equal(db.rows.size, 3);
+    const ordinary = await createEstimateOnlyLifecycle(unkeyed, shop);
+    assert.equal(ordinary.revision, 1);
+    assert.equal(ordinary.intake.estimateOnly, true);
+    assert.match(ordinary.jobId, /^SKSK-\d{8}-[0-9A-F]{6}$/);
+    assert.equal(db.updates.length, 0);
+  } finally {
+    if (oldService) require.cache[servicePath] = oldService; else delete require.cache[servicePath];
+    ctx.restore();
+  }
+});
