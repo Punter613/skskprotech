@@ -16,6 +16,15 @@ const rules = [
   ['suspensionSeparation', /\b(?:tie[ -]rod(?: end)?|ball joint|control arm)\s+(?:(?:has|had|is|was)\s+)?(?:snapped|broke|broken|separated|came apart|came off|pulled out|popped out|disconnected)\b/gi],
   ['rollaway', /\b(?:car|truck|vehicle|suv)\s+(?:(?:is|was|keeps?)\s+)?(?:roll(?:s|ed|ing)?|mov(?:es|ed|ing))\s+(?:(?:away|forward|backward|backwards)\s+)?(?:while|when|even(?: though)?|in)\s+(?:(?:it is|it's|shifter is|shifted|put|the shifter is)\s+)?(?:in\s+)?park\b|\b(?:car|truck|vehicle|suv|transmission|parking pawl)\s+(?:won't|will not|doesn't|does not|cannot|can't)\s+hold\s+(?:in\s+)?park\b|\b(?:won't hold park|rolls? (?:away )?in park|rolling away in park)\b/gi],
   ['hoodObstruction', /\bhood\s+(?:(?:has|had|just)\s+)?(?:flew|flies|flipped|popped|flips)\s+(?:up|open)\b|\bhood\s+(?:opened|came open)\s+(?:while driving|on the road|at speed)\b/gi],
+  // #372 (front-door recall, Dec 22 2026): plain-spoken loss of braking,
+  // stopping, steering, fuel odor, flames and under-vehicle sparks that the
+  // earlier vocabulary missed. A brake failure WARNING LIGHT/message is a
+  // separate dashboard report and is deliberately not matched here.
+  ['sinkingBrake', /\b(?:total\s+|complete\s+|sudden\s+)?brake\s+failure\b(?!\s+(?:warning\s+)?(?:light|lamp|indicator|message|warning)\b)|\bbrakes?\s+(?:(?:just|have|had|completely|totally)\s+)?gave\s+out\b|\blost\s+(?:(?:my|the|all|all\s+of\s+(?:my|the))\s+)?brakes\b|\bbrakes?\s+(?:do\s*n.?t|do\s+not|doesn.?t|does\s+not|won.?t|will\s+not)\s+work\b|\bno\s+brake\s+pressure\b|\bbrake\s+(?:fluid|line|hose)s?\s+(?:(?:is|are|was|were)\s+)?(?:leak(?:s|ing)?|leaked|pouring|gushing|spraying)\b|\b(?:leaking|leaked)\s+brake\s+fluid\b|\bbrakes?\s+(?:(?:is|are|was|were)\s+)?leak(?:s|ing|ed)\s+(?:brake\s+)?fluid\b|\bbrake\s+fluid\s+leak\b|\b(?:can.?t|cannot|can\s+not|unable\s+to|could\s*n.?t|could\s+not)\s+stop(?:\s+(?:the|my)\s+(?:car|truck|vehicle|suv|van))?\s*$|\b(?:car|truck|vehicle|suv|van)\s+(?:won.?t|will\s+not|would\s*n.?t|does\s*n.?t|does\s+not|did\s*n.?t|did\s+not)\s+stop\s*$/gi],
+  ['fuelOdor', /(?:\b(?:strong\s+|raw\s+)?(?:gas(?:oline)?|fuel|petrol|diesel)\s+(?:smell|odou?r|fumes)\b|\b(?:smell|smells|smelling|smelled)\s+(?:of\s+|like\s+)?(?:raw\s+)?(?:gas(?:oline)?|fuel|petrol|diesel)\b)(?!.*\b(?:after|while|when)\s+(?:(?:i|we)\s+)?(?:fill(?:ing|ed)?(?:\s+up)?|fuel(?:ing|ed)|refuel(?:ing|ed)|fill-?up|pumping\s+gas)\b)/gi],
+  ['fire', /(?<!\b(?:no|not|never|without|nor)\s+(?:(?:any|signs?\s+of)\s+)?(?:(?:smoke|fire|sparks?)\s+(?:or|nor|and)\s+)?)\b(?:smoke\s+and\s+)?flames?\b(?!\s+(?:arrestor|decal|graphics?|paint|job))/gi],
+  ['steeringLoss', /\bsteering\s+(?:system\s+)?(?:failure|failed|gave\s+out|stopped\s+working)\b|\bsteering\s+(?:do\s*n.?t|does\s*n.?t|does\s+not|won.?t)\s+work\b/gi],
+  ['electricalArcing', /\bsparks?\s+(?:(?:is|are|was|were|coming|shooting)\s+)*(?:from\s+)?(?:under(?:neath)?|beneath|below)\s+(?:the |my )?(?:car|truck|vehicle|suv|van)\b/gi],
   ['electricalArcing', /\b(?:sparks?|arcing)\s+(?:(?:is|are|was|were|coming|shooting)\s+)*(?:from(?:\s+under)?|under)\s+(?:the |my )?(?:hood|dash(?:board)?|wiring|wiring harness|battery|fuse box)\b|\b(?:wiring(?: harness)?|battery cable|fuse box)\s+(?:(?:is|was|keeps?)\s+)?(?:sparking|arcing)\b/gi]
 ];
 
@@ -27,6 +36,7 @@ const newWarnings = Object.freeze({
   suspensionSeparation: 'Reported possible steering or suspension component separation: DO NOT DRIVE. If moving, stop as safely as possible. Arrange towing and professional inspection; do not road-test.',
   rollaway: 'Reported vehicle movement in Park or failure to hold Park: DO NOT DRIVE. Do not rely on Park alone to secure the vehicle. Keep people clear of its path and arrange professional towing and inspection; do not reproduce the fault.',
   hoodObstruction: 'Reported hood opening unexpectedly: DO NOT DRIVE. If moving, stop as safely as possible. Arrange towing and professional hood-latch inspection; do not road-test.',
+  fuelOdor: 'Reported fuel odor: DO NOT DRIVE. Stop safely, switch off the engine, avoid ignition sources and get everyone out and away from the vehicle. If you see fuel, smoke or fire, or anyone feels unwell, call emergency services. Arrange towing and professional fuel-system inspection; do not restart to test.',
   electricalArcing: 'Reported electrical sparking or arcing: DO NOT DRIVE. Stop safely, switch off if safe, move occupants away and call emergency services if there is smoke, fire or immediate danger. Arrange towing and professional inspection when safe; do not restart.'
 });
 
