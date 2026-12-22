@@ -1842,7 +1842,7 @@
         }
 
         function clearCurrentJob() {
-            if (!confirm('Clear the current Estimate, Diagnosis, and Invoice and start a separate job? This does not clear a safety restriction on the previous vehicle.')) return;
+            if (!confirm((window.SKSKLegacyLifecycle?.hasPendingDiagnosis?.() ? 'An unconfirmed diagnosis request may already have created a job. Check it with Resume Job on the Lifecycle page first. ' : '') + 'Clear the current Estimate, Diagnosis, and Invoice and start a separate job? This does not clear a safety restriction on the previous vehicle.')) return;
 
             try {
                 localStorage.removeItem('sksk_form');

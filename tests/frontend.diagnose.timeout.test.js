@@ -126,3 +126,103 @@ test('Clear / New Job warns before discarding an unresolved diagnosis request',(
   assert.match(nj,/diagnosisIntent\?'An unconfirmed diagnosis request may already have created a job/);
   assert.match(nj,/if\(!diagnosisInFlight\)diagnosisIntent=null;reset\(\)/);
 });
+
+// B1 Command Center diagnostic idempotency (#367): public/js/diag-estimate-lifecycle.js
+// is the live Diagnose handler on index.html (capture-phase intercept).
+const commandCenterJs=fs.readFileSync(path.join(__dirname,'../public/js/diag-estimate-lifecycle.js'),'utf8');
+const UUID_V4=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const CC_KEYED_ID='SKSK-D-'+'FEDCBA9876543210'.repeat(2);
+function commandCenter({symptoms=''}={}){
+  const els=new Map();
+  const make=id=>({id,value:'',textContent:'',innerHTML:'',className:'',disabled:false,dataset:{aiTranslated:'1'},children:[],parentNode:null,
+    append(...nodes){nodes.forEach(n=>{n.parentNode=this;this.children.push(n);if(n.id)els.set(n.id,n)})},appendChild(n){this.append(n)},
+    insertBefore(n){this.append(n)},remove(){els.delete(this.id)},setAttribute(){},scrollIntoView(){},querySelector:()=>null,classList:{add(){},remove(){}}});
+  const get=id=>{if(!els.has(id))els.set(id,make(id));return els.get(id)};
+  get('diagSymptoms').value=symptoms;get('diagVin').value='1FTFW1E50PFA00000';['skskSafetyLockHost','diagnoseResult','btnDiagnose','diagNotes','diagCodes','diagMileage'].forEach(get);
+  const requests=[],writes=[];let capture=null;
+  const store=new Map();
+  const ctx={
+    crypto:{randomUUID:()=>require('node:crypto').randomUUID()},
+    window:{SKSKEscape:require('../public/js/sksk-escape.js')},
+    document:{getElementById:id=>els.get(id)||null,createElement:()=>make(''),querySelector:()=>null,querySelectorAll:()=>[],addEventListener(type,fn){if(type==='click')capture=fn}},
+    sessionStorage:{setItem:(k,v)=>{writes.push([k,v]);store.set(k,v)},removeItem:k=>store.delete(k),getItem:k=>store.get(k)||null},
+    API_BASE:'',setLoading(){},splitLines:v=>String(v||'').split('\n').filter(Boolean),splitList:v=>String(v||'').split(',').filter(Boolean),
+    activeVehicleForVin:()=>({}),translateCustomerSpeak:async()=>{},renderDiagnose(){},renderEstimate(){},
+    fetchWithTimeout:(url,opts,ms)=>new Promise((resolve,reject)=>{requests.push({url,ms,body:JSON.parse(opts.body),
+      respond(data,status=200){resolve({url,ok:status<400,status,data})},fail(err){reject(err)}})}),
+    readBody:async res=>res.data
+  };
+  vm.runInNewContext(commandCenterJs,ctx);
+  const flush=()=>new Promise(r=>setImmediate(r));
+  return{get,requests,writes,ctx,
+    click(){capture({target:{closest:sel=>sel==='#btnDiagnose'?get('btnDiagnose'):null},preventDefault(){},stopImmediatePropagation(){}})},
+    async settle(){for(let i=0;i<5;i++)await flush()}};
+}
+test('Command Center diagnosis sends one secure key, a 12-minute budget, and retries the identical body after an ambiguous failure',async()=>{
+  const h=commandCenter();
+  h.click();await h.settle();
+  const first=h.requests[0];
+  assert.equal(first.url,'/api/diagnose');
+  assert.match(first.body.requestId,UUID_V4);
+  assert.equal(first.ms,12*60*1000);
+  const abort=new Error('aborted');abort.name='AbortError';
+  first.fail(abort);await h.settle();
+  assert.match(h.get('diagnoseResult').innerHTML,/timed out\. The server may have created a job\. Press Diagnose again with the same details/);
+  assert.equal(h.ctx.window.SKSKLegacyLifecycle.hasPendingDiagnosis(),true);
+  h.click();await h.settle();
+  assert.deepEqual(h.requests[1].body,first.body,'retry resends the identical keyed body');
+  h.requests[1].respond({success:false,code:'DIAGNOSIS_CREATION_ALREADY_EXISTS',jobId:CC_KEYED_ID,status:'diagnosing',safetyDisposition:'NO_RECORDED_HOLD',error:'exists'},409);
+  await h.settle();
+  assert.equal(h.requests.length,2,'recovery makes no provider or offline request');
+  assert.match(h.get('diagnoseResult').textContent,new RegExp('^This request already created '+CC_KEYED_ID+' \\(DIAGNOSING\\)\\. No new diagnosis was run\\. Open the Lifecycle page and use Resume Job'));
+  assert.equal(h.ctx.document.getElementById('skskSafetyLock'),null,'NO_RECORDED_HOLD is not a clearance and adds no hold on its own');
+  assert.equal(h.ctx.window.SKSKLegacyLifecycle.hasPendingDiagnosis(),false);
+  assert.deepEqual(h.writes.filter(([,v])=>v),[],'no job id or request key reaches browser storage');
+});
+test('Command Center 409 with a recorded or missing disposition fails closed to DO NOT DRIVE',async()=>{
+  for(const extra of [{safetyDisposition:'DO_NOT_DRIVE',safetyWarning:'DO NOT DRIVE. No clearance is recorded.'},{}]){
+    const h=commandCenter();
+    h.click();await h.settle();
+    h.requests[0].respond({success:false,code:'DIAGNOSIS_CREATION_ALREADY_EXISTS',jobId:CC_KEYED_ID,status:'TESTING',error:'exists',...extra},409);
+    await h.settle();
+    assert.ok(h.ctx.document.getElementById('skskSafetyLock'),'safety lock shown');
+    assert.equal(h.get('btnDiagnose').disabled,true);
+    assert.match(h.get('diagnoseResult').textContent,/^DO NOT DRIVE — This request already created .* Estimate locked\.$/);
+    if(extra.safetyWarning)assert.equal(h.get('skskSafetyLockText').textContent,extra.safetyWarning);
+  }
+});
+test('Command Center keeps a triage hold when recovery reports NO_RECORDED_HOLD',async()=>{
+  const h=commandCenter({symptoms:'no brakes'});
+  h.click();await h.settle();
+  assert.equal(h.requests[0].url,'/api/safety-triage');
+  h.requests[0].respond({success:true,triggered:true,result:{safetyWarning:'Brake failure — arrange towing'}});await h.settle();
+  h.requests[1].respond({success:false,code:'DIAGNOSIS_CREATION_ALREADY_EXISTS',jobId:CC_KEYED_ID,status:'TESTING',safetyDisposition:'NO_RECORDED_HOLD',error:'exists'},409);
+  await h.settle();
+  assert.equal(h.get('skskSafetyLockText').textContent,'Brake failure — arrange towing');
+  assert.match(h.get('diagnoseResult').textContent,/^DO NOT DRIVE — /);
+});
+test('Command Center blocks a changed intake while a request is unresolved, and identified outcomes retire it',async()=>{
+  const h=commandCenter();
+  h.click();await h.settle();
+  h.requests[0].respond({success:false,code:'PERSISTENCE_WRITE_FAILED',error:'Persistent job storage is unavailable'},503);await h.settle();
+  h.get('diagVin').value='2FTFW1E50PFA00000';
+  h.click();await h.settle();
+  assert.equal(h.requests.length,1,'no second creation with a different intake');
+  assert.match(h.get('diagnoseResult').innerHTML,/previous diagnosis request may already have created a job/);
+  h.get('diagVin').value='1FTFW1E50PFA00000';
+  h.click();await h.settle();
+  assert.equal(h.requests[1].body.requestId,h.requests[0].body.requestId);
+  h.requests[1].respond({success:false,code:'PROVIDER_CAPACITY',jobId:CC_KEYED_ID,error:'Diagnosis temporarily unavailable'},503);await h.settle();
+  assert.equal(h.ctx.window.SKSKLegacyLifecycle.hasPendingDiagnosis(),false,'a recorded failed lifecycle ends the intention');
+  assert.equal(h.requests[2].url,'/api/offline-assistance');
+});
+test('Command Center Clear Job warns about an unresolved request and discards it only when confirmed',()=>{
+  const index=fs.readFileSync(path.join(__dirname,'../public/index.html'),'utf8');
+  assert.match(index,/confirm\(\(window\.SKSKLegacyLifecycle\?\.hasPendingDiagnosis\?\.\(\) \? 'An unconfirmed diagnosis request may already have created a job\./);
+  const clear=commandCenterJs.match(/function clearConfirmedJob\(\) \{[\s\S]*?\n  \}/)[0];
+  assert.match(clear,/if \(diagnosisInFlight\) return;[\s\S]*diagnosisIntent = null;/);
+  assert.doesNotMatch(commandCenterJs,/setSession\([^)]*(?:requestId|diagnosisIntent)/);
+  // The inline index.html Diagnose listener stays shadowed by the keyed capture-phase handler.
+  assert.match(commandCenterJs,/const diagnoseButton = event\.target\.closest\?\.\('#btnDiagnose'\);\s*if \(diagnoseButton\) \{\s*event\.preventDefault\(\);\s*event\.stopImmediatePropagation\(\);\s*runProtectedDiagnosis\(diagnoseButton\);/);
+  assert.match(commandCenterJs,/}, true\);\n\}\)\(\);\s*$/);
+});
