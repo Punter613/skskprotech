@@ -262,7 +262,7 @@ test('late create and return-visit responses are reported without replacing a ne
     const h=estimateCenterHarness();await selectCenter(h,'A');
     const create=h.get(action).onclick();
     const pending=h.load('B');h.requests[2].respond(loadedCenter('B','DO_NOT_DRIVE'));await pending;
-    const id=action==='createJob'?keyedJob:'NEW';
+    const id=action==='createJob'?keyedJob:keyedVisit;
     h.requests[1].respond({success:true,lifecycleNumber:id,jobId:id,created:true});await tick();
     const count=h.requests.length;
     if(count>3)h.requests[3].respond(loadedCenter('NEW','NO_RECORDED_HOLD'));
@@ -275,6 +275,7 @@ test('late create and return-visit responses are reported without replacing a ne
 });
 
 const keyedJob='SKSK-Q-0123456789ABCDEF0123456789ABCDEF';
+const keyedVisit='SKSK-R-FEDCBA9876543210FEDCBA9876543210';
 function keyedResponse(created=true){return {success:true,lifecycleNumber:keyedJob,jobId:keyedJob,created};}
 function fillCreation(h){h.get('newName').value='Synthetic customer';h.get('newRequest').value='Stationary inspection';}
 
@@ -555,13 +556,13 @@ test('SAF-001C a failed distinct-lifecycle lookup retains only the last selected
 test('return-visit positive hold acknowledgement survives failed child readback',async()=>{
   const h=estimateCenterHarness();await selectCenter(h,'A','NO_RECORDED_HOLD');
   const pending=h.get('createReturnVisit').onclick();
-  h.requests[1].respond({success:true,lifecycleNumber:'CHILD',jobId:'CHILD',safetyDisposition:'DO_NOT_DRIVE'});
+  h.requests[1].respond({success:true,created:true,lifecycleNumber:keyedVisit,jobId:keyedVisit,safetyDisposition:'DO_NOT_DRIVE'});
   await tick();
-  assert.equal(h.requests[2].url,'/api/jobs/estimate-center/CHILD');
-  assert.match(h.get('jobSafetyStatus').textContent,/Lifecycle CHILD: DO NOT DRIVE/i);
+  assert.equal(h.requests[2].url,'/api/jobs/estimate-center/'+keyedVisit);
+  assert.match(h.get('jobSafetyStatus').textContent,new RegExp('Lifecycle '+keyedVisit+': DO NOT DRIVE','i'));
   h.requests[2].respond({success:false,error:'lookup failed'},503);
   await pending;
-  assert.match(h.get('jobSafetyStatus').textContent,/Lifecycle CHILD: DO NOT DRIVE/i);
+  assert.match(h.get('jobSafetyStatus').textContent,new RegExp('Lifecycle '+keyedVisit+': DO NOT DRIVE','i'));
   assert.equal(h.get('docsCard').hidden,true);
   assert.equal(h.get('builderCard').hidden,true);
 });
@@ -569,7 +570,7 @@ test('return-visit positive hold acknowledgement survives failed child readback'
 test('return-visit contradictory acknowledgement cannot remove a known parent hold',async()=>{
   const h=estimateCenterHarness();await selectCenter(h,'A','DO_NOT_DRIVE');
   const pending=h.get('createReturnVisit').onclick();
-  h.requests[1].respond({success:true,lifecycleNumber:'CHILD',jobId:'CHILD',safetyDisposition:'NO_RECORDED_HOLD'});
+  h.requests[1].respond({success:true,created:true,lifecycleNumber:keyedVisit,jobId:keyedVisit,safetyDisposition:'NO_RECORDED_HOLD'});
   await pending;
   assert.equal(h.requests.length,2);
   assert.equal(h.run('current.lifecycleNumber'),'A');
@@ -593,4 +594,81 @@ test('B1: invoice integrity failure suppresses invoice display and printing with
   assert.doesNotMatch(h.get('commercialInvoice').className, /done|active/);
   h.run('printFinalInvoice(current.invoice)');
   assert.equal(h.printCount(), 0);
+});
+
+// B1 Estimate Center return-visit retry boundary (#369).
+function visitResponse(created=true,disposition='NO_RECORDED_HOLD'){return {success:true,created,lifecycleNumber:keyedVisit,jobId:keyedVisit,...(disposition==='MISSING'?{}:{safetyDisposition:disposition})};}
+const RV_PATH=id=>'/api/jobs/estimate-center/'+id+'/return-visit';
+
+test('return-visit lost acknowledgement retries the exact original UUID and body for the same parent, even after a reload',async()=>{
+  const h=estimateCenterHarness();await selectCenter(h,'A');
+  const first=h.get('createReturnVisit').onclick();
+  const duplicate=h.get('createReturnVisit').onclick();
+  assert.equal(h.requests.length,2,'single flight');await duplicate;
+  assert.equal(h.requests[1].url,RV_PATH('A'));
+  const body=JSON.parse(h.requests[1].body);
+  assert.match(body.requestId,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  h.requests[1].fail(new Error('Lost response'));await first;
+  assert.equal(h.get('createReturnVisit').textContent,'🔁 Retry Same Return Visit');
+  const reload=h.load('A');const data=loadedCenter('A','NO_RECORDED_HOLD');data.vehicle={mileage:99999};h.requests[2].respond(data);await reload;
+  const retry=h.get('createReturnVisit').onclick();
+  assert.equal(h.requests[3].url,RV_PATH('A'));
+  assert.equal(h.requests[3].body,h.requests[1].body,'original submission preserved');
+  assert.equal(h.uuidCount(),1);
+  h.requests[3].respond(visitResponse(false));await tick();
+  h.requests[4].respond(loadedCenter(keyedVisit,'NO_RECORDED_HOLD'));await retry;
+  assert.match(h.get('returnVisitStatus').textContent,new RegExp('^Recovered existing return visit '+keyedVisit));
+  assert.match(h.get('mutationStatus').textContent,/Prior lifecycle A remains unchanged/);
+  assert.equal(h.get('createReturnVisit').disabled,true,'known success cannot dispatch again');
+  const count=h.requests.length;await h.get('createReturnVisit').onclick();
+  assert.equal(h.requests.length,count);
+  h.get('startNewReturnVisit').onclick();
+  assert.equal(h.get('createReturnVisit').disabled,false,'confirmed intention ends without a dialog');
+});
+
+test('an unresolved return visit for one parent blocks another parent until explicitly confirmed',async()=>{
+  let allow=false,asks=0;
+  const h=estimateCenterHarness({confirm:()=>{asks++;return allow}});await selectCenter(h,'A');
+  const first=h.get('createReturnVisit').onclick();
+  h.requests[1].respond({success:false,error:'Return-visit storage is unavailable',code:'PERSISTENCE_WRITE_FAILED'},503);await first;
+  await selectCenter(h,'B');
+  const count=h.requests.length;
+  await h.get('createReturnVisit').onclick();
+  assert.equal(h.requests.length,count,'no creation for another parent while one may exist');
+  assert.match(h.get('returnVisitStatus').textContent,/A return visit for A may already exist/);
+  h.get('startNewReturnVisit').onclick();
+  assert.equal(asks,1);
+  assert.equal(h.get('startNewReturnVisit').hidden,false,'declined confirmation keeps the intention');
+  allow=true;h.get('startNewReturnVisit').onclick();
+  assert.equal(h.get('startNewReturnVisit').hidden,true);
+  const next=h.get('createReturnVisit').onclick();
+  assert.equal(h.requests.at(-1).url,RV_PATH('B'));
+  assert.notEqual(JSON.parse(h.requests.at(-1).body).requestId,JSON.parse(h.requests[1].body).requestId);
+  h.requests.at(-1).respond(visitResponse(true));await tick();
+  h.requests.at(-1).respond(loadedCenter(keyedVisit,'NO_RECORDED_HOLD'));await next;
+});
+
+test('a legacy return-visit identity is not evidence of keyed creation and blocks another attempt',async()=>{
+  const h=estimateCenterHarness();await selectCenter(h,'A');
+  const pending=h.get('createReturnVisit').onclick();
+  h.requests[1].respond({success:true,lifecycleNumber:'SKSK-20261221-ABC123',jobId:'SKSK-20261221-ABC123',safetyDisposition:'NO_RECORDED_HOLD'});await pending;
+  assert.equal(h.requests.length,2);
+  assert.match(h.get('returnVisitStatus').textContent,/did not confirm retry-safe return-visit creation/);
+  assert.equal(h.get('createReturnVisit').disabled,true);
+});
+
+test('a keyed return-visit replay with a missing disposition is a hold, and a replayed hold shows DO NOT DRIVE',async()=>{
+  for(const disposition of ['MISSING','DO_NOT_DRIVE','SOMETHING_ELSE']){
+    const h=estimateCenterHarness();await selectCenter(h,'A','NO_RECORDED_HOLD');
+    const pending=h.get('createReturnVisit').onclick();
+    h.requests[1].respond(visitResponse(false,disposition));await tick();
+    assert.match(h.get('jobSafetyStatus').textContent,new RegExp('Lifecycle '+keyedVisit+': DO NOT DRIVE'),String(disposition));
+    h.requests[2].respond({success:false,error:'lookup failed'},503);await pending;
+    assert.match(h.get('jobSafetyStatus').textContent,new RegExp('Last loaded lifecycle '+keyedVisit+': DO NOT DRIVE'));
+  }
+});
+
+test('return-visit intention never reaches browser storage',()=>{
+  const script=html.slice(html.indexOf('<script>')+8,html.indexOf('</script>',html.indexOf('<script>')));
+  assert.doesNotMatch(script,/(?:localStorage|sessionStorage)[^;]*(?:returnVisitIntent|requestId)/);
 });

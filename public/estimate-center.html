@@ -19,7 +19,7 @@
 
 <section class="card"><div class="title">New Estimate-Only Lifecycle</div><p class="muted">Use this when the customer only wants pricing before diagnosis or work. It creates a lifecycle number without creating VERIFIED_CASE.</p><div class="grid"><div class="field"><label>Customer Name</label><input id="newName"></div><div class="field"><label>Phone</label><input id="newPhone"></div></div><div class="grid3"><div class="field"><label>Year</label><input id="newYear"></div><div class="field"><label>Make</label><input id="newMake"></div><div class="field"><label>Model</label><input id="newModel"></div></div><div class="grid"><div class="field"><label>VIN</label><input id="newVin" maxlength="17"></div><div class="field"><label>Mileage</label><input id="newMileage" type="number"></div></div><div class="field"><label>Customer Requested Service</label><input id="newRequest" placeholder="Example: price front brakes before authorizing work"></div><button class="btn" id="createJob">➕ Create Lifecycle Number</button><button type="button" class="btn" id="startNewCreation" hidden>Start another creation</button><div id="createStatus" class="status" role="status">No diagnosis is implied by creating an estimate-only lifecycle.</div></section>
 
-<section class="card" id="jobCard" hidden><div class="title">Loaded Customer / Vehicle</div><div id="jobSummary"></div><div id="relationshipSummary" class="status" hidden></div><div class="actions"><button class="btn" id="createReturnVisit">↩ Create Return Visit</button></div><div id="returnVisitStatus" class="status">A return visit creates a new lifecycle number. This historical job is never rewritten.</div></section>
+<section class="card" id="jobCard" hidden><div class="title">Loaded Customer / Vehicle</div><div id="jobSummary"></div><div id="relationshipSummary" class="status" hidden></div><div class="actions"><button class="btn" id="createReturnVisit">↩ Create Return Visit</button><button type="button" class="btn" id="startNewReturnVisit" hidden>Start another return visit</button></div><div id="returnVisitStatus" class="status">A return visit creates a new lifecycle number. This historical job is never rewritten.</div></section>
 
 <section class="card" id="builderCard" hidden><div class="title" id="builderHeading">Quick / Preliminary Estimate</div><p class="muted">Build one or more work items. Each item can later be Authorized, Deferred, or Declined independently. Once a Work Order is created, that revision's decisions are locked; added or changed work requires a new revision and fresh customer authorization. Preliminary estimates never become diagnostic truth.</p><div class="grid3"><div class="field"><label>Estimate Basis</label><select id="basis"><option value="CUSTOMER_REQUEST">Customer Request</option><option value="PRELIMINARY_INSPECTION">Preliminary Inspection</option><option value="VERIFIED_REPAIR" disabled hidden>Verified Repair</option></select></div><div class="field"><label>Default Labor Rate ($/hr)</label><input id="laborRate" type="number" value="65" min="0" step="0.01"></div><div class="field"><label>Default Tax Rate (%)</label><input id="taxRate" type="number" value="0" min="0" max="100" step="0.01"></div></div><div class="field"><label>Estimate Title</label><input id="estimateTitle" value="Preliminary customer estimate"></div><div id="builderItems"></div><div class="actions"><button class="btn" id="addItem">＋ Add Work Item</button><button class="btn primary" id="saveEstimate">💾 Save Quick Estimate</button><button class="btn" id="cancelRevision" hidden>Cancel Revision</button></div><div id="builderStatus" class="status">Add the work the shop is pricing. The backend calculates totals deterministically.</div></section>
 
@@ -29,7 +29,7 @@
 </div>
 <script src="/js/sksk-auth.js"></script>
 <script>
-const $=id=>document.getElementById(id);let current=null,revising=null,itemSeq=0,loadSeq=0,loadingLifecycle=false,lastSafetyRecord=null,pendingMutation=false,creationIntent=null;const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const dollars=n=>`$${Number(n||0).toFixed(2)}`;
+const $=id=>document.getElementById(id);let current=null,revising=null,itemSeq=0,loadSeq=0,loadingLifecycle=false,lastSafetyRecord=null,pendingMutation=false,creationIntent=null,returnVisitIntent=null;const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const dollars=n=>`$${Number(n||0).toFixed(2)}`;
 async function request(path,opts={}){const r=await SKSKAuth.request(path,{headers:{'Content-Type':'application/json','Accept':'application/json'},...opts});const t=await r.text();let d;try{d=JSON.parse(t)}catch{d={error:t}}if(!r.ok)throw new Error(d.error||`HTTP ${r.status}`);return d}function setStatus(id,msg,kind=''){const e=$(id);e.textContent=msg;e.className=`status ${kind}`.trim()}
 function addBuilderItem(data={}){itemSeq++;const el=document.createElement('div');el.className='item';el.dataset.builderItem='1';if(typeof data.itemId==='string'&&data.itemId)el.dataset.itemId=data.itemId;el.innerHTML=`<div class="itemHead"><strong>Work Item</strong><button class="btn removeItem" type="button">Remove</button></div><div class="field"><label>Description</label><input class="desc" value="${esc(data.description||'')}" placeholder="Repair or service being priced"></div><div class="grid3"><div class="field"><label>Priority</label><select class="priority"><option value="CRITICAL">Critical / Safety</option><option value="WARNING">Warning</option><option value="ADVISORY">Advisory</option><option value="ROUTINE">Routine</option></select></div><div class="field"><label>Parts Cost</label><input class="partsCost" type="number" min="0" step="0.01" value="${Number(data.partsCost||0)}"></div><div class="field"><label>Labor Hours</label><input class="laborHours" type="number" min="0" step="0.1" value="${Number(data.laborHours||0)}"></div></div><div class="grid"><div class="field"><label>Line Labor Rate ($/hr)</label><input class="laborRateOverride" type="number" min="0" step="0.01" placeholder="Use default" value="${esc(data.laborRate??'')}"></div><div class="field"><label>Line Tax Rate (%)</label><input class="taxRateOverride" type="number" min="0" max="100" step="0.01" placeholder="Use default" value="${esc(data.taxRate??'')}"></div></div><div class="grid"><div class="field"><label>Shop Supplies / Fees</label><input class="supplies" type="number" min="0" step="0.01" value="${Number(data.shopSupplies||0)}"></div><div class="field"><label>Notes</label><input class="notes" value="${esc(data.notes||'')}"></div></div>`;el.querySelector('.priority').value=data.priority||'ROUTINE';el.querySelector('.removeItem').onclick=()=>{el.remove();if(!document.querySelector('[data-builder-item]'))addBuilderItem()};$('builderItems').appendChild(el)}
 function quoteField(el,label,max=Infinity){
@@ -74,7 +74,7 @@ function resetBuilder(defaults=false){const verified=isVerifiedRevision(revising
 // A read invalidates the prior selection immediately, even for the same lifecycle.
 function captureSelection(data=current){return{data,seq:loadSeq}}
 function selectionIsCurrent(ctx){return !loadingLifecycle&&current===ctx.data&&loadSeq===ctx.seq}
-function syncMutationControls(){const blocked=loadingLifecycle||pendingMutation;$('createJob').disabled=blocked||!!creationIntent?.settled;$('startNewCreation').hidden=!creationIntent;$('startNewCreation').disabled=blocked;$('createJob').textContent=creationIntent&&!creationIntent.settled?'Retry same creation':'➕ Create Lifecycle Number';$('createReturnVisit').disabled=blocked||!current;$('saveEstimate').disabled=blocked||!current;$('builderCard').inert=blocked;$('docsCard').inert=blocked}
+function syncMutationControls(){const blocked=loadingLifecycle||pendingMutation;$('createJob').disabled=blocked||!!creationIntent?.settled;$('startNewCreation').hidden=!creationIntent;$('startNewCreation').disabled=blocked;$('createJob').textContent=creationIntent&&!creationIntent.settled?'Retry same creation':'➕ Create Lifecycle Number';$('createReturnVisit').disabled=blocked||!current||!!returnVisitIntent?.settled;$('startNewReturnVisit').hidden=!returnVisitIntent;$('startNewReturnVisit').disabled=blocked;$('createReturnVisit').textContent=returnVisitIntent&&!returnVisitIntent.settled?'🔁 Retry Same Return Visit':'↩ Create Return Visit';$('saveEstimate').disabled=blocked||!current;$('builderCard').inert=blocked;$('docsCard').inert=blocked}
 function mutationNotice(message,kind){$('mutationStatus').hidden=false;setStatus('mutationStatus',message,kind)}
 function confirmedEstimate(d,id){if(d?.success!==true||d.lifecycleNumber!==id||typeof d.estimate?.documentNumber!=='string'||!d.estimate.documentNumber)throw new Error('Invalid estimate mutation response');return d.estimate.documentNumber}
 function confirmedCreation(d){if(d?.success!==true||typeof d.lifecycleNumber!=='string'||!d.lifecycleNumber.trim()||d.jobId!==d.lifecycleNumber)throw new Error('Invalid lifecycle creation response');return d.lifecycleNumber}
@@ -151,10 +151,49 @@ async function loadLifecycle(id){
   }finally{if(seq===loadSeq){loadingLifecycle=false;syncMutationControls()}}
 }
 $('load').onclick=()=>loadLifecycle($('lookup').value.trim());
+// B1 return-visit retry boundary (#369). One return-visit intention lives
+// only in page memory: its parent lifecycle and the exact original body with a
+// browser UUID. Until a validated keyed response arrives, a retry resends that
+// body for the same parent, whatever has been reloaded since; the server then
+// returns the existing SKSK-R- visit instead of creating another.
+const RETURN_VISIT_ID=/^SKSK-R-[0-9A-F]{32}$/;
 $('createReturnVisit').onclick=()=>{
   const ctx=captureSelection(),prior=ctx.data?.lifecycleNumber;
-  if(!prior||!selectionIsCurrent(ctx)||pendingMutation)return;
-  return mutateSelection(ctx,`Create return visit for ${prior}`,`/api/jobs/estimate-center/${encodeURIComponent(prior)}/return-visit`,{mileage:Number(ctx.data.vehicle?.mileage)||0},d=>{const id=confirmedCreation(d);if(ctx.data.safetyDisposition==='DO_NOT_DRIVE'&&d.safetyDisposition!=='DO_NOT_DRIVE')throw new Error(`Return visit ${id}: safety status inconsistent; prior restriction remains`);return{id,safetyDisposition:d.safetyDisposition,message:`Created return visit ${id}. Prior lifecycle ${prior} remains unchanged.`}});
+  if(!prior||!selectionIsCurrent(ctx)||pendingMutation||returnVisitIntent?.settled)return;
+  if(returnVisitIntent&&returnVisitIntent.prior!==prior){
+    setStatus('returnVisitStatus',`A return visit for ${returnVisitIntent.prior} may already exist. Load ${returnVisitIntent.prior} to retry it, or start another return visit explicitly.`,'warn');return;
+  }
+  if(!returnVisitIntent){
+    let requestId;
+    try{requestId=window.crypto?.randomUUID()}catch{/* No insecure fallback. */}
+    if(typeof requestId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)){
+      setStatus('returnVisitStatus','Secure browser UUID generation is unavailable. Use a supported secure browser before creating a return visit.','bad');return;
+    }
+    returnVisitIntent={prior,body:{mileage:Number(ctx.data.vehicle?.mileage)||0,requestId},settled:null};
+  }
+  const intent=returnVisitIntent,priorHeld=ctx.data.safetyDisposition==='DO_NOT_DRIVE';
+  setStatus('returnVisitStatus','Keep this page open. If the response is lost or fails, retry the same return visit with the same shop access.','warn');
+  return mutateSelection(ctx,`Create return visit for ${prior}`,`/api/jobs/estimate-center/${encodeURIComponent(prior)}/return-visit`,intent.body,d=>{
+    const id=confirmedCreation(d);
+    if(!RETURN_VISIT_ID.test(id)||typeof d.created!=='boolean'){
+      intent.settled='unconfirmed';
+      setStatus('returnVisitStatus','Server did not confirm retry-safe return-visit creation. Reconcile lifecycle '+id+' before starting another return visit.','bad');
+      throw new Error('Retry-safe return-visit identity not confirmed');
+    }
+    intent.settled='confirmed';
+    // Anything other than an explicit NO_RECORDED_HOLD is a hold (fail closed);
+    // NO_RECORDED_HOLD can never remove a known parent hold.
+    const held=d.safetyDisposition!=='NO_RECORDED_HOLD';
+    if(priorHeld&&!held)throw new Error(`Return visit ${id}: safety status inconsistent; prior restriction remains`);
+    const action=d.created?'Created':'Recovered existing';
+    setStatus('returnVisitStatus',`${action} return visit ${id}. Start another return visit only for a distinct visit.`,held?'bad':'ok');
+    return{id,safetyDisposition:held?'DO_NOT_DRIVE':'NO_RECORDED_HOLD',message:`${action} return visit ${id}. Prior lifecycle ${prior} remains unchanged.`};
+  });
+};
+$('startNewReturnVisit').onclick=()=>{
+  if(loadingLifecycle||pendingMutation||!returnVisitIntent)return;
+  if(returnVisitIntent.settled!=='confirmed'&&!window.confirm(`A return visit for ${returnVisitIntent.prior} may already exist. Reconcile it before starting another to avoid duplicate visits. Start a different return visit anyway?`))return;
+  returnVisitIntent=null;setStatus('returnVisitStatus','A return visit creates a new lifecycle number. This historical job is never rewritten.');syncMutationControls();
 };
 // Keep only one creation intention in page memory. Selection/lookup changes
 // cannot retire an unresolved POST, and neither a rejected response nor a

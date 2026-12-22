@@ -119,6 +119,25 @@ identity; a malformed or contradictory key returns 400
 read or write failure is 503 and never a memory-only success. A parent outside
 the caller's shop is 404.
 
-Unkeyed callers keep the existing behavior, and the Estimate Center's Create
-Return Visit button does not send a key yet. Browser adoption, guest diagnose
-and hosted multi-process validation remain separate.
+Unkeyed callers keep the existing behavior. Guest diagnose and hosted
+multi-process validation remain separate.
+
+## Return-visit browser retry boundary (Estimate Center)
+
+Create Return Visit sends a `crypto.randomUUID()` request ID, with no insecure
+fallback. One return-visit intention lives only in page memory: its parent
+lifecycle and the exact original body. Until a validated keyed response
+arrives, the button reads Retry Same Return Visit. For the same parent it
+resends that exact body, even after the parent has been reloaded with different
+data, so the server returns the existing `SKSK-R-` visit instead of creating
+another. While it is unresolved, a return visit for a different parent is
+blocked until the operator confirms Start another return visit.
+
+A response with an `SKSK-R-` identity and a boolean `created` retires the
+intention (Created or Recovered existing). Create Return Visit then stays
+disabled until Start another return visit, which needs no confirmation after a
+confirmed outcome. A legacy identity is not evidence of keyed creation and
+blocks another attempt until reconciled. Any disposition other than an
+explicit `NO_RECORDED_HOLD` is shown as DO NOT DRIVE, and `NO_RECORDED_HOLD`
+never removes a known parent hold. Same-page, same-shop only, with the #368
+backend deployed; nothing is written to browser storage.
