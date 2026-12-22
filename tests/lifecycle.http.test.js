@@ -1046,3 +1046,56 @@ test('B2: historical duplicate completed authorization cannot be invoiced or mar
     assert.deepEqual((await get(base, path)).body.job, before);
   });
 });
+
+
+test('B1: Final Invoice refuses transplanted or inconsistent records without hiding a recorded hold', async () => {
+  await withServer(async base => {
+    const diagnosed = await post(base, '/api/diagnose', { ...fixture, customerStates: ['brake pedal sinks to floor'] });
+    const id = diagnosed.body.jobId;
+    const { path, center } = await prepareInspectionInvoice(base, id);
+    const final = await post(base, path + '/final-invoice', { requestId: 'integrity-original' });
+    assert.equal(final.status, 201);
+    const good = final.body.invoice;
+    assert.equal(good.total, 37.54);
+
+    const other = await post(base, '/api/jobs/estimate-center/job', { customer: { name: 'Other synthetic lifecycle' } });
+    const source = await prepareInspectionInvoice(base, other.body.jobId);
+    const otherFinal = await post(base, source.path + '/final-invoice', {});
+    assert.equal(otherFinal.status, 201);
+    const { patchJob } = require('../src/services/job.lifecycle');
+    for (const [label, invoice] of [
+      ['wrong jobId alias', { ...good, jobId: other.body.jobId }],
+      ['wrong total alias', { ...good, total: 0 }],
+      ['wrong final status', { ...good, status: 'DRAFT' }],
+      ['intact other lifecycle invoice', otherFinal.body.invoice]
+    ]) {
+      await patchJob(id, { invoice });
+      const before = (await get(base, path)).body.job;
+      const read = await get(base, path + '/final-invoice');
+      assert.equal(read.status, 409, label);
+      assert.equal(read.body.code, 'FINAL_INVOICE_INTEGRITY_FAILED', label);
+      const replay = await post(base, path + '/final-invoice', { requestId: 'integrity-original' });
+      assert.equal(replay.status, 409, label);
+      assert.equal(replay.body.code, 'FINAL_INVOICE_INTEGRITY_FAILED', label);
+      assert.equal(read.body.invoice, undefined);
+      assert.equal(replay.body.invoice, undefined);
+      const projected = await get(base, center);
+      assert.equal(projected.status, 200, label);
+      assert.equal(projected.body.invoice, null, label);
+      assert.equal(projected.body.invoiceIntegrityError, 'FINAL_INVOICE_INTEGRITY_FAILED', label);
+      assert.equal(projected.body.finalInvoiceEligible, false, label);
+      assert.equal(projected.body.safetyDisposition, 'DO_NOT_DRIVE', label);
+      assert.deepEqual((await get(base, path)).body.job, before, label);
+    }
+    await patchJob(id, { invoice: good });
+    const before = (await get(base, path)).body.job;
+    const read = await get(base, path + '/final-invoice');
+    const replay = await post(base, path + '/final-invoice', { requestId: 'another-retry' });
+    assert.equal(read.status, 200);
+    assert.equal(replay.status, 200);
+    assert.deepEqual(read.body.invoice, good);
+    assert.deepEqual(replay.body.invoice, good);
+    assert.deepEqual((await get(base, path)).body.job, before);
+    assert.equal((await get(base, center)).body.invoice.total, 37.54);
+  });
+});
