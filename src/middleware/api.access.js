@@ -127,11 +127,26 @@ function requireTestAccess(req, res, next) {
   return next();
 }
 
+// A limiter setting that isn't a finite positive number (e.g. AI_RATE_LIMIT_MAX="abc",
+// "0", "-5", "Infinity") used to become NaN/0 and silently disable limiting.
+// Fail closed: fall back to the safe default and warn once per setting.
+const warnedLimiterSettings = new Set();
+function limiterNumber(raw, fallback, name) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const value = Number(raw);
+  if (Number.isFinite(value) && value > 0) return Math.floor(value);
+  if (!warnedLimiterSettings.has(name)) {
+    warnedLimiterSettings.add(name);
+    console.warn(`[rate-limit] Ignoring invalid ${name}; using safe default ${fallback}.`);
+  }
+  return fallback;
+}
+
 function createRateLimiter(options = {}) {
-  const windowMs = Number(options.windowMs || process.env.AI_RATE_LIMIT_WINDOW_MS || 60_000);
-  const max = Number(options.max || process.env.AI_RATE_LIMIT_MAX || 20);
-  const maxBuckets = Math.max(2, Number(options.maxBuckets || process.env.AI_RATE_LIMIT_MAX_BUCKETS || 10_000));
-  const sweepMs = Math.max(10, Number(options.sweepMs || process.env.AI_RATE_LIMIT_SWEEP_MS || Math.min(windowMs, 60_000)));
+  const windowMs = Math.max(1, limiterNumber(options.windowMs ?? process.env.AI_RATE_LIMIT_WINDOW_MS, 60_000, 'AI_RATE_LIMIT_WINDOW_MS'));
+  const max = Math.max(1, limiterNumber(options.max ?? process.env.AI_RATE_LIMIT_MAX, 20, 'AI_RATE_LIMIT_MAX'));
+  const maxBuckets = Math.max(2, limiterNumber(options.maxBuckets ?? process.env.AI_RATE_LIMIT_MAX_BUCKETS, 10_000, 'AI_RATE_LIMIT_MAX_BUCKETS'));
+  const sweepMs = Math.max(10, limiterNumber(options.sweepMs ?? process.env.AI_RATE_LIMIT_SWEEP_MS, Math.min(windowMs, 60_000), 'AI_RATE_LIMIT_SWEEP_MS'));
   const buckets = new Map();
   const overflowKey = '__overflow__';
 

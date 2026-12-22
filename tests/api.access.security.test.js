@@ -448,3 +448,41 @@ test('shared auth bridge retries 401 only once and does not reprompt on a second
   assert.equal(promptCount, 1);
   assert.deepEqual(requests, ['old-key', 'replacement-key']);
 });
+
+// Queue item 3 (Dec 22 2026): an invalid AI_RATE_LIMIT_MAX used to disable
+// limiting (0 of 50 blocked). It must fall back to the safe default of 20.
+test('AI limiter fails closed on an invalid AI_RATE_LIMIT_MAX', () => {
+  const saved = { max: process.env.AI_RATE_LIMIT_MAX, win: process.env.AI_RATE_LIMIT_WINDOW_MS };
+  for (const bad of ['abc', '0', '-5', 'Infinity', 'NaN']) {
+    process.env.AI_RATE_LIMIT_MAX = bad;
+    process.env.AI_RATE_LIMIT_WINDOW_MS = 'garbage';
+    const limiter = createRateLimiter();
+    try {
+      const request = req({ Authorization: 'Bearer shop-secret' });
+      let blocked = 0;
+      for (let i = 0; i < 50; i++) {
+        const response = res();
+        limiter(request, response, () => {});
+        if (response.statusCode === 429) blocked += 1;
+      }
+      assert.equal(blocked, 30, `AI_RATE_LIMIT_MAX=${bad} should use the default 20`);
+    } finally { limiter.close(); }
+  }
+  if (saved.max === undefined) delete process.env.AI_RATE_LIMIT_MAX; else process.env.AI_RATE_LIMIT_MAX = saved.max;
+  if (saved.win === undefined) delete process.env.AI_RATE_LIMIT_WINDOW_MS; else process.env.AI_RATE_LIMIT_WINDOW_MS = saved.win;
+});
+
+test('AI limiter still honors a valid AI_RATE_LIMIT_MAX from the environment', () => {
+  const saved = process.env.AI_RATE_LIMIT_MAX;
+  process.env.AI_RATE_LIMIT_MAX = '3';
+  const limiter = createRateLimiter();
+  try {
+    const request = req({ Authorization: 'Bearer shop-secret' });
+    const codes = [];
+    for (let i = 0; i < 5; i++) { const response = res(); limiter(request, response, () => {}); codes.push(response.statusCode === 429); }
+    assert.deepEqual(codes, [false, false, false, true, true]);
+  } finally {
+    limiter.close();
+    if (saved === undefined) delete process.env.AI_RATE_LIMIT_MAX; else process.env.AI_RATE_LIMIT_MAX = saved;
+  }
+});
