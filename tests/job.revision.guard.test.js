@@ -974,3 +974,106 @@ test('B1 diagnostic creation: unique conflict arbitrates competing inserts; key 
     assert.equal(db.rows.size,2);assert.equal(db.updates.length,0);
   }finally{ctx.restore();}
 });
+
+test('B1 return visit: keyed first insert is atomic, a lost acknowledgement replays the durable child, and replay never writes', async () => {
+  const db = statefulSupabase();
+  const ctx = loadLifecycle(db, false);
+  try {
+    const prior = await ctx.lifecycle.createJob(intake, VERIFY_SHOP);
+    await ctx.lifecycle.addTest(prior.jobId, {id:'critical-prior',name:'Brake inspection',result:'Brake pedal sinks to floor'}, VERIFY_SHOP);
+    const priorStored = copy(db.rows.get(prior.jobId).payload);
+    const body = { requestId:'stable-return-visit', mileage:'101500', customerStates:['Customer returned'], jobId:'untrusted', shopId:'untrusted-shop' };
+    const create = () => ctx.lifecycle.createReturnVisitResult(prior.jobId, body, VERIFY_SHOP);
+    db.failNextInsert();
+    await assert.rejects(create(), {code:'PERSISTENCE_WRITE_FAILED'});
+    assert.equal(db.rows.size, 1);
+    const n = db.updates.length;
+    db.loseNextInsertResponse();
+    await assert.rejects(create(), {code:'PERSISTENCE_WRITE_FAILED'});
+    assert.equal(db.rows.size, 2);
+    const committed = copy([...db.rows.values()].map(row => row.payload).find(j => j.jobId !== prior.jobId));
+    assert.match(committed.jobId, /^SKSK-R-[0-9A-F]{32}$/);
+    assert.equal(committed.revision, 1);
+    assert.equal(committed.shopId, VERIFY_SHOP);
+    assert.equal(committed.relationship.priorLifecycleNumber, prior.jobId);
+    assert.equal(committed.diagnosis.result.driveDisposition, 'DO_NOT_DRIVE', 'inherited hold is in the first insert');
+    assert.equal(committed.creationRequest.kind, 'RETURN_VISIT');
+    assert.equal(JSON.stringify(committed).includes('stable-return-visit'), false, 'no raw key stored');
+    global.__jobs = {};
+    const replay = await create();
+    assert.equal(replay.created, false);
+    assert.deepEqual(copy(replay.job), committed);
+    assert.equal(replay.lineageHeld, true);
+    assert.equal(db.rows.size, 2);
+    assert.equal(db.updates.length, n, 'neither creation nor replay patches a row');
+    assert.deepEqual(db.rows.get(prior.jobId).payload, priorStored, 'parent never rewritten');
+    const reordered = await ctx.lifecycle.createReturnVisitResult(prior.jobId,
+      { customerStates:['Customer returned'], mileage:101500, idempotencyKey:'stable-return-visit' }, VERIFY_SHOP);
+    assert.equal(reordered.created, false, 'alias, member order and odometer spelling replay');
+    db.failNextRead();
+    await assert.rejects(create(), {code:'PERSISTENCE_READ_FAILED'});
+    assert.equal(db.rows.size, 2);
+    assert.equal(await ctx.lifecycle.getJob(committed.jobId, 'other_shop', {fresh:true}), null);
+    assert.equal(await ctx.lifecycle.createReturnVisitResult(prior.jobId, body, 'other_shop'), null, 'a foreign shop cannot reach the parent');
+    const parallel = { ...body, requestId:'parallel-return-visit' };
+    const outcomes = await Promise.all([
+      ctx.lifecycle.createReturnVisitResult(prior.jobId, parallel, VERIFY_SHOP),
+      ctx.lifecycle.createReturnVisitResult(prior.jobId, parallel, VERIFY_SHOP)
+    ]);
+    assert.deepEqual(outcomes.map(o => o.created).sort(), [false, true]);
+    assert.deepEqual(copy(outcomes[0].job), copy(outcomes[1].job));
+    assert.equal(db.rows.size, 3);
+    assert.equal(db.updates.length, n);
+  } finally {ctx.restore();}
+});
+
+test('B1 return visit: a reused key with another parent or intake conflicts without identity or writes; malformed keys reject before reads', async () => {
+  const db = statefulSupabase();
+  const ctx = loadLifecycle(db, false);
+  try {
+    const prior = await ctx.lifecycle.createJob(intake, VERIFY_SHOP);
+    const other = await ctx.lifecycle.createJob(intake, VERIFY_SHOP);
+    const first = await ctx.lifecycle.createReturnVisitResult(prior.jobId, { requestId:'reuse-me', mileage:5 }, VERIFY_SHOP);
+    assert.equal(first.created, true);
+    assert.equal(first.lineageHeld, false);
+    const size = db.rows.size, n = db.updates.length;
+    for (const [parent, input] of [
+      [other.jobId, { requestId:'reuse-me', mileage:5 }],
+      [prior.jobId, { requestId:'reuse-me', mileage:6 }],
+      [prior.jobId, { requestId:'reuse-me', mileage:5, customerStates:['New complaint'] }],
+      [prior.jobId, { requestId:'reuse-me', mileage:5, obdCodes:['P0300'] }]
+    ]) {
+      await assert.rejects(ctx.lifecycle.createReturnVisitResult(parent, input, VERIFY_SHOP),
+        error => error.code === 'RETURN_VISIT_KEY_REUSED' && error.statusCode === 409 && !String(error.message).includes(first.job.jobId));
+    }
+    assert.equal(db.rows.size, size);
+    assert.equal(db.updates.length, n);
+    for (const input of [{requestId:'a',idempotencyKey:'b'},{requestId:5},{requestId:''},{requestId:'a b'},{idempotencyKey:null},{requestId:'x'.repeat(161)}]) {
+      await assert.rejects(ctx.lifecycle.createReturnVisitResult(prior.jobId, input, VERIFY_SHOP),
+        error => error.code === 'INVALID_RETURN_VISIT_REQUEST_KEY' && error.statusCode === 400, JSON.stringify(input));
+    }
+    assert.equal(db.rows.size, size);
+    const unkeyedA = await ctx.lifecycle.createReturnVisit(prior.jobId, {}, VERIFY_SHOP);
+    const unkeyedB = await ctx.lifecycle.createReturnVisit(prior.jobId, {}, VERIFY_SHOP);
+    assert.notEqual(unkeyedA.jobId, unkeyedB.jobId, 'unkeyed callers keep distinct creation');
+    assert.match(unkeyedA.jobId, /^SKSK-\d{8}-[0-9A-F]{6}$/);
+  } finally {ctx.restore();}
+});
+
+test('B1 return visit: replay reports a lineage hold recorded after the child was created, without writing it', async () => {
+  const db = statefulSupabase();
+  const ctx = loadLifecycle(db, false);
+  try {
+    const prior = await ctx.lifecycle.createJob(intake, VERIFY_SHOP);
+    const body = { requestId:'late-hold' };
+    const first = await ctx.lifecycle.createReturnVisitResult(prior.jobId, body, VERIFY_SHOP);
+    assert.equal(first.lineageHeld, false);
+    assert.equal(first.job.diagnosis, null);
+    await ctx.lifecycle.addTest(prior.jobId, {id:'late-critical',name:'Brake inspection',result:'Brake pedal sinks to floor'}, VERIFY_SHOP);
+    const child = copy(db.rows.get(first.job.jobId).payload);
+    const replay = await ctx.lifecycle.createReturnVisitResult(prior.jobId, body, VERIFY_SHOP);
+    assert.equal(replay.created, false);
+    assert.equal(replay.lineageHeld, true, 'replay is never clearer than the recorded lineage');
+    assert.deepEqual(db.rows.get(first.job.jobId).payload, child, 'replay does not mutate the child');
+  } finally {ctx.restore();}
+});

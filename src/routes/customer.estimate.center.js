@@ -2,7 +2,7 @@
 
 const express = require('express');
 const router = express.Router();
-const { getJob, createReturnVisit, findReturnVisits } = require('../services/job.lifecycle');
+const { getJob, createReturnVisitResult, findReturnVisits } = require('../services/job.lifecycle');
 const { hasPersistedSafetyHold } = require('../services/diagnostic.reassessment');
 const { workOrderSummary, workOrders } = require('../services/work.order');
 const { finalInvoiceEligible } = require('../services/final.work.invoice');
@@ -42,20 +42,30 @@ router.post('/job', async (req, res) => {
 
 router.post('/:id/return-visit', async (req, res) => {
   try {
-    const job = await createReturnVisit(req.params.id, req.body || {}, req.shopId);
-    if (!job) return fail(res, 404, 'Prior lifecycle number not found', { lifecycleNumber: req.params.id });
-    return res.status(201).json({
+    const outcome = await createReturnVisitResult(req.params.id, req.body || {}, req.shopId);
+    if (!outcome) return fail(res, 404, 'Prior lifecycle number not found', { lifecycleNumber: req.params.id });
+    const { job, created, lineageHeld } = outcome;
+    // NO_RECORDED_HOLD is never clearance. A replay also reports a hold recorded
+    // in the lineage after this visit was created.
+    const held = hasPersistedSafetyHold(job.diagnosis?.result) || lineageHeld === true;
+    return res.status(created ? 201 : 200).json({
       success: true,
+      created,
       lifecycleNumber: job.jobId,
       jobId: job.jobId,
+      status: job.status,
       relationship: job.relationship,
-      safetyDisposition: hasPersistedSafetyHold(job.diagnosis?.result) ? 'DO_NOT_DRIVE' : 'NO_RECORDED_HOLD',
+      safetyDisposition: held ? 'DO_NOT_DRIVE' : 'NO_RECORDED_HOLD',
       customer: job.customer,
       vehicle: job.vehicle
     });
   } catch (err) {
     const unavailable = ['PERSISTENCE_READ_FAILED','PERSISTENCE_WRITE_FAILED','PERSISTENCE_UNAVAILABLE'].includes(err.code);
-    return fail(res, unavailable ? 503 : 409, unavailable ? 'Return-visit storage is unavailable' : err.message || 'Unable to create return visit', { lifecycleNumber: req.params.id });
+    if (unavailable) return fail(res, 503, 'Return-visit storage is unavailable', { lifecycleNumber: req.params.id, code: err.code });
+    if (['INVALID_RETURN_VISIT_REQUEST_KEY', 'RETURN_VISIT_KEY_REUSED'].includes(err.code)) {
+      return fail(res, err.statusCode, err.message, { lifecycleNumber: req.params.id, code: err.code });
+    }
+    return fail(res, 409, err.message || 'Unable to create return visit', { lifecycleNumber: req.params.id });
   }
 });
 

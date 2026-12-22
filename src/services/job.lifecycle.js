@@ -545,12 +545,38 @@ async function returnVisitHoldSource(prior, shopId) {
   return null;
 }
 
-async function createReturnVisit(priorJobId, input = {}, shopId = '') {
-  const prior = await getJob(priorJobId, shopId, { fresh: true });
-  if (!prior) return null;
-  const source = await returnVisitHoldSource(prior, shopId);
+function returnVisitRequestKey(input) {
+  return creationRequestKey(input, () => creationKeyError(
+    'Invalid return-visit creation request key or conflicting aliases', 'INVALID_RETURN_VISIT_REQUEST_KEY', 400));
+}
 
+// Bind only what the caller submitted (plus the parent), never values copied
+// from the parent, so a later edit to the parent cannot turn an honest retry
+// into a false key-reuse conflict.
+function returnVisitFingerprint(priorJobId, input) {
+  const list = value => Array.isArray(value) ? value : [];
+  return creationRequestHash({
+    priorLifecycleNumber: priorJobId,
+    mileage: odometer(input.mileage) ?? null,
+    customerStates: list(input.customerStates),
+    mechanicNotices: list(input.mechanicNotices),
+    obdCodes: list(input.obdCodes)
+  });
+}
+
+function replayReturnVisit(existing, priorJobId, fingerprint) {
+  if (existing.relationship?.type !== 'RETURN_VISIT' || existing.relationship?.priorLifecycleNumber !== priorJobId ||
+      existing.creationRequest?.kind !== 'RETURN_VISIT' || existing.creationRequest?.version !== 1 ||
+      existing.creationRequest?.intakeFingerprint !== fingerprint) {
+    throw creationKeyError('The return-visit creation key was already used with a different parent or intake',
+      'RETURN_VISIT_KEY_REUSED', 409);
+  }
+  return existing;
+}
+
+function buildReturnVisit(prior, source, input, shopId, jobId) {
   const job = buildNewJob({
+    ...(jobId ? { jobId } : {}),
     customer: clonePlain(prior.customer || {}),
     vehicle: {
       ...clonePlain(prior.vehicle || {}),
@@ -588,9 +614,52 @@ async function createReturnVisit(priorJobId, input = {}, shopId = '') {
       } } : {})
     };
   }
-  // The relationship and restriction must exist in the first durable insert.
-  // No successful orphan child and no memory fallback on configured DB failure.
-  return persist(job, job.shopId, { create: true, requireDurable: true });
+  return job;
+}
+
+// Returns { job, created, lineageHeld } or null when the parent is not in the
+// caller's shop. Unkeyed calls keep the existing behavior. A keyed call has a
+// deterministic shop-scoped SKSK-R- identity; the existing unique job_id
+// constraint arbitrates competing inserts, and the first durable insert
+// carries the relationship, the inherited restriction and the creation
+// binding. Replay never writes. Its lineageHeld reports a restriction recorded
+// in the lineage now, even one recorded after this visit was created, so a
+// replay never reads as clearer than the history (fail closed).
+async function createReturnVisitResult(priorJobId, input = {}, shopId = '') {
+  input = input || {};
+  const key = returnVisitRequestKey(input);
+  if (key) assertPersistenceConfigured();
+  const owner = normalizeShopId(shopId);
+  const prior = await getJob(priorJobId, owner, { fresh: true });
+  if (!prior) return null;
+  const source = await returnVisitHoldSource(prior, owner);
+  if (!key) {
+    const job = buildReturnVisit(prior, source, input, owner);
+    // The relationship and restriction must exist in the first durable insert.
+    // No successful orphan child and no memory fallback on configured DB failure.
+    return { job: await persist(job, job.shopId, { create: true, requireDurable: true }), created: true, lineageHeld: !!source };
+  }
+  const fingerprint = returnVisitFingerprint(prior.jobId, input);
+  const jobId = 'SKSK-R-' + creationRequestHash(['RETURN_VISIT_V1', owner, key]).slice(0, 32).toUpperCase();
+  const existing = await getJob(jobId, owner, { fresh: true });
+  if (existing) return { job: replayReturnVisit(existing, prior.jobId, fingerprint), created: false, lineageHeld: !!source };
+  const job = buildReturnVisit(prior, source, input, owner, jobId);
+  job.creationRequest = { kind: 'RETURN_VISIT', version: 1, intakeFingerprint: fingerprint };
+  try {
+    return { job: await persist(job, owner, { create: true, requireDurable: true }), created: true, lineageHeld: !!source };
+  } catch (error) {
+    // A concurrent insert may win after the fresh read. A unique violation
+    // never authorizes modifying an existing row; re-read in the same shop.
+    if (error?.code !== 'JOB_REVISION_CONFLICT') throw error;
+    const winner = await getJob(jobId, owner, { fresh: true });
+    if (!winner) throw error;
+    return { job: replayReturnVisit(winner, prior.jobId, fingerprint), created: false, lineageHeld: !!source };
+  }
+}
+
+async function createReturnVisit(priorJobId, input = {}, shopId = '') {
+  const result = await createReturnVisitResult(priorJobId, input, shopId);
+  return result ? result.job : null;
 }
 
 async function patchJob(jobId, patch = {}, shopId = '', { expectedRevision, requireDurable = false } = {}) {
@@ -985,6 +1054,7 @@ module.exports = {
   getJob,
   patchJob,
   createReturnVisit,
+  createReturnVisitResult,
   findReturnVisits,
   recordDiagnosis,
   recordDiagnosisFailure,
