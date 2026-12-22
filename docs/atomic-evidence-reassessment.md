@@ -87,8 +87,8 @@ This is creation idempotency, not a guarantee of completed diagnosis or
 exactly-once external provider execution. A lost initial insert acknowledgement
 or interrupted provider can leave a DIAGNOSING lifecycle requiring operator
 reconciliation rather than automatically spending another provider call.
-A recorded failed diagnosis remains DIAG_FAILED on replay. The existing
-revision-guarded two-write diagnosis/evidence-packet completion remains separate.
+A recorded failed diagnosis remains DIAG_FAILED on replay. Diagnosis completion
+is a single revision-guarded write (see B7 below).
 Guest, existing unkeyed clients, return-visit creation and browser adoption
 remain separate; hosted multi-process validation is outstanding.
 
@@ -141,3 +141,22 @@ into an ambiguous retry. After an ambiguous failure, pressing Diagnose again
 with the same details resends the same key. A safety hold still disables
 Diagnose on this page. Clear Job warns first when an unresolved request exists,
 and only a confirmed Clear Job discards it.
+
+
+## Atomic diagnosis completion (B7)
+
+Initial Diagnose used to complete in two writes: `recordDiagnosis` stored the
+result and moved the job to TESTING, then a second write added the evidence
+packet and re-applied the sanitized DTC intake. An interruption between them
+left a TESTING job with a diagnosis result and no evidence packet, and VERIFY,
+reassessment and the verified-case packet all read that packet.
+
+The middleware now builds the evidence packet first and passes it, with the
+sanitized intake, to `recordDiagnosis`, which stores result, packet and intake
+in one write under the same expected-revision guard (and `requireDurable` on
+the keyed path). An interruption leaves the whole completion or none of it. With
+none, the job stays DIAGNOSING with no candidate, and the request is not
+acknowledged as a success. The revision guard still refuses to overwrite
+evidence, including a hold, that arrived while the provider call was in flight.
+Callers that pass no packet behave as before. Reassessment writes, hosted
+multi-process and fault-injection proof remain separate.
