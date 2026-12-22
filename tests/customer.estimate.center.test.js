@@ -519,3 +519,115 @@ test('B3 revision: stale base and retired item IDs reject without changing the p
     assert.equal(newRevision.body.estimate.totals.identified, 25);
   });
 });
+
+
+test('B1 estimate job: original creation key replays one lifecycle without altering subsequent work', async () => {
+  await withServer(async base => {
+    const path = '/api/jobs/estimate-center/job';
+    const original = {
+      requestId: 'creation-retry-1', customer: { name: 'Synthetic estimate customer' },
+      vehicle: { year: 2020, make: 'Ford', model: 'Escape', mileage: '12345' }, requestedService: '  Stationary inspection '
+    };
+    const first = await request(base, path, 'POST', original);
+    assert.equal(first.status, 201);
+    const id = first.body.jobId;
+    assert.match(id, /^SKSK-Q-[0-9A-F]{32}$/);
+    const firstJob = (await request(base, '/api/jobs/' + id)).body.job;
+    assert.equal(firstJob.revision, 1, 'estimate-only marker must be present in the initial insert');
+    assert.equal(firstJob.intake.estimateOnly, true);
+    assert.equal(firstJob.intake.requestedService, 'Stationary inspection');
+    assert.equal(firstJob.verifiedCase, undefined);
+    assert.equal(first.body.created, true);
+    const quote = await request(base, '/api/jobs/estimate-center/' + id + '/quick', 'POST', {
+      workItems: [{ description: 'Stationary inspection', partsCost: 35 }]
+    });
+    assert.equal(quote.status, 201);
+    const before = (await request(base, '/api/jobs/' + id)).body.job;
+    const { requestId, ...originalFields } = original;
+    const retry = await request(base, path, 'POST', { ...originalFields, idempotencyKey: requestId,
+      vehicle: { model: 'Escape', make: 'Ford', mileage: 12345, year: 2020 }, requestedService: 'Stationary inspection' });
+    assert.equal(retry.status, 200);
+    assert.equal(retry.body.created, false);
+    assert.equal(retry.body.jobId, id);
+    assert.deepEqual((await request(base, '/api/jobs/' + id)).body.job, before);
+    for (const changed of [
+      { ...original, customer: { name: 'Another customer' } },
+      { ...original, requestedService: 'Different service' },
+      { ...original, vehicle: { ...original.vehicle, mileage: 12346 } }
+    ]) {
+      const conflict = await request(base, path, 'POST', changed);
+      assert.equal(conflict.status, 409);
+      assert.equal(conflict.body.code, 'ESTIMATE_JOB_IDEMPOTENCY_KEY_REUSED');
+      assert.equal(conflict.body.jobId, undefined);
+    }
+    assert.equal(Object.keys(global.__jobs).length, 1);
+    assert.deepEqual((await request(base, '/api/jobs/' + id)).body.job, before);
+    const distinct = await request(base, path, 'POST', { ...originalFields, requestId: 'creation-retry-2' });
+    assert.equal(distinct.status, 201);
+    assert.notEqual(distinct.body.jobId, id);
+    const unkeyed = await request(base, path, 'POST', originalFields);
+    assert.equal(unkeyed.status, 201);
+    assert.match(unkeyed.body.jobId, /^SKSK-\d{8}-[0-9A-F]{6}$/);
+    assert.notEqual(unkeyed.body.jobId, id);
+
+    // Keyed identity must continue to work throughout the actual commercial chain.
+    const jobPath = '/api/jobs/' + id;
+    const decision = await request(base, '/api/jobs/estimate-center/' + id + '/quick/QE-001/1/decisions', 'POST', {
+      decisions: [{ itemId: 'LI-001', decision: 'AUTHORIZED' }]
+    });
+    assert.equal(decision.status, 200);
+    const order = await request(base, jobPath + '/work-orders', 'POST', { estimateId: 'QE-001', revision: 1, itemIds: ['LI-001'] });
+    assert.equal(order.status, 201);
+    const state = jobPath + '/work-orders/' + order.body.workOrder.workOrderId + '/items/WOI-001/state';
+    assert.equal((await request(base, state, 'POST', {state:'IN_PROGRESS'})).status, 200);
+    assert.equal((await request(base, state, 'POST', {state:'COMPLETED', completionNote:'Inspection completed'})).status, 200);
+    const final = await request(base, jobPath + '/final-invoice', 'POST', {});
+    assert.equal(final.status, 201);
+    assert.equal(final.body.invoice.invoiceNumber, 'INV-' + id);
+    assert.equal(final.body.invoice.total, 35);
+    assert.equal((await request(base, jobPath + '/final-invoice')).body.invoice.invoiceNumber, 'INV-' + id);
+    const billed = (await request(base, jobPath)).body.job;
+    const replayAfterBilling = await request(base, path, 'POST', original);
+    assert.equal(replayAfterBilling.status, 200);
+    assert.equal(replayAfterBilling.body.jobId, id);
+    assert.deepEqual((await request(base, jobPath)).body.job, billed);
+  });
+});
+
+test('B1 estimate job: concurrent identical and conflicting keyed creates do not duplicate or overwrite', async () => {
+  await withServer(async base => {
+    const path = '/api/jobs/estimate-center/job';
+    const submit = body => request(base, path, 'POST', body);
+    const same = { requestId: 'concurrent-original', customer: { name: 'Same' } };
+    const duplicates = await Promise.all([submit(same), submit(same)]);
+    assert.deepEqual(duplicates.map(r => r.status).sort(), [200, 201]);
+    assert.equal(duplicates[0].body.jobId, duplicates[1].body.jobId);
+    const conflict = await Promise.all([
+      submit({requestId:'concurrent-conflict', customer:{name:'A'}}),
+      submit({requestId:'concurrent-conflict', customer:{name:'B'}})
+    ]);
+    assert.deepEqual(conflict.map(r => r.status).sort(), [201,409]);
+    const win = conflict.find(r => r.status === 201);
+    const lose = conflict.find(r => r.status === 409);
+    assert.equal(lose.body.code, 'ESTIMATE_JOB_IDEMPOTENCY_KEY_REUSED');
+    const stored = (await request(base, '/api/jobs/' + win.body.jobId)).body.job;
+    assert.equal(stored.customer.name, win.body.customer.name);
+    assert.equal(stored.revision, 1);
+    assert.equal(Object.keys(global.__jobs).length, 2);
+  });
+});
+
+test('B1 estimate job: malformed keys and contradictory aliases reject before creation', async () => {
+  await withServer(async base => {
+    const path = '/api/jobs/estimate-center/job';
+    for (const payload of [
+      {requestId:'key-A',idempotencyKey:'key-B'}, {requestId:[]}, {requestId:5}, {idempotencyKey:null},
+      {requestId:''}, {requestId:'a b'}, {requestId:'a\n'}, {requestId:'a'.repeat(161)}
+    ]) {
+      const rejected = await request(base, path, 'POST', payload);
+      assert.equal(rejected.status, 400, JSON.stringify(payload));
+      assert.equal(rejected.body.code, 'INVALID_ESTIMATE_JOB_REQUEST_KEY');
+      assert.equal(Object.keys(global.__jobs).length, 0);
+    }
+  });
+});

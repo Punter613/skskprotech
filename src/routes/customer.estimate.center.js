@@ -7,7 +7,7 @@ const { hasPersistedSafetyHold } = require('../services/diagnostic.reassessment'
 const { workOrderSummary, workOrders } = require('../services/work.order');
 const { finalInvoiceEligible } = require('../services/final.work.invoice');
 const {
-  createEstimateOnlyLifecycle,
+  createEstimateOnlyLifecycleResult,
   createQuickEstimate,
   handoffVerifiedEstimate,
   reviseQuickEstimate,
@@ -22,9 +22,10 @@ function fail(res, status, error, extra = {}) {
 
 router.post('/job', async (req, res) => {
   try {
-    const job = await createEstimateOnlyLifecycle(req.body || {}, req.shopId);
-    return res.status(201).json({
+    const { job, created } = await createEstimateOnlyLifecycleResult(req.body || {}, req.shopId);
+    return res.status(created ? 201 : 200).json({
       success: true,
+      created,
       lifecycleNumber: job.jobId,
       jobId: job.jobId,
       estimateOnly: true,
@@ -32,7 +33,10 @@ router.post('/job', async (req, res) => {
       vehicle: job.vehicle
     });
   } catch (err) {
-    return fail(res, 409, err.message || 'Unable to create estimate-only lifecycle');
+    const unavailable = ['PERSISTENCE_READ_FAILED', 'PERSISTENCE_WRITE_FAILED', 'PERSISTENCE_UNAVAILABLE'].includes(err.code);
+    return fail(res, unavailable ? 503 : (err.statusCode || 409),
+      unavailable ? 'Estimate-only lifecycle storage is unavailable' : err.message || 'Unable to create estimate-only lifecycle',
+      err.code ? { code: err.code } : {});
   }
 });
 

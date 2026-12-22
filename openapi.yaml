@@ -1674,7 +1674,7 @@ paths:
       tags:
       - estimate-center
       summary: Start an estimate-only lifecycle
-      description: Creates a lifecycle for a commercial quick estimate without diagnosis. It never creates VERIFIED_CASE.
+      description: Creates a lifecycle for a commercial quick estimate without diagnosis. It never creates VERIFIED_CASE. With an optional opaque request key, initial creation returns 201 and same-key same-normalized-intake replay returns the existing shop-scoped lifecycle with 200 and no write. Conflicting same-key intake returns 409 ESTIMATE_JOB_IDEMPOTENCY_KEY_REUSED. Unkeyed requests create distinct lifecycles.
       operationId: createEstimateOnlyLifecycle
       security:
       - ShopApiKey: []
@@ -1686,6 +1686,18 @@ paths:
             schema:
               type: object
               properties:
+                requestId:
+                  type: string
+                  minLength: 1
+                  maxLength: 160
+                  pattern: '^[A-Za-z0-9._:-]+$'
+                  description: Optional opaque per-intent creation key, scoped to the authenticated shop. Retain across retries.
+                idempotencyKey:
+                  type: string
+                  minLength: 1
+                  maxLength: 160
+                  pattern: '^[A-Za-z0-9._:-]+$'
+                  description: Alias of requestId; both must agree if supplied.
                 customer:
                   type: object
                   additionalProperties: true
@@ -1698,8 +1710,8 @@ paths:
                   type: string
               additionalProperties: true
       responses:
-        '201':
-          description: Created
+        '200':
+          description: Existing keyed lifecycle returned, without mutation (created false).
           content:
             application/json:
               schema:
@@ -1708,6 +1720,9 @@ paths:
                   success:
                     type: boolean
                     example: true
+                  created:
+                    type: boolean
+                    example: false
                   lifecycleNumber:
                     type: string
                   jobId:
@@ -1723,7 +1738,40 @@ paths:
                     additionalProperties: true
                 required:
                 - success
+                - created
                 additionalProperties: true
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  created:
+                    type: boolean
+                    example: true
+                  lifecycleNumber:
+                    type: string
+                    description: Keyed identities use SKSK-Q followed by 32 hexadecimal characters; unkeyed identities retain the date-based format.
+                  jobId:
+                    type: string
+                  estimateOnly:
+                    type: boolean
+                    example: true
+                  customer:
+                    type: object
+                    additionalProperties: true
+                  vehicle:
+                    type: object
+                    additionalProperties: true
+                required:
+                - success
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

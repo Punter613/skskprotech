@@ -1,6 +1,6 @@
 'use strict';
 
-const { createJob, getJob, patchJob } = require('./job.lifecycle');
+const { createEstimateOnlyJob, getJob, patchJob } = require('./job.lifecycle');
 const { assertPersistenceConfigured } = require('../db');
 const { assertVerifiedEstimateSnapshot } = require('../core/evidence/verified.estimate.snapshot');
 const { createExactCentCodec } = require('./authorized.money');
@@ -223,18 +223,13 @@ function latestEstimate(job, estimateId) {
     .sort((a, b) => Number(b.revision) - Number(a.revision))[0] || null;
 }
 
+async function createEstimateOnlyLifecycleResult(input = {}, shopId = '') {
+  return createEstimateOnlyJob(input, shopId);
+}
+
 async function createEstimateOnlyLifecycle(input = {}, shopId = '') {
-  // The estimate-only endpoint always creates a fresh lifecycle. Ignore any
-  // request-body jobId so a caller cannot overwrite an existing persisted job.
-  let job = await createJob({ ...input, jobId: undefined }, shopId);
-  job = await patchJob(job.jobId, {
-    intake: {
-      ...(job.intake || {}),
-      estimateOnly: true,
-      requestedService: clean(input.requestedService || input.title, 600)
-    }
-  }, shopId, { expectedRevision: Number(job?.revision) || 0 });
-  return job;
+  // Preserve the service's job-returning contract for existing callers.
+  return (await createEstimateOnlyLifecycleResult(input, shopId)).job;
 }
 
 async function createQuickEstimate(jobId, input = {}, shopId = '') {
@@ -701,6 +696,7 @@ module.exports = {
   totalsForItems,
   statusFromDecisions,
   createEstimateOnlyLifecycle,
+  createEstimateOnlyLifecycleResult,
   createQuickEstimate,
   handoffVerifiedEstimate,
   reviseQuickEstimate,
