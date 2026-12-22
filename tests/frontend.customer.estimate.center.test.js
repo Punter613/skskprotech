@@ -483,3 +483,28 @@ test('SAF-001C a failed distinct-lifecycle lookup retains only the last selected
   assert.match(h.get('jobSafetyStatus').textContent,/not a safe-to-drive determination/);
   assert.doesNotMatch(h.get('jobSafetyStatus').textContent,/HELD|DO NOT DRIVE/);
 });
+
+test('return-visit positive hold acknowledgement survives failed child readback',async()=>{
+  const h=estimateCenterHarness();await selectCenter(h,'A','NO_RECORDED_HOLD');
+  const pending=h.get('createReturnVisit').onclick();
+  h.requests[1].respond({success:true,lifecycleNumber:'CHILD',jobId:'CHILD',safetyDisposition:'DO_NOT_DRIVE'});
+  await tick();
+  assert.equal(h.requests[2].url,'/api/jobs/estimate-center/CHILD');
+  assert.match(h.get('jobSafetyStatus').textContent,/Lifecycle CHILD: DO NOT DRIVE/i);
+  h.requests[2].respond({success:false,error:'lookup failed'},503);
+  await pending;
+  assert.match(h.get('jobSafetyStatus').textContent,/Lifecycle CHILD: DO NOT DRIVE/i);
+  assert.equal(h.get('docsCard').hidden,true);
+  assert.equal(h.get('builderCard').hidden,true);
+});
+
+test('return-visit contradictory acknowledgement cannot remove a known parent hold',async()=>{
+  const h=estimateCenterHarness();await selectCenter(h,'A','DO_NOT_DRIVE');
+  const pending=h.get('createReturnVisit').onclick();
+  h.requests[1].respond({success:true,lifecycleNumber:'CHILD',jobId:'CHILD',safetyDisposition:'NO_RECORDED_HOLD'});
+  await pending;
+  assert.equal(h.requests.length,2);
+  assert.equal(h.run('current.lifecycleNumber'),'A');
+  assert.match(h.get('jobSafetyStatus').textContent,/Lifecycle A: DO NOT DRIVE/);
+  assert.match(h.get('mutationStatus').textContent,/safety status inconsistent/);
+});

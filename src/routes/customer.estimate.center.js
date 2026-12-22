@@ -3,6 +3,7 @@
 const express = require('express');
 const router = express.Router();
 const { getJob, createReturnVisit, findReturnVisits } = require('../services/job.lifecycle');
+const { hasPersistedSafetyHold } = require('../services/diagnostic.reassessment');
 const { workOrderSummary, workOrders } = require('../services/work.order');
 const { finalInvoiceEligible } = require('../services/final.work.invoice');
 const {
@@ -44,11 +45,13 @@ router.post('/:id/return-visit', async (req, res) => {
       lifecycleNumber: job.jobId,
       jobId: job.jobId,
       relationship: job.relationship,
+      safetyDisposition: hasPersistedSafetyHold(job.diagnosis?.result) ? 'DO_NOT_DRIVE' : 'NO_RECORDED_HOLD',
       customer: job.customer,
       vehicle: job.vehicle
     });
   } catch (err) {
-    return fail(res, 409, err.message || 'Unable to create return visit', { lifecycleNumber: req.params.id });
+    const unavailable = ['PERSISTENCE_READ_FAILED','PERSISTENCE_WRITE_FAILED','PERSISTENCE_UNAVAILABLE'].includes(err.code);
+    return fail(res, unavailable ? 503 : 409, unavailable ? 'Return-visit storage is unavailable' : err.message || 'Unable to create return visit', { lifecycleNumber: req.params.id });
   }
 });
 

@@ -88,6 +88,7 @@ async function mutateSelection(ctx,label,path,body,describe,after){
     mutationNotice(result.message+(same?'':' Current selection unchanged; look up the resulting lifecycle to review.'),'ok');
     if(!same)return;
     if(after)after();
+    if(result.safetyDisposition==='DO_NOT_DRIVE'){lastSafetyRecord={lifecycleNumber:result.id,safetyDisposition:'DO_NOT_DRIVE'};renderSafetyNotice(lastSafetyRecord)}
     await loadLifecycle(result.id);
   }catch(e){mutationNotice(label+': '+e.message+'. Refresh the relevant lifecycle before retrying.','bad')}
   finally{pendingMutation=false;syncMutationControls()}
@@ -153,7 +154,7 @@ $('load').onclick=()=>loadLifecycle($('lookup').value.trim());
 $('createReturnVisit').onclick=()=>{
   const ctx=captureSelection(),prior=ctx.data?.lifecycleNumber;
   if(!prior||!selectionIsCurrent(ctx)||pendingMutation)return;
-  return mutateSelection(ctx,`Create return visit for ${prior}`,`/api/jobs/estimate-center/${encodeURIComponent(prior)}/return-visit`,{mileage:Number(ctx.data.vehicle?.mileage)||0},d=>{const id=confirmedCreation(d);return{id,message:`Created return visit ${id}. Prior lifecycle ${prior} remains unchanged.`}});
+  return mutateSelection(ctx,`Create return visit for ${prior}`,`/api/jobs/estimate-center/${encodeURIComponent(prior)}/return-visit`,{mileage:Number(ctx.data.vehicle?.mileage)||0},d=>{const id=confirmedCreation(d);if(ctx.data.safetyDisposition==='DO_NOT_DRIVE'&&d.safetyDisposition!=='DO_NOT_DRIVE')throw new Error(`Return visit ${id}: safety status inconsistent; prior restriction remains`);return{id,safetyDisposition:d.safetyDisposition,message:`Created return visit ${id}. Prior lifecycle ${prior} remains unchanged.`}});
 };
 $('createJob').onclick=()=>{
   const ctx=captureSelection();if(!selectionIsCurrent(ctx)||pendingMutation)return;

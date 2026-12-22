@@ -299,7 +299,7 @@ function invalidateJobCache(jobId, shopId = '') {
   }
 }
 
-async function createJob(input = {}, shopId = '') {
+function buildNewJob(input = {}, shopId = '') {
   const jobId = input.jobId || makeJobId();
   const ownerShopId = normalizeShopId(shopId || input.shopId);
   const createdAt = nowIso();
@@ -324,7 +324,12 @@ async function createJob(input = {}, shopId = '') {
     estimate: null,
     invoice: null
   };
-  return persist(job, ownerShopId, { create: true });
+  return job;
+}
+
+async function createJob(input = {}, shopId = '') {
+  const job = buildNewJob(input, shopId);
+  return persist(job, job.shopId, { create: true });
 }
 
 async function findReturnVisits(priorJobId, shopId = '') {
@@ -372,12 +377,31 @@ async function findReturnVisits(priorJobId, shopId = '') {
   return [...seen.values()].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
 }
 
-async function createReturnVisit(priorJobId, input = {}, shopId = '') {
-  const prior = await getJob(priorJobId, shopId);
-  if (!prior) return null;
+// An explicit return visit is a same-vehicle lineage, not proof that an
+// earlier recorded restriction was resolved. Read ancestors in the caller's
+// shop so older, pre-hold-propagation intermediate visits cannot hide it.
+async function returnVisitHoldSource(prior, shopId) {
+  const { hasPersistedSafetyHold } = require('./diagnostic.reassessment');
+  const seen = new Set();
+  let current = prior;
+  while (current) {
+    if (seen.has(current.jobId) || seen.size >= 100) throw new Error('Return-visit safety history could not be resolved');
+    seen.add(current.jobId);
+    if (hasPersistedSafetyHold(current.diagnosis?.result)) return current;
+    if (current.relationship?.type !== 'RETURN_VISIT') return null;
+    const parentId = current.relationship.priorLifecycleNumber;
+    current = parentId ? await getJob(parentId, shopId, { fresh: true }) : null;
+    if (!current) throw new Error('Return-visit safety history could not be resolved');
+  }
+  return null;
+}
 
-  const rootLifecycleNumber = prior.relationship?.rootLifecycleNumber || prior.jobId;
-  const job = await createJob({
+async function createReturnVisit(priorJobId, input = {}, shopId = '') {
+  const prior = await getJob(priorJobId, shopId, { fresh: true });
+  if (!prior) return null;
+  const source = await returnVisitHoldSource(prior, shopId);
+
+  const job = buildNewJob({
     customer: clonePlain(prior.customer || {}),
     vehicle: {
       ...clonePlain(prior.vehicle || {}),
@@ -387,15 +411,37 @@ async function createReturnVisit(priorJobId, input = {}, shopId = '') {
     mechanicNotices: Array.isArray(input.mechanicNotices) ? input.mechanicNotices : [],
     obdCodes: Array.isArray(input.obdCodes) ? input.obdCodes : []
   }, shopId);
-
-  return patchJob(job.jobId, {
-    relationship: {
-      type: 'RETURN_VISIT',
-      priorLifecycleNumber: prior.jobId,
-      rootLifecycleNumber,
-      createdFromPriorAt: nowIso()
-    }
-  }, shopId, { expectedRevision: storedRevision(job) });
+  job.relationship = {
+    type: 'RETURN_VISIT',
+    priorLifecycleNumber: prior.jobId,
+    rootLifecycleNumber: prior.relationship?.rootLifecycleNumber || prior.jobId,
+    createdFromPriorAt: job.createdAt
+  };
+  // Only the restriction and its scoped provenance travel across the visit.
+  // Do not copy old model prose, evidence, candidate, or verified authority.
+  const { lockReassessmentSafety } = require('./diagnostic.reassessment');
+  const inherited = source ? {
+    driveDisposition: 'DO_NOT_DRIVE',
+    safetyTriage: 'PRECAUTIONARY',
+    safetyAuthority: 'PRIOR_LIFECYCLE_PRECAUTIONARY_HOLD',
+    safetyWarning: 'A DO NOT DRIVE restriction was recorded in this vehicle’s linked lifecycle history. No clearance is recorded. Arrange towing and professional stationary inspection.'
+  } : {};
+  const result = lockReassessmentSafety(job, null, inherited);
+  if (result) {
+    delete result.reassessment; // new visit, not a reassessment of prior evidence
+    job.status = 'TESTING';
+    job.diagnosis = {
+      result, traceLog: null, revision: 1, recordedAt: job.createdAt,
+      ...(source ? { inheritedSafetyHold: {
+        priorLifecycleNumber: prior.jobId,
+        sourceLifecycleNumber: source.jobId,
+        sourceJobRevision: storedRevision(source)
+      } } : {})
+    };
+  }
+  // The relationship and restriction must exist in the first durable insert.
+  // No successful orphan child and no memory fallback on configured DB failure.
+  return persist(job, job.shopId, { create: true, requireDurable: true });
 }
 
 async function patchJob(jobId, patch = {}, shopId = '', { expectedRevision, requireDurable = false } = {}) {

@@ -1790,7 +1790,7 @@ paths:
       tags:
       - estimate-center
       summary: Open a return visit
-      description: Creates a new lifecycle linked to a prior one for the same vehicle.
+      description: Creates a new lifecycle linked to a prior one for the same vehicle. Carries forward a recorded restriction in the scoped lineage or applies a hold for new critical intake. The relationship and restriction are committed at creation; no previous diagnostic or commercial authority is transferred. NO_RECORDED_HOLD is not clearance to drive.
       operationId: createReturnVisit
       security:
       - ShopApiKey: []
@@ -1842,6 +1842,11 @@ paths:
                     type: string
                   jobId:
                     type: string
+                  safetyDisposition:
+                    type: string
+                    enum:
+                    - DO_NOT_DRIVE
+                    - NO_RECORDED_HOLD
                   relationship:
                     type: object
                     additionalProperties: true
