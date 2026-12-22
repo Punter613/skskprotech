@@ -270,6 +270,16 @@ paths:
                     type: object
                     additionalProperties: true
                     description: Critical safety result, or null.
+                  advisories:
+                    type: array
+                    description: Non-hold safety advisories (brakeGrinding, restraintWarning) when no DO NOT DRIVE hold applies. Empty does not mean the vehicle is safe.
+                    items:
+                      type: object
+                      properties:
+                        class:
+                          type: string
+                        message:
+                          type: string
                 required:
                 - success
                 - triggered

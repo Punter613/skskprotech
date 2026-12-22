@@ -9,7 +9,7 @@ const { calibrateProbabilityArray } = require('../core/metrics/index');
 const { findKnownPatterns } = require('../knowledge/failure.patterns');
 const { applyCompletedWorkGuard } = require('../core/orchestrator/completed.work.guard');
 const { applyDiagnosticStageGuard } = require('../core/orchestrator/diagnostic.stage.guard');
-const { detectCriticalSafety, applyReportedSafety, criticalSafetyResult } = require('../core/orchestrator/reported.safety');
+const { detectCriticalSafety, applyReportedSafety, criticalSafetyResult, detectSafetyAdvisories } = require('../core/orchestrator/reported.safety');
 const { evaluateTag, applyTagOverlay } = require('../core/orchestrator/tag.overlay');
 const { hasDeterministicSafetyHold, deterministicSafetyHoldResult, hasModelSafetySignal, modelSafetyHoldResult } = require('../core/orchestrator/safety.authority');
 const { recordGuardCatch } = require('../core/learning/guard.catch.recorder');
@@ -492,6 +492,14 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     responseResult.vehicleIdentity = identity.vehicleIdentity;
     const identityNote = identityWarning(identity.vehicleIdentity);
     if (identityNote) responseResult.notes = `${identityNote} ${responseResult.notes || ''}`.trim();
+    // #373: a non-hold safety advisory leads the notes and floors urgency at
+    // 'soon'. It never sets DO NOT DRIVE and never applies under a hold.
+    const advisories = responseResult.driveDisposition === 'DO_NOT_DRIVE' ? [] : detectSafetyAdvisories(safetyObservations);
+    if (advisories.length) {
+      responseResult.safetyAdvisories = advisories;
+      if (responseResult.urgency !== 'immediate') responseResult.urgency = 'soon';
+      responseResult.notes = `${advisories.map(item => item.message).join(' ')} ${responseResult.notes || ''}`.trim();
+    }
     return res.json({ success: true, result: responseResult, traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
   } catch (err) {
     const providerReason = classifyProviderFailure(err);

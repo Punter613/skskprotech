@@ -1,5 +1,5 @@
 'use strict';
-const {detectedRecallClasses, newWarnings} = require('./reported.safety.recall');
+const {detectedRecallClasses, detectedAdvisoryClasses, advisoryMessages, newWarnings} = require('./reported.safety.recall');
 const warning = 'Reported flashing check-engine light: stop driving as soon as safely possible, shut off the engine and arrange towing for professional inspection. Do not road-test until the cause is verified.';
 const lamp = /\b(?:check[ -]engine(?: light)?|engine light|service engine soon|ses|cel|mil|malfunction indicator(?: lamp| light)?)\b/i;
 const flash = /\b(?:flash(?:es|ing|ed)?|blink(?:s|ing|ed)?)\b/i;
@@ -206,4 +206,10 @@ function criticalSafetyResult({flashingMil, sinkingBrake, hazards = []}, dtcProv
 function mergeCriticalSafetyDiagnosis(_diagnosis = {}, critical) {
   return { ...critical };
 }
-module.exports = {detectCriticalSafety, reportedFlashingMil, applyReportedSafety, warning, reportedSinkingBrake, criticalSafetyResult, mergeCriticalSafetyDiagnosis};
+// #373: non-hold advisories, returned only for reports with no DO NOT DRIVE
+// hold; a hold already carries the stronger instruction.
+function detectSafetyAdvisories(observations = []) {
+  if (detectCriticalSafety(observations).triggered) return [];
+  return [...detectedAdvisoryClasses(observations)].map(key => ({ class: key, message: advisoryMessages[key] }));
+}
+module.exports = {detectSafetyAdvisories, detectCriticalSafety, reportedFlashingMil, applyReportedSafety, warning, reportedSinkingBrake, criticalSafetyResult, mergeCriticalSafetyDiagnosis};

@@ -1326,3 +1326,18 @@ test('B7 a successful Diagnose persists result, packet and sanitized intake in o
     assert.deepEqual(stored.diagnosis.evidencePacket, withResult[0].diagnosis.evidencePacket);
   });
 });
+
+test('#373 Diagnose carries a non-hold advisory for grinding brakes without a DO NOT DRIVE hold', async () => {
+  await withServer(async base => {
+    const response = await post(base, '/api/diagnose', { ...fixture, customerStates: ['Check-engine light and rough idle', 'grinding brakes'] });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const result = response.body.result;
+    assert.notEqual(result.driveDisposition, 'DO_NOT_DRIVE');
+    assert.deepEqual(result.safetyAdvisories.map(item => item.class), ['brakeGrinding']);
+    assert.match(result.notes, /^Reported grinding brakes: safety assessment required/);
+    assert.ok(['soon', 'immediate'].includes(result.urgency));
+    const held = await post(base, '/api/diagnose', { ...fixture, customerStates: ['spongy brake pedal', 'grinding brakes'] });
+    assert.equal(held.body.result.driveDisposition, 'DO_NOT_DRIVE');
+    assert.equal(held.body.result.safetyAdvisories, undefined);
+  });
+});

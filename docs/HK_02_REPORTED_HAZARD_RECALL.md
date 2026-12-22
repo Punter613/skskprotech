@@ -44,3 +44,29 @@ the safety rationale: CDC carbon monoxide poisoning basics
 (https://www.nhtsa.gov/vehicle-safety/tires); tire-failure stopping
 guidance from Michelin's owner manual archived by NHTSA
 (https://static.nhtsa.gov/odi/tsbs/2020/MC-10186206-9999.pdf#page=70).
+
+
+## Front-door recall and owner rulings (#372, #373, Dec 22 2026)
+
+#372 added plain-spoken holds that the e099226 probe found unmatched: brake
+failure, brakes gave out, lost brakes, brakes don't work, no brake pressure,
+can't stop, brake fluid or line leaks, fuel odor (a new `fuelOdor` class with
+its own warning), steering failure, flames and sparks under the vehicle. A brake
+failure warning light, and a fuel smell after filling up, are not matched.
+
+#373 applies Brian's ruling (Dec 22 2026) on four borderline reports:
+
+| Report | Disposition |
+|---|---|
+| Spongy, soft or mushy brake pedal | DO NOT DRIVE (`sinkingBrake`) |
+| A single loose or missing lug nut | DO NOT DRIVE (`wheelLoss`) |
+| Grinding brakes / metal on metal | Advisory `brakeGrinding`: safety assessment required |
+| Airbag / SRS warning light | Advisory `restraintWarning`: restraint-system warning |
+
+Advisories are a separate, non-hold tier (`detectSafetyAdvisories`). They never
+set DO NOT DRIVE, and they are returned only when no hold applies, since a hold
+already carries the stronger instruction. Safety triage returns them as
+`advisories`. A shop diagnosis adds `safetyAdvisories`, leads its notes with the
+message and floors urgency at `soon`. An empty list does not mean the vehicle is
+safe. Offline assistance and the browser pages show the notes but don't render
+advisories separately yet.

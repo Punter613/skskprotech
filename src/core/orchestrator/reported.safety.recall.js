@@ -25,6 +25,10 @@ const rules = [
   ['fire', /(?<!\b(?:no|not|never|without|nor)\s+(?:(?:any|signs?\s+of)\s+)?(?:(?:smoke|fire|sparks?)\s+(?:or|nor|and)\s+)?)\b(?:smoke\s+and\s+)?flames?\b(?!\s+(?:arrestor|decal|graphics?|paint|job))/gi],
   ['steeringLoss', /\bsteering\s+(?:system\s+)?(?:failure|failed|gave\s+out|stopped\s+working)\b|\bsteering\s+(?:do\s*n.?t|does\s*n.?t|does\s+not|won.?t)\s+work\b/gi],
   ['electricalArcing', /\bsparks?\s+(?:(?:is|are|was|were|coming|shooting)\s+)*(?:from\s+)?(?:under(?:neath)?|beneath|below)\s+(?:the |my )?(?:car|truck|vehicle|suv|van)\b/gi],
+  // #373 (owner ruling Brian, Dec 22 2026): a spongy/soft/mushy brake pedal
+  // and a single loose or missing lug nut are DO NOT DRIVE.
+  ['sinkingBrake', /\b(?:spongy|soft|mushy)\s+brakes?(?:\s+pedal)?\b|\bbrakes?(?:\s+pedal)?\s+(?:(?:is|are|was|were|feels?|felt|went|goes|has\s+gone|got|gets|getting)\s+)?(?:very\s+|really\s+|a\s+(?:little|bit)\s+)?(?:spongy|soft|mushy)\b|\bpedal\s+(?:(?:is|was|feels?|felt)\s+)?(?:very\s+|really\s+)?(?:spongy|mushy)\b/gi],
+  ['wheelLoss', /\b(?:a|one|single|the)\s+(?:lug|wheel)\s+(?:nut|bolt)\s+(?:(?:is|was|came|has\s+come|has\s+worked)\s+)?(?:loose|missing|off)\b|\bloose\s+(?:lug|wheel)\s+(?:nut|bolt)\b|\b(?:lug|wheel)\s+(?:nut|bolt)\s+(?:(?:is|was)\s+)?(?:loose|missing)\b|\bmissing\s+(?:a\s+|one\s+)?(?:lug|wheel)\s+(?:nut|bolt)s?\b/gi],
   ['electricalArcing', /\b(?:sparks?|arcing)\s+(?:(?:is|are|was|were|coming|shooting)\s+)*(?:from(?:\s+under)?|under)\s+(?:the |my )?(?:hood|dash(?:board)?|wiring|wiring harness|battery|fuse box)\b|\b(?:wiring(?: harness)?|battery cable|fuse box)\s+(?:(?:is|was|keeps?)\s+)?(?:sparking|arcing)\b/gi]
 ];
 
@@ -40,12 +44,31 @@ const newWarnings = Object.freeze({
   electricalArcing: 'Reported electrical sparking or arcing: DO NOT DRIVE. Stop safely, switch off if safe, move occupants away and call emergency services if there is smoke, fire or immediate danger. Arrange towing and professional inspection when safe; do not restart.'
 });
 
+// #373 (owner ruling Brian, Dec 22 2026): non-hold safety ADVISORIES. These
+// never create DO NOT DRIVE, and their absence never means the vehicle is safe.
+const advisoryRules = [
+  ['brakeGrinding', /\bgrind(?:s|ing)?\s+(?:noise\s+)?(?:brakes?|when\s+(?:i\s+)?(?:brake|braking|stopping|stop)|while\s+(?:braking|stopping))\b|\bbrakes?\s+(?:(?:is|are|keep|keeps?|started)\s+)?grind(?:s|ing)?\b|\bmetal[\s-]+on[\s-]+metal\b|\bbrake\s+pads?\s+(?:(?:is|are)\s+)?(?:gone|down\s+to\s+(?:the\s+)?(?:metal|backing\s+plate|rotor))\b/gi],
+  ['restraintWarning', /\b(?:air\s*bag|srs|supplemental\s+restraint)\s+(?:warning\s+)?(?:light|lamp|indicator|warning|fault|message)\b/gi]
+];
+const advisoryMessages = Object.freeze({
+  brakeGrinding: 'Reported grinding brakes: safety assessment required. Grinding can mean pads are worn to metal and braking is reduced. Have the brakes inspected before relying on them. If braking feels weaker, the pedal sinks or feels soft, or the vehicle pulls when braking, stop driving and arrange towing.',
+  restraintWarning: 'Reported airbag (SRS) warning: the restraint system may not deploy in a crash. This is not a driving hold, and it does not mean the vehicle is safe. Have the restraint system inspected promptly.'
+});
+
 function detectedRecallClasses(observations) {
+  return matchRuleClasses(observations, rules);
+}
+
+function detectedAdvisoryClasses(observations) {
+  return matchRuleClasses(observations, advisoryRules);
+}
+
+function matchRuleClasses(observations, ruleSet) {
   const found = new Set();
   for (const value of observations) {
     const clauses = String(value).replace(/[\u2018\u2019]/g, "'")
       .split(/[,;.!?\n]|\b(?:but|however|yet)\b/i);
-    for (const clause of clauses) for (const [key, pattern] of rules) {
+    for (const clause of clauses) for (const [key, pattern] of ruleSet) {
       for (const match of clause.matchAll(pattern)) {
         // The conjunction boundary is for local context, not the match:
         // "engine races and won't slow down" must remain intact.
@@ -66,4 +89,4 @@ function detectedRecallClasses(observations) {
   return found;
 }
 
-module.exports = {detectedRecallClasses, newWarnings};
+module.exports = {detectedRecallClasses, detectedAdvisoryClasses, advisoryMessages, newWarnings};

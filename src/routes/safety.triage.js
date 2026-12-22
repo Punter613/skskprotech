@@ -1,6 +1,6 @@
 'use strict';
 const express = require('express');
-const { detectCriticalSafety, criticalSafetyResult } = require('../core/orchestrator/reported.safety');
+const { detectCriticalSafety, criticalSafetyResult, detectSafetyAdvisories } = require('../core/orchestrator/reported.safety');
 const router = express.Router();
 const fields = ['symptoms', 'customerStates', 'mechanicNotices', 'notes'];
 router.post('/', (req, res) => {
@@ -19,6 +19,8 @@ router.post('/', (req, res) => {
   const {triggered} = detected;
   res.setHeader('Cache-Control', 'no-store');
   return res.json({ success: true, triggered, persisted: false, repairAuthorized: false,
-    result: triggered ? criticalSafetyResult(detected) : null });
+    result: triggered ? criticalSafetyResult(detected) : null,
+    // #373: non-hold advisories; empty does not mean the vehicle is safe.
+    advisories: triggered ? [] : detectSafetyAdvisories(observations) });
 });
 module.exports = router;

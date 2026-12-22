@@ -49,3 +49,31 @@ test('independent safety triage returns bounded non-persistent results', async (
     }
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
+
+test('#373 safety triage returns non-hold advisories, and none under a hold', async () => {
+  const app = express();
+  app.use(express.json());
+  app.use('/safety', router);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  const post = async body => {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/safety', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body)
+    });
+    return {status: response.status, body: await response.json()};
+  };
+  try {
+    const grinding = await post({symptoms:['grinding brakes']});
+    assert.equal(grinding.status,200);
+    assert.equal(grinding.body.triggered,false);
+    assert.equal(grinding.body.result,null);
+    assert.deepEqual(grinding.body.advisories.map(a=>a.class),['brakeGrinding']);
+    const airbag = await post({mechanicNotices:['SRS light is on']});
+    assert.deepEqual(airbag.body.advisories.map(a=>a.class),['restraintWarning']);
+    const held = await post({symptoms:['spongy brake pedal','airbag light on']});
+    assert.equal(held.body.triggered,true);
+    assert.deepEqual(held.body.advisories,[]);
+    const plain = await post({symptoms:['rough idle']});
+    assert.deepEqual(plain.body.advisories,[]);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
