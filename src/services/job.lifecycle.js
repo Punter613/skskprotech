@@ -257,7 +257,7 @@ function safeJobRead(job) {
   return copy;
 }
 
-async function getJob(jobId, shopId = '', { fresh = false } = {}) {
+async function getJob(jobId, shopId = '', { fresh = false, strict = false } = {}) {
   if (!jobId) return null;
   const ownerShopId = normalizeShopId(shopId);
   const memory = memoryStore()[cacheKey(jobId, ownerShopId)];
@@ -279,7 +279,10 @@ async function getJob(jobId, shopId = '', { fresh = false } = {}) {
     memoryStore()[cacheKey(jobId, ownerShopId || job.shopId)] = clonePayload(job);
     return safeJobRead(job);
   } catch (err) {
-    if (fresh) {
+    // strict: a caller that must tell "not found" from "storage down" (Resume
+    // Job) still gets the cached copy first, but a failed DB read throws
+    // instead of reading as a missing job.
+    if (fresh || strict) {
       const readError = new Error('Persistent job storage is unavailable');
       readError.code = 'PERSISTENCE_READ_FAILED';
       readError.cause = err;
