@@ -1,3 +1,3 @@
 Render preview trigger
-reason: B1 atomic and idempotent estimate-only lifecycle creation
-updated: 2026-12-22T03:17:42.962Z
+reason: B1 browser estimate-only creation retry identity
+updated: 2026-12-22T03:29:45.479Z

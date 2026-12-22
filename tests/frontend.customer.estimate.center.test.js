@@ -76,10 +76,10 @@ test('estimate center request sends stored shop key and preserves POST body on b
   assert.equal(calls[2].url, url + '/quick');
 });
 
-function estimateCenterHarness() {
+function estimateCenterHarness({ secureCrypto = true, confirm = () => true } = {}) {
   const vm = require('node:vm');
   const elements = new Map(), requests = [], cards = [], alerts = [], rows = [];
-  let printCount = 0;
+  let printCount = 0, uuidCount = 0;
   function element() {
     const children = new Map();
     return {
@@ -92,7 +92,7 @@ function estimateCenterHarness() {
   const context = vm.createContext({
     document: { getElementById: get, createElement: element, querySelectorAll: selector => selector === '.doc[data-estimate-id]' ? cards : selector === '[data-builder-item]' ? rows : [], querySelector: () => null },
     alert: msg => alerts.push(msg),
-    window: { location: { search: '' }, print: () => { printCount++; } },
+    window: { location: { search: '' }, print: () => { printCount++; }, confirm, crypto: secureCrypto ? { randomUUID: () => { uuidCount++; return '00000000-0000-4000-8000-' + String(uuidCount).padStart(12,'0'); } } : undefined },
     URLSearchParams,
     SKSKAuth: { request(url, opts) { return new Promise((resolve, reject) => {
       requests.push({ url, method: opts?.method || 'GET', body: opts?.body, respond(data, status = 200) { resolve({ ok: status < 400, status, text: async () => JSON.stringify(data) }); }, fail: reject });
@@ -102,7 +102,7 @@ function estimateCenterHarness() {
   return {
     get, requests, cards, alerts, makeRow() {const row=element();for(const sel of ['.partsCost','.laborHours','.supplies'])row.querySelector(sel).value='0';row.querySelector('.desc').value='Synthetic line';rows.push(row);return row;}, makeCard() { const card = element(); card.dataset = {estimateId:'QE-001',revision:'1'}; cards.push(card); return card; }, run: source => vm.runInContext(source, context),
     load: id => vm.runInContext(`loadLifecycle(${JSON.stringify(id)})`, context),
-    printCount: () => printCount
+    printCount: () => printCount, uuidCount: () => uuidCount
   };
 }
 
@@ -262,15 +262,83 @@ test('late create and return-visit responses are reported without replacing a ne
     const h=estimateCenterHarness();await selectCenter(h,'A');
     const create=h.get(action).onclick();
     const pending=h.load('B');h.requests[2].respond(loadedCenter('B','DO_NOT_DRIVE'));await pending;
-    h.requests[1].respond({success:true,lifecycleNumber:'NEW',jobId:'NEW'});await tick();
+    const id=action==='createJob'?keyedJob:'NEW';
+    h.requests[1].respond({success:true,lifecycleNumber:id,jobId:id,created:true});await tick();
     const count=h.requests.length;
     if(count>3)h.requests[3].respond(loadedCenter('NEW','NO_RECORDED_HOLD'));
     await create;
     assert.equal(count,3,action);
     assert.equal(h.run('current.lifecycleNumber'),'B',action);
     assert.match(h.get('jobSafetyStatus').textContent,/Lifecycle B: DO NOT DRIVE/);
-    assert.match(h.get('mutationStatus').textContent,/NEW/);
+    assert.ok(h.get('mutationStatus').textContent.includes(id));
   }
+});
+
+const keyedJob='SKSK-Q-0123456789ABCDEF0123456789ABCDEF';
+function keyedResponse(created=true){return {success:true,lifecycleNumber:keyedJob,jobId:keyedJob,created};}
+function fillCreation(h){h.get('newName').value='Synthetic customer';h.get('newRequest').value='Stationary inspection';}
+
+test('estimate-only lost acknowledgement retries exactly the original UUID and payload, including after a selection change',async()=>{
+  const h=estimateCenterHarness();fillCreation(h);
+  const first=h.get('createJob').onclick();
+  const duplicate=h.get('createJob').onclick();
+  assert.equal(h.requests.length,1);await duplicate;
+  const body=JSON.parse(h.requests[0].body);
+  assert.match(body.requestId||'',/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  h.requests[0].fail(new Error('Lost response'));await first;
+  const selected=h.load('OTHER');h.requests[1].respond(loadedCenter('OTHER','DO_NOT_DRIVE'));await selected;
+  const retry=h.get('createJob').onclick();
+  assert.equal(h.requests[2].body,h.requests[0].body);assert.equal(h.uuidCount(),1);
+  h.requests[2].respond(keyedResponse(false));await tick();
+  h.requests[3].respond(loadedCenter(keyedJob,'NO_RECORDED_HOLD'));await retry;
+  assert.match(h.get('createStatus').textContent,/SKSK-Q-/);
+  const count=h.requests.length;await h.get('createJob').onclick();
+  assert.equal(h.requests.length,count,'known success must not dispatch again');
+});
+
+test('changed fields cannot silently replace an unresolved estimate-only intention; explicit new request is confirmed',async()=>{
+  let allow=false, confirmations=0;
+  const h=estimateCenterHarness({confirm:()=>{confirmations++;return allow;}});fillCreation(h);
+  const first=h.get('createJob').onclick();h.requests[0].fail(new Error('Network'));await first;
+  h.get('newRequest').value='Different inspection';
+  const changed=h.get('createJob').onclick();
+  assert.equal(h.requests.length,1,'changed unresolved intake must not dispatch');await changed;
+  h.get('newName').value='Another customer';
+  h.get('startNewCreation').onclick();assert.equal(confirmations,1);
+  await h.get('createJob').onclick();assert.equal(h.requests.length,1);
+  allow=true;h.get('startNewCreation').onclick();assert.equal(confirmations,2);
+  const next=h.get('createJob').onclick();
+  assert.equal(h.requests.length,2);assert.notEqual(JSON.parse(h.requests[0].body).requestId,JSON.parse(h.requests[1].body).requestId);
+  h.requests[1].respond(keyedResponse());await tick();h.requests[2].respond(loadedCenter(keyedJob));await next;
+  assert.equal(h.uuidCount(),2);
+});
+
+test('valid create response remains resolved even if the following lifecycle read fails; deliberate new request works',async()=>{
+  const h=estimateCenterHarness();fillCreation(h);
+  const first=h.get('createJob').onclick();h.requests[0].respond(keyedResponse(),201);await tick();
+  h.requests[1].fail(new Error('Lookup unavailable'));await first;
+  assert.equal(h.get('createJob').disabled,true);
+  const count=h.requests.length;await h.get('createJob').onclick();assert.equal(h.requests.length,count);
+  h.get('startNewCreation').onclick();
+  const next=h.get('createJob').onclick();assert.equal(h.requests.length,count+1);
+  assert.notEqual(JSON.parse(h.requests[0].body).requestId,JSON.parse(h.requests[count].body).requestId);
+  h.requests[count].fail(new Error('Stop test'));await next;
+});
+
+test('missing browser secure UUID fails closed before estimate-only dispatch',async()=>{
+  const h=estimateCenterHarness({secureCrypto:false});fillCreation(h);
+  const submit=h.get('createJob').onclick();assert.equal(h.requests.length,0);await submit;
+  assert.match(h.get('createStatus').textContent,/secure/i);
+});
+
+test('an apparently successful legacy unkeyed response blocks automatic retry and exposes its lifecycle for reconciliation',async()=>{
+  const h=estimateCenterHarness();fillCreation(h);
+  const first=h.get('createJob').onclick();
+  h.requests[0].respond({success:true,lifecycleNumber:'SKSK-LEGACY',jobId:'SKSK-LEGACY'},201);
+  await tick();if(h.requests[1])h.requests[1].respond(loadedCenter('SKSK-LEGACY'));await first;
+  const count=h.requests.length;const retry=h.get('createJob').onclick();assert.equal(h.requests.length,count);await retry;
+  assert.match(h.get('createStatus').textContent,/SKSK-LEGACY/);
+  assert.match(h.get('createStatus').textContent,/reconcil/i);
 });
 
 test('same-selection save dispatches once and refreshes only its captured lifecycle',async()=>{
