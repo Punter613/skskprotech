@@ -1539,7 +1539,7 @@ paths:
       tags:
       - invoice
       summary: Read the final invoice
-      description: The scoped Final Invoice for this lifecycle. 404 FINAL_INVOICE_NOT_FOUND until one is created.
+      description: The scoped Final Invoice for this lifecycle. 404 FINAL_INVOICE_NOT_FOUND until one is created. Inconsistent stored invoice identity, status, monetary alias or fingerprint returns 409 FINAL_INVOICE_INTEGRITY_FAILED.
       operationId: getFinalInvoice
       security:
       - ShopApiKey: []
@@ -1584,7 +1584,7 @@ paths:
       tags:
       - invoice
       summary: Create the final invoice
-      description: Builds the Final Invoice only from Work Order lines that are AUTHORIZED and COMPLETED. A safety-only TESTING lifecycle may settle separately authorized customer-request or preliminary-inspection scope without changing diagnostic stage or clearing the safety hold; verified-repair scope remains subject to the existing diagnostic transition rules. This grants no driving or work clearance. 201 when created, 200 when it already existed. Returns JSON; there is no PDF generation.
+      description: Builds the Final Invoice only from Work Order lines that are AUTHORIZED and COMPLETED. A safety-only TESTING lifecycle may settle separately authorized customer-request or preliminary-inspection scope without changing diagnostic stage or clearing the safety hold; verified-repair scope remains subject to the existing diagnostic transition rules. This grants no driving or work clearance. 201 when created, 200 for an intact existing invoice (regardless of retry key). An inconsistent existing invoice returns 409 FINAL_INVOICE_INTEGRITY_FAILED without mutation. Returns JSON; there is no PDF generation.
       operationId: createFinalInvoice
       security:
       - ShopApiKey: []
@@ -1748,6 +1748,11 @@ paths:
                     example: true
                   lifecycleNumber:
                     type: string
+                  invoiceIntegrityError:
+                    type: string
+                    enum:
+                    - FINAL_INVOICE_INTEGRITY_FAILED
+                    description: Present when an inconsistent stored Final Invoice is withheld from the summary. Invoice creation and print are unavailable; the lifecycle and recorded safety restriction remain visible.
                   finalInvoiceEligible:
                     type: boolean
                     description: Point-in-time eligibility for final billing based on persisted authorized and completed work, valid prices and diagnostic stage. False if an invoice already exists. Not authorization or driving clearance; creation revalidates.

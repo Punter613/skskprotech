@@ -4,6 +4,7 @@ const { createJob, getJob, patchJob } = require('./job.lifecycle');
 const { assertPersistenceConfigured } = require('../db');
 const { assertVerifiedEstimateSnapshot } = require('../core/evidence/verified.estimate.snapshot');
 const { createExactCentCodec } = require('./authorized.money');
+const { FINAL_INVOICE_TYPE, assertInvoiceIntegrity } = require('./final.work.invoice');
 
 const QUICK_ESTIMATE_TYPE = 'QUICK_ESTIMATE';
 const QUICK_ESTIMATE_BASES = new Set(['CUSTOMER_REQUEST', 'PRELIMINARY_INSPECTION', 'VERIFIED_REPAIR']);
@@ -664,6 +665,17 @@ function estimateCenterSummary(job = {}) {
   const result = job.diagnosis?.result;
   const safetyDisposition = result?.driveDisposition === 'DO_NOT_DRIVE' ||
     result?.safetyTriage === 'DETERMINISTIC' ? 'DO_NOT_DRIVE' : 'NO_RECORDED_HOLD';
+  // A corrupt Final Invoice must not become printable merely through the
+  // summary route. Keep the lifecycle and its safety restriction visible.
+  let invoice = null;
+  let invoiceIntegrityError = null;
+  try {
+    if (job.invoice?.type === FINAL_INVOICE_TYPE) assertInvoiceIntegrity(job.invoice, job.jobId);
+    invoice = invoiceSummary(job);
+  } catch (error) {
+    if (error?.code !== 'FINAL_INVOICE_INTEGRITY_FAILED') throw error;
+    invoiceIntegrityError = error.code;
+  }
   return {
     lifecycleNumber: job.jobId,
     jobStatus: job.status,
@@ -673,7 +685,8 @@ function estimateCenterSummary(job = {}) {
     vehicle: job.vehicle || {},
     quickEstimates: [...quickEstimates(job)].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))),
     verifiedEstimate: verifiedEstimateSummary(job),
-    invoice: invoiceSummary(job)
+    invoice,
+    ...(invoiceIntegrityError ? { invoiceIntegrityError } : {})
   };
 }
 

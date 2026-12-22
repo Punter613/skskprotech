@@ -277,6 +277,10 @@ test('legacy final invoice identifiers and billing markers survive retrieval and
   }));
   await patchJob(jobId, { invoice: legacy, workOrderCenter: { ...job.workOrderCenter, workOrders: orders } });
   assert.deepEqual(await getFinalInvoice(jobId), legacy);
+  const summary = require('../src/services/customer.estimate.center').estimateCenterSummary(await getJob(jobId));
+  assert.equal(summary.invoice.documentNumber, 'INV-001');
+  assert.equal(summary.invoice.total, legacy.total);
+  assert.equal(summary.invoiceIntegrityError, undefined);
   assert.deepEqual(await createFinalInvoice(jobId), { created: false, invoice: legacy });
   assert.deepEqual((await getJob(jobId)).workOrderCenter.workOrders, orders);
 });
@@ -411,4 +415,25 @@ test('B2: two distinct estimate documents may use the same local line ID and bil
   const invoice = await createFinalInvoice(jobId);
   assert.equal(invoice.invoice.lineItems.length, 3);
   assert.equal(invoice.invoice.total, 625);
+});
+
+
+test('B1: new-format invoice number must match the containing lifecycle even with a valid fingerprint', async () => {
+  resetJobs();
+  const { jobId, workOrder } = await seedCommercialLifecycle('NUMBER-OWNER');
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-001', 'Brake service completed.');
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-002', 'Alignment completed.');
+  const { invoice } = await createFinalInvoice(jobId);
+  const wrong = { ...invoice, invoiceNumber: 'INV-SKSK-20000101-ABCDEF', documentNumber: 'INV-SKSK-20000101-ABCDEF' };
+  const { invoiceFingerprintPayload } = require('../src/services/final.work.invoice');
+  const stable = value => Array.isArray(value) ? value.map(stable) :
+    value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])])) : value;
+  wrong.invoiceFingerprint = require('node:crypto').createHash('sha256')
+    .update(JSON.stringify(stable(invoiceFingerprintPayload(wrong)))).digest('hex');
+  await patchJob(jobId, { invoice: wrong });
+  const before = await getJob(jobId);
+  for (const operation of [getFinalInvoice, createFinalInvoice]) {
+    await assert.rejects(operation(jobId), error => error?.code === 'FINAL_INVOICE_INTEGRITY_FAILED');
+  }
+  assert.deepEqual(await getJob(jobId), before);
 });

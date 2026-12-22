@@ -67,12 +67,27 @@ function invoiceFingerprintPayload(invoice = {}) {
   };
 }
 
-function assertInvoiceIntegrity(invoice = {}) {
+function assertInvoiceIntegrity(invoice = {}, lifecycleNumber) {
   if (invoice.type !== FINAL_INVOICE_TYPE) {
     throw fail('Stored invoice is not a completed-work final invoice.', 'FINAL_INVOICE_TYPE_MISMATCH');
   }
   if (typeof invoice.documentNumber !== 'string' || !invoice.documentNumber.trim() || invoice.invoiceNumber !== invoice.documentNumber) {
     throw fail('Final invoice identifier integrity check failed.', 'FINAL_INVOICE_INTEGRITY_FAILED');
+  }
+  // The stored hash covers the canonical payload, but not every compatibility
+  // alias or the identity of the containing job. Bind both on every read/replay.
+  // Older Final Invoices produced INV-001; do not renumber those records.
+  if (typeof lifecycleNumber !== 'string' || !lifecycleNumber ||
+      invoice.lifecycleNumber !== lifecycleNumber || invoice.jobId !== lifecycleNumber ||
+      invoice.status !== 'FINAL' ||
+      (invoice.documentNumber !== 'INV-001' && invoice.documentNumber !== `INV-${lifecycleNumber}`) ||
+      invoice.total !== invoice.totals?.total) {
+    throw fail('Final invoice integrity check failed.', 'FINAL_INVOICE_INTEGRITY_FAILED');
+  }
+  try {
+    invoiceCents(invoice.total);
+  } catch {
+    throw fail('Final invoice integrity check failed.', 'FINAL_INVOICE_INTEGRITY_FAILED');
   }
   const actual = fingerprint(invoiceFingerprintPayload(invoice));
   if (!invoice.invoiceFingerprint || actual !== invoice.invoiceFingerprint) {
@@ -344,7 +359,7 @@ async function createFinalInvoice(jobId, input = {}, shopId = '') {
 
     if (job.invoice) {
       if (job.invoice.type === FINAL_INVOICE_TYPE) {
-        assertInvoiceIntegrity(job.invoice);
+        assertInvoiceIntegrity(job.invoice, jobId);
         return { created: false, invoice: clone(job.invoice) };
       }
       throw fail('This lifecycle already contains a different invoice record.', 'INVOICE_ALREADY_EXISTS');
@@ -371,7 +386,7 @@ async function getFinalInvoice(jobId, shopId = '') {
   const job = await getJob(jobId, shopId);
   if (!job) return null;
   if (!job.invoice || job.invoice.type !== FINAL_INVOICE_TYPE) return null;
-  assertInvoiceIntegrity(job.invoice);
+  assertInvoiceIntegrity(job.invoice, jobId);
   return clone(job.invoice);
 }
 

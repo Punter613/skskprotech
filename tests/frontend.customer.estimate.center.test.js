@@ -508,3 +508,21 @@ test('return-visit contradictory acknowledgement cannot remove a known parent ho
   assert.match(h.get('jobSafetyStatus').textContent,/Lifecycle A: DO NOT DRIVE/);
   assert.match(h.get('mutationStatus').textContent,/safety status inconsistent/);
 });
+
+
+test('B1: invoice integrity failure suppresses invoice display and printing without hiding the hold', async () => {
+  const h = estimateCenterHarness();
+  const pending = h.load('HELD');
+  const data = loadedCenter('HELD', 'DO_NOT_DRIVE');
+  // Defensive UI check even if an inconsistent response includes a document.
+  data.invoiceIntegrityError = 'FINAL_INVOICE_INTEGRITY_FAILED';
+  data.finalInvoiceEligible = false;
+  h.requests[0].respond(data);
+  await pending;
+  assert.match(h.get('jobSafetyStatus').textContent, /DO NOT DRIVE/);
+  assert.match(h.get('docs').innerHTML, /Invoice integrity check failed/);
+  assert.doesNotMatch(h.get('docs').innerHTML, /printFinal|FI-1/);
+  assert.doesNotMatch(h.get('commercialInvoice').className, /done|active/);
+  h.run('printFinalInvoice(current.invoice)');
+  assert.equal(h.printCount(), 0);
+});
