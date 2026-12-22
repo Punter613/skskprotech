@@ -63,3 +63,43 @@ test('#372 a denied new phrase does not suppress an independent affirmative haza
   ['no flames, fuel smell in cabin',['fuelOdor']]
  ]) assert.deepEqual(classes(phrase).classes.sort(),expected.sort(),phrase);
 });
+
+// #373: owner ruling (Brian, Dec 22 2026) on the four borderline reports.
+const {detectSafetyAdvisories}=require('../src/core/orchestrator/reported.safety');
+test('#373 spongy/soft pedal and a single loose lug nut hold DO NOT DRIVE',()=>{
+ const failures=[];
+ for(const [key,phrase] of [
+  ['sinkingBrake','spongy brakes'],['sinkingBrake','spongy brake pedal'],['sinkingBrake','soft brake pedal'],
+  ['sinkingBrake','brake pedal feels soft'],['sinkingBrake','brake pedal is mushy'],['sinkingBrake','pedal feels spongy'],
+  ['wheelLoss','a lug nut is loose'],['wheelLoss','one lug nut loose'],['wheelLoss','loose lug nut'],
+  ['wheelLoss','lug nut missing'],['wheelLoss','missing a lug nut']
+ ]){
+  const {r,classes:actual}=classes(phrase);
+  if(actual.length!==1||actual[0]!==key){failures.push({phrase,expected:key,actual});continue;}
+  assert.equal(criticalSafetyResult(r).driveDisposition,'DO_NOT_DRIVE',phrase);
+ }
+ assert.deepEqual(failures,[]);
+});
+test('#373 grinding brakes and an airbag warning are advisories, never holds',()=>{
+ for(const [key,phrase] of [
+  ['brakeGrinding','grinding brakes'],['brakeGrinding','brakes grinding'],['brakeGrinding','grinding when braking'],
+  ['brakeGrinding','metal on metal grinding when braking'],
+  ['restraintWarning','airbag light on'],['restraintWarning','SRS light is on'],['restraintWarning','air bag warning light']
+ ]){
+  assert.equal(detectCriticalSafety([phrase]).triggered,false,phrase);
+  const advisories=detectSafetyAdvisories([phrase]);
+  assert.deepEqual(advisories.map(a=>a.class),[key],phrase);
+  assert.doesNotMatch(advisories[0].message,/DO NOT DRIVE/,phrase);
+ }
+ assert.match(detectSafetyAdvisories(['grinding brakes'])[0].message,/safety assessment required/);
+ assert.match(detectSafetyAdvisories(['airbag light on'])[0].message,/does not mean the vehicle is safe/);
+});
+test('#373 negative controls: no hold and no advisory',()=>{
+ const negatives=['brake pedal feels firm','brakes not spongy','no spongy pedal','lug nuts are tight','checked for loose lug nut','lug nut torque check','soft tires','soft close door','no grinding','grinding noise from transmission','engine grinding on start','airbag replaced last year and fixed','no airbag light'];
+ const failures=negatives.filter(p=>detectCriticalSafety([p]).triggered||detectSafetyAdvisories([p]).length).map(p=>({phrase:p,hold:classes(p).classes,advisories:detectSafetyAdvisories([p]).map(a=>a.class)}));
+ assert.deepEqual(failures,[]);
+});
+test('#373 a hold suppresses advisories; it already carries the stronger instruction',()=>{
+ assert.deepEqual(detectSafetyAdvisories(['grinding brakes, brakes gave out']),[]);
+ assert.equal(detectCriticalSafety(['grinding brakes, brakes gave out']).triggered,true);
+});
