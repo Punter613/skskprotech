@@ -113,5 +113,8 @@ not mean the vehicle is safe.
 #376 (Muse's #375 probe): a severity word before the noun ("severe/bad/violent
 wheel wobble", "bad front wheel shake") or a severe shake ("wheel shaking
 badly") holds as `wheelLoss`. A plain "wheel shaking" or "shakes at 60" joins
-the `wheelWobble` advisory. A steering-wheel shake is not matched: it's a
-steering vibration report and is left for owner review.
+the `wheelWobble` advisory. Per Brian's ruling (Dec 22 2026), a shaking, vibrating or shimmying
+steering wheel, including a "death wobble", is a `steeringShake` advisory,
+never a hold. The existing "no steering" hold no longer fires on denied
+complaints such as "no steering wheel shake" or "no steering issues". A bare
+"no steering" still holds.

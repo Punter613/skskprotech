@@ -71,6 +71,8 @@ const advisoryRules = [
   // severity word is an advisory, while a severe wobble already holds. Bare
   // ambiguous reports ask for clarification and never hold.
   ['wheelWobble', /\b(?<!steering\s)(?:wheel|tire|tyre)s?\s+(?:(?:is|are|was|were|keeps?|started)\s+)?(?:wobbl(?:e|es|ing|ed)|wobbly|shak(?:e|es|ing)|shook)\b|\bwobbl(?:y|ing)\s+(?:wheel|tire|tyre)s?\b/gi],
+  // #376 (owner ruling Brian, Dec 22 2026): a shaking steering wheel warns.
+  ['steeringShake', /\bsteering\s+wheel\s+(?:(?:is|was|keeps?|started)\s+)?(?:shak(?:e|es|ing)|shook|wobbl(?:e|es|ing|ed)|vibrat(?:e|es|ing|ed)|shimm(?:y|ies|ying))\b|\b(?:shaking|shaky|wobbly|vibrating)\s+steering\s+wheel\b|\bsteering\s+wheel\s+(?:shake|shimmy|vibration)\b|\bdeath\s+wobble\b/gi],
   ['clarifyFire', /^\s*(?:(?:there\s+(?:is|was)\s+(?:a\s+)?)|(?:it\s+)?)?fire\s*$/gi],
   ['clarifyBrakesStopped', /\bbrakes?\s+(?:just\s+)?stopped\b(?!\s+(?:working|squeal|squeak|squeaking|squealing|making|grinding|the\s+noise|noise))/gi],
   ['clarifyPedalFloor', /\b(?<!(?:gas|accelerator|throttle|clutch|brake)\s)pedal\s+(?:is\s+|was\s+)?to\s+the\s+floor\b/gi],
@@ -79,6 +81,7 @@ const advisoryRules = [
 const advisoryMessages = Object.freeze({
   brakeGrinding: 'Reported grinding brakes: safety assessment required. Grinding can mean pads are worn to metal and braking is reduced. Have the brakes inspected before relying on them. If braking feels weaker, the pedal sinks or feels soft, or the vehicle pulls when braking, stop driving and arrange towing.',
   wheelWobble: 'Reported wheel or tire wobble: safety assessment required. A wobble can mean loose lug nuts, a damaged tire or a failing wheel bearing. Have it inspected before driving further. If the wobble is severe, worsening or the steering shakes hard, stop driving and arrange towing.',
+  steeringShake: 'Reported shaking steering wheel: safety assessment required. Shaking can come from tire, wheel, brake or steering and suspension faults. Have it inspected before relying on the vehicle. If the shaking is violent, gets worse, or steering control feels loose, stop driving and arrange towing.',
   clarifyFire: 'Reported "fire" without detail: tell us more. If there is any smoke, flame or burning smell from the vehicle, stop safely, switch off, get everyone out and call emergency services. This is not a driving hold, and it does not mean the vehicle is safe.',
   clarifyBrakesStopped: 'Reported "brakes stopped" without detail: tell us more. If the brakes stopped working or braking is weak, do not drive the vehicle; arrange towing. This is not a driving hold, and it does not mean the vehicle is safe.',
   clarifyPedalFloor: 'Reported "pedal to the floor" without detail: tell us which pedal. A brake pedal that goes to the floor means do not drive the vehicle; arrange towing. This is not a driving hold, and it does not mean the vehicle is safe.',
