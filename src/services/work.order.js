@@ -356,8 +356,37 @@ function buildWorkOrder(job, target, selected, input = {}) {
   return order;
 }
 
+// Item IDs remain stable across revisions of the same estimate. Separate
+// estimates can legitimately use the same local line ID. Do not use mutable
+// descriptions, Work Order IDs, or revision numbers as execution identity.
+function authorizedSourceIdentity(sourceEstimate, sourceItemId) {
+  const estimateId = sourceEstimate?.estimateId;
+  if (typeof estimateId !== 'string' || !estimateId.trim() || estimateId !== estimateId.trim()
+      || typeof sourceItemId !== 'string' || !sourceItemId.trim() || sourceItemId !== sourceItemId.trim()) {
+    throw fail('Work Order line is missing an unambiguous source authorization identity.', 'AUTHORIZED_SOURCE_IDENTITY_REQUIRED');
+  }
+  return JSON.stringify([estimateId, sourceItemId]);
+}
+
+function assertUnreservedAuthorizedScope(orders, target, selected) {
+  const requested = new Set(selected.map(item => authorizedSourceIdentity(target, item.itemId)));
+  if (requested.size !== selected.length) {
+    throw fail('Work Order selection contains duplicate source authorization identities.', 'WORK_ORDER_SCOPE_OVERLAP');
+  }
+  for (const order of orders) {
+    assertScopeIntegrity(order);
+    for (const item of order.workItems || []) {
+      if (requested.has(authorizedSourceIdentity(order.sourceEstimate, item.sourceItemId))) {
+        throw fail('An authorized estimate line already belongs to a Work Order. Use the existing order.', 'WORK_ORDER_SCOPE_OVERLAP');
+      }
+    }
+  }
+}
+
 function sameAuthorizedScope(order, target, itemIds) {
-  if (order.sourceEstimate?.documentNumber !== target.documentNumber) return false;
+  if (order.sourceEstimate?.estimateId !== target.estimateId
+      || Number(order.sourceEstimate?.revision) !== Number(target.revision)
+      || order.sourceEstimate?.documentNumber !== target.documentNumber) return false;
   const existing = [...(order.workItems || []).map(item => item.sourceItemId)].sort();
   const requested = [...itemIds].sort();
   return JSON.stringify(existing) === JSON.stringify(requested);
@@ -379,7 +408,7 @@ function assertRequestIdCompatible(order = {}, estimateId, revision) {
 }
 
 async function createWorkOrderUnlocked(jobId, input = {}, shopId = '') {
-  const job = await getJob(jobId, shopId);
+  const job = await getJob(jobId, shopId, { fresh: true });
   if (!job) throw fail('Lifecycle number not found.', 'LIFECYCLE_NOT_FOUND', 404);
 
   const estimateId = clean(input.estimateId, 80);
@@ -423,13 +452,14 @@ async function createWorkOrderUnlocked(jobId, input = {}, shopId = '') {
     return { created: false, workOrder: clone(existing) };
   }
 
+  assertUnreservedAuthorizedScope(workOrders(job), target, selected);
   const workOrder = buildWorkOrder(job, target, selected, input);
   const persisted = await patchJob(jobId, {
     workOrderCenter: {
       ...(job.workOrderCenter || {}),
       workOrders: [...workOrders(job), workOrder]
     }
-  }, shopId, { expectedRevision: Number(job?.revision) || 0 });
+  }, shopId, { expectedRevision: Number(job?.revision) || 0, requireDurable: true });
   if (!persisted) throw fail('Work Order could not be persisted.', 'WORK_ORDER_PERSIST_FAILED');
   return { created: true, workOrder: clone(workOrder) };
 }
@@ -550,6 +580,7 @@ module.exports = {
   summarizeExecutionTotals,
   deriveWorkOrderStatus,
   assertScopeIntegrity,
+  authorizedSourceIdentity,
   createWorkOrder,
   getWorkOrder,
   listWorkOrders,

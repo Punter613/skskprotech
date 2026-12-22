@@ -7,6 +7,7 @@ const { isSafetyOnlyHoldResult } = require('../core/evidence/diagnostic.candidat
 const {
   workOrders,
   assertScopeIntegrity,
+  authorizedSourceIdentity,
   withWorkOrderMutationLock
 } = require('./work.order');
 
@@ -107,6 +108,7 @@ function collectInvoiceableWork(job = {}) {
 
   const open = [];
   const completed = [];
+  const billedSourceIdentities = new Set();
   for (const order of orders) {
     assertScopeIntegrity(order);
     for (const item of order.workItems || []) {
@@ -116,6 +118,11 @@ function collectInvoiceableWork(job = {}) {
       }
       if (item.state === 'COMPLETED') {
         validateCompletedLine(order, item);
+        const sourceIdentity = authorizedSourceIdentity(order.sourceEstimate, item.sourceItemId);
+        if (billedSourceIdentities.has(sourceIdentity)) {
+          throw fail('Multiple completed Work Order lines share one source authorization. Resolve the duplicate before billing.', 'DUPLICATE_AUTHORIZED_WORK');
+        }
+        billedSourceIdentities.add(sourceIdentity);
         completed.push({ order, item });
       }
     }
@@ -332,7 +339,7 @@ function finalInvoiceEligible(job) {
 
 async function createFinalInvoice(jobId, input = {}, shopId = '') {
   return withWorkOrderMutationLock(jobId, async () => {
-    const job = await getJob(jobId, shopId);
+    const job = await getJob(jobId, shopId, { fresh: true });
     if (!job) throw fail('Lifecycle number not found.', 'LIFECYCLE_NOT_FOUND', 404);
 
     if (job.invoice) {
@@ -354,7 +361,7 @@ async function createFinalInvoice(jobId, input = {}, shopId = '') {
         ...(job.workOrderCenter || {}),
         workOrders: updatedOrders
       }
-    }, shopId, { expectedRevision: Number(job?.revision) || 0 });
+    }, shopId, { expectedRevision: Number(job?.revision) || 0, requireDurable: true });
     if (!persisted) throw fail('Final invoice could not be persisted.', 'FINAL_INVOICE_PERSIST_FAILED');
     return { created: true, invoice: clone(invoice) };
   });

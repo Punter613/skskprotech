@@ -392,3 +392,23 @@ test('inconsistent but fingerprinted authorized price cannot persist an invoice 
   assert.equal(before.invoice, null);
   assert.equal(before.workOrderCenter.workOrders[0].workItems[0].billing, undefined);
 });
+
+test('B2: two distinct estimate documents may use the same local line ID and bill distinct authorized work', async () => {
+  resetJobs();
+  const { jobId, estimate, workOrder } = await seedCommercialLifecycle('DISTINCT');
+  const other = await createQuickEstimate(jobId, {
+    basis: 'CUSTOMER_REQUEST', laborRate: 100, taxRate: 0,
+    workItems: [{ description: 'Separate stationary inspection', laborHours: 0.25 }]
+  });
+  assert.notEqual(other.estimateId, estimate.estimateId);
+  await recordCustomerDecisions(jobId, other.estimateId, other.revision, [
+    { itemId: 'LI-001', decision: 'AUTHORIZED' }
+  ]);
+  const second = await createWorkOrder(jobId, { estimateId: other.estimateId, revision: other.revision, itemIds: ['LI-001'] });
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-001', 'Brake service completed');
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-002', 'Alignment completed');
+  await startAndComplete(jobId, second.workOrder.workOrderId, 'WOI-001', 'Stationary inspection completed');
+  const invoice = await createFinalInvoice(jobId);
+  assert.equal(invoice.invoice.lineItems.length, 3);
+  assert.equal(invoice.invoice.total, 625);
+});
