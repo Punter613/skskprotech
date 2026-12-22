@@ -20,7 +20,21 @@ const {
 const { recordOutcomeEvent, getJobOutcomeEvents, outcomeRevision } = require('../services/job.outcome.events');
 
 router.get('/:id', async (req, res) => {
-  const job = await getJob(req.params.id, req.shopId);
+  // Express 4 does not catch async rejections, and a swallowed DB read error
+  // used to read as 404 "Job not found" during an outage. Report 503 instead.
+  let job;
+  try {
+    job = await getJob(req.params.id, req.shopId, { strict: true });
+  } catch (err) {
+    const unavailable = ['PERSISTENCE_READ_FAILED', 'PERSISTENCE_UNAVAILABLE'].includes(err?.code);
+    if (!res.headersSent) {
+      return res.status(unavailable ? 503 : 500).json({
+        success: false,
+        error: unavailable ? 'Job storage is temporarily unavailable. Try again shortly.' : 'Could not load job'
+      });
+    }
+    return undefined;
+  }
 
   if (!job) {
     return res.status(404).json({ success: false, error: 'Job not found' });
