@@ -70,3 +70,21 @@ already carries the stronger instruction. Safety triage returns them as
 message and floors urgency at `soon`. An empty list does not mean the vehicle is
 safe. Offline assistance and the browser pages show the notes but don't render
 advisories separately yet.
+
+
+## Variant matrix (#374, Dec 22 2026)
+
+`tests/reported.safety.variants.test.js` adds 107 single-class rows across 13
+existing classes (plurals and counts, wheel studs, word order, colloquial forms),
+including Muse's probe rows "two lug nuts missing" and "wheel stud broken". It
+adds 50 negative, repaired and near-miss controls, and confirms that advisories
+never override a mandatory hold. The new rules live in a marked #374 block in
+`reported.safety.recall.js` and use the same exclusion framework.
+
+These are deliberately **not** matched as ambiguous (owner review welcome):
+"wheel wobbling" without a severity word, a bare "brakes stopped", "pedal to the
+floor" (also an accelerator idiom), "brakes fade", a bare "fire", "burning smell
+and smoke" with no location, and "pedal stuck to floor" (brake or gas unclear).
+"Steering wheel came off" holds as `wheelLoss`. Repaired history still requires
+"last year / years ago / previous vehicle", so "last summer and was repaired"
+holds conservatively.
