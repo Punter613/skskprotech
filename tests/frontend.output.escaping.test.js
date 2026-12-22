@@ -164,6 +164,7 @@ function diagLifecycleHarness(diagnoseResponse) {
   };
   const store = new Map();
   const ctx = {
+    crypto: { randomUUID: () => require('node:crypto').randomUUID() },
     window: { SKSKEscape },
     document,
     sessionStorage: { setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k), getItem: k => store.get(k) || null },
@@ -363,6 +364,7 @@ function legacySafetyHarness({ cached = false, malformed = false, normal = false
   get('diagSymptoms').value=normal?'Ordinary vibration':'brake pedal sinks';
   get('diagSymptoms').dataset.aiTranslated='1';
   const ctx = {
+    crypto:{randomUUID:()=>require('node:crypto').randomUUID()},
     window:{SKSKEscape},document:{
       getElementById:get,createElement:()=>make(''),querySelector:sel=>sel==='.shell'?shell:null,querySelectorAll:()=>[],
       addEventListener(type,fn){if(type==='click')capture=fn;}

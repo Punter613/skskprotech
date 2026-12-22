@@ -118,7 +118,26 @@ lifecycle and makes no provider, offline or resume request. A recorded
 locks the page to safety only. `NO_RECORDED_HOLD` never clears an existing hold
 and never means safe to drive. Resume Job then reads the persisted state.
 
-Scope: same page, same shop, with the keyed backend from #365 deployed. The
-Command Center diagnose path (`public/index.html` with
-`public/js/diag-estimate-lifecycle.js`), guest diagnose, return-visit creation,
-cross-reload/tab recovery and hosted multi-process validation remain separate.
+Scope: same page, same shop, with the keyed backend from #365 deployed. Guest
+diagnose, return-visit creation, cross-reload/tab recovery and hosted
+multi-process validation remain separate.
+
+## Browser Diagnose retry and recovery (Command Center)
+
+The Command Center (`public/index.html`) runs Diagnose through
+`public/js/diag-estimate-lifecycle.js`, whose capture-phase handler shadows the
+older inline listener. It follows the same rules as the lifecycle page: one
+`crypto.randomUUID()` requestId per diagnosis intention, held only in page
+memory; the same retirement rules; edited intake blocked while a request is
+unresolved; and HTTP 409 `DIAGNOSIS_CREATION_ALREADY_EXISTS` shown as recovery
+with no provider, offline or automatic resume request. Anything other than an
+explicit `NO_RECORDED_HOLD`, or a safety-triage hold already shown, locks the
+page to DO NOT DRIVE with Estimate locked. The Command Center has no Resume Job,
+so it names the lifecycle for Resume Job on the Lifecycle page.
+
+Diagnose there now allows 12 minutes, matching the lifecycle page, instead of
+the shared 45-second request budget, so a normal slow diagnosis is not turned
+into an ambiguous retry. After an ambiguous failure, pressing Diagnose again
+with the same details resends the same key. A safety hold still disables
+Diagnose on this page. Clear Job warns first when an unresolved request exists,
+and only a confirmed Clear Job discards it.

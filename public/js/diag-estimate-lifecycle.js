@@ -31,12 +31,12 @@
     card.innerHTML = `<div class="result-header"><div class="result-header-left">❌ Action Required</div></div><div class="result-body"><div class="result-text">${escapeHtml(message)}</div></div>`;
   }
 
-  async function postJson(url, payload) {
+  async function postJson(url, payload, timeoutMs) {
     const res = await fetchWithTimeout(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
       body: JSON.stringify(payload)
-    });
+    }, ...(timeoutMs ? [timeoutMs] : []));
     const data = await readBody(res);
     if (!res.ok) { const e = new Error(data.error || `Request failed (${res.status})`); e.status = res.status; e.code = data.code; e.data = data; throw e; }
     return data;
@@ -263,6 +263,9 @@
 
   function clearConfirmedJob() {
     if (diagnosisInFlight) return;
+    // A confirmed Clear Job is the operator's explicit decision to abandon an
+    // unresolved diagnosis request; index.html warns first when one exists.
+    diagnosisIntent = null;
     safetyHeld = false;
     byId('skskSafetyLock')?.remove();
     const button = byId('btnDiagnose');
@@ -270,7 +273,7 @@
     setSession(ACTIVE_JOB_KEY, '');
     setSession(VERIFIED_JOB_KEY, '');
   }
-  window.SKSKLegacyLifecycle = { clearConfirmedJob };
+  window.SKSKLegacyLifecycle = { clearConfirmedJob, hasPendingDiagnosis: () => !!diagnosisIntent };
 
   function showSafetyOnly(card, detail) {
     setSession(ACTIVE_JOB_KEY, '');
@@ -281,6 +284,88 @@
       card.textContent = SAFETY_UNAVAILABLE + (detail ? ` (${detail})` : '') + ' No repair authorization. Estimate locked.';
     }
     card?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  // B1 Command Center diagnostic idempotency (#367), matching lifecycle.html
+  // (#366). One diagnosis intention lives only in this page's memory (never
+  // browser storage): the exact submitted intake plus a cryptographically
+  // random requestId. An ambiguous outcome (no response, a timeout, 429, or a
+  // 5xx without a lifecycle identity) may hide a committed insert, so pressing
+  // Diagnose again resends the same key and intake, and the server returns the
+  // existing lifecycle (HTTP 409) instead of running the provider again.
+  const DIAGNOSE_TIMEOUT_MS = 12 * 60 * 1000;
+  const DIAGNOSIS_REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const KEYED_DIAGNOSIS_JOB_ID = /^SKSK-D-[0-9A-F]{32}$/;
+  const PENDING_RETRY_NOTE = ' Press Diagnose again with the same details to retry safely: the same request ID is resent, so the server returns any job it already created instead of running another diagnosis.';
+  let diagnosisIntent = null;
+
+  function diagnosisAttempt(payload) {
+    const snapshot = JSON.stringify(payload);
+    if (diagnosisIntent) {
+      if (diagnosisIntent.snapshot === snapshot) return diagnosisIntent;
+      const e = new Error('The previous diagnosis request may already have created a job. Restore the original details to retry it, or use Clear Job to discard it and start a separate job.');
+      e.code = 'DIAGNOSIS_INTENT_PENDING';
+      throw e;
+    }
+    let requestId;
+    try { requestId = globalThis.crypto?.randomUUID?.(); } catch (_) { /* No insecure fallback. */ }
+    if (typeof requestId !== 'string' || !DIAGNOSIS_REQUEST_ID.test(requestId)) {
+      const e = new Error('Secure browser request IDs are unavailable. Use a supported secure (HTTPS) browser before running diagnosis.');
+      e.code = 'DIAGNOSIS_KEY_UNAVAILABLE';
+      throw e;
+    }
+    diagnosisIntent = { snapshot, body: { ...payload, requestId } };
+    return diagnosisIntent;
+  }
+
+  // Only an answer that identifies the lifecycle, or a definite 4xx rejection,
+  // ends the intention. Anything else keeps the same key for a safe retry.
+  function settleDiagnosisIntent(intent, outcome = {}) {
+    if (!intent || diagnosisIntent !== intent) return false;
+    const status = Number(outcome.status) || 0;
+    const data = outcome.data;
+    const identified = !!data && typeof data.jobId === 'string' && !!data.jobId.trim();
+    if (outcome.ok === true || identified || (status >= 400 && status < 500 && status !== 429)) {
+      diagnosisIntent = null;
+      return true;
+    }
+    return false;
+  }
+
+  // Existing keyed lifecycle: identity, status and safety only. Anything other
+  // than an explicit NO_RECORDED_HOLD is treated as held (fail closed), and
+  // NO_RECORDED_HOLD never means safe to drive.
+  function diagnosisCreationRecovery(err) {
+    const d = err?.data;
+    if (err?.status !== 409 || d?.code !== 'DIAGNOSIS_CREATION_ALREADY_EXISTS' || typeof d.jobId !== 'string' || !KEYED_DIAGNOSIS_JOB_ID.test(d.jobId)) return null;
+    return { jobId: d.jobId, status: String(d.status || 'UNKNOWN').toUpperCase(), held: d.safetyDisposition !== 'NO_RECORDED_HOLD', safetyWarning: typeof d.safetyWarning === 'string' ? d.safetyWarning : '' };
+  }
+
+  // Recovery never reruns the provider, never auto-loads a job into this page
+  // and never releases a hold. The Lifecycle page's Resume Job reads it.
+  function showDiagnosisRecovery(card, r, keepHold) {
+    setSession(ACTIVE_JOB_KEY, '');
+    setSession(VERIFIED_JOB_KEY, '');
+    const message = `This request already created ${r.jobId} (${r.status}). No new diagnosis was run. Open the Lifecycle page and use Resume Job with ${r.jobId} to review it.`;
+    if (r.held || keepHold) showSafetyLock(card, r.held ? (r.safetyWarning || null) : null, r.held ? message : SAFETY_UNAVAILABLE);
+    if (card) {
+      card.className = 'result-card visible error';
+      card.textContent = (r.held || keepHold ? 'DO NOT DRIVE — ' : '') + message + (r.held || keepHold ? ' No repair authorization. Estimate locked.' : '');
+    }
+    card?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  async function postDiagnose(body) {
+    try {
+      return await postJson(`${API_BASE}/api/diagnose`, body, DIAGNOSE_TIMEOUT_MS);
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        const e = new Error('Diagnosis timed out. The server may have created a job.');
+        e.code = 'DIAGNOSE_TIMEOUT';
+        throw e;
+      }
+      throw err;
+    }
   }
 
   async function runProtectedDiagnosis(button) {
@@ -331,10 +416,16 @@
         keywords
       };
 
+      const intent = diagnosisAttempt(payload);
       let data;
       try {
-        data = await postJson(`${API_BASE}/api/diagnose`, payload);
+        data = await postDiagnose(intent.body);
+        settleDiagnosisIntent(intent, { ok: true, data });
       } catch (err) {
+        settleDiagnosisIntent(intent, { status: err.status, data: err.data });
+        const recovered = diagnosisCreationRecovery(err);
+        if (recovered) { showDiagnosisRecovery(card, recovered, locked); return; }
+        if (diagnosisIntent === intent && !locked) err.message = (err.message || 'Diagnosis failed') + PENDING_RETRY_NOTE;
         if (!locked) {
           if (err.status !== 503 || err.code !== 'PROVIDER_CAPACITY') throw err;
           const v = payload.vehicle || {};
