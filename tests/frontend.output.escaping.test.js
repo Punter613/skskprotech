@@ -338,12 +338,13 @@ test('static guard: every href/src built from data goes through safeHttpUrl and 
 
 // Legacy index remains directly reachable during rollout. Exercise the actual
 // capture handler and the inline Clear/New Job confirmation together.
-function legacySafetyHarness({ cached = false, malformed = false } = {}) {
+function legacySafetyHarness({ cached = false, malformed = false, normal = false } = {}) {
   const els = new Map(), requests = [], store = new Map();
   let capture, confirmAnswer = false, triageResolve = null, currentMode = 'hold';
   const make = id => ({
     id, value:'', dataset:{}, className:'', textContent:'', innerHTML:'', children:[],
     classList:{add(){},remove(){}}, setAttribute(){}, focus(){}, scrollIntoView(){},
+    addEventListener(type,fn){this[type]=fn;},
     append(...nodes){for(const n of nodes){n.parentNode=this;this.children.push(n);if(n.id)els.set(n.id,n);}},
     insertBefore(n){this.append(n);},
     remove(){els.delete(this.id);if(this.parentNode)this.parentNode.children=this.parentNode.children.filter(n=>n!==this);}
@@ -354,7 +355,12 @@ function legacySafetyHarness({ cached = false, malformed = false } = {}) {
   panel.append(get('diagnoseResult'));
   shell.append(panel);
   if(cached)els.delete('skskSafetyLockHost');
-  get('diagSymptoms').value='brake pedal sinks';
+  if(normal){
+    const body=make('resultBody');
+    get('diagnoseResult').querySelector=sel=>sel==='.result-body'?body:null;
+    body.appendChild=node=>{body.append(node);for(const id of ['skskTestName','skskTestResult','skskRecordTest','skskVerifyFault','skskVerifyStatus','skskConfirmedCause'])els.set(id,make(id));};
+  }
+  get('diagSymptoms').value=normal?'Ordinary vibration':'brake pedal sinks';
   get('diagSymptoms').dataset.aiTranslated='1';
   const ctx = {
     window:{SKSKEscape},document:{
@@ -370,7 +376,7 @@ function legacySafetyHarness({ cached = false, malformed = false } = {}) {
       if(url.endsWith('/api/safety-triage')&&currentMode==='deferred')return new Promise(resolve=>{triageResolve=()=>resolve({url,ok:true})});
       return {url,ok:true};
     },
-    readBody:async res=>res.url.endsWith('/api/safety-triage')?(malformed?{success:true}:{success:true,triggered:true,result:{safetyWarning:'Brake failure — arrange towing'}}):{success:true,jobId:'held-job',result:{driveDisposition:'DO_NOT_DRIVE',diagnosisGenerated:false}}
+    readBody:async res=>normal?(res.url.endsWith('/api/safety-triage')?{success:true,triggered:false}:res.url.endsWith('/tests')?{success:true,safetyDisposition:'DO_NOT_DRIVE'}:{success:true,jobId:'held-job',result:{diagnosisGenerated:true,primaryCause:'Unknown vibration',recommendedTests:['Stationary check']}}):res.url.endsWith('/api/safety-triage')?(malformed?{success:true}:{success:true,triggered:true,result:{safetyWarning:'Brake failure — arrange towing'}}):{success:true,jobId:'held-job',result:{driveDisposition:'DO_NOT_DRIVE',diagnosisGenerated:false}}
   };
   vm.runInNewContext(read('public/js/diag-estimate-lifecycle.js'),ctx);
   const inline=read('public/index.html');
@@ -434,4 +440,18 @@ test('legacy malformed safety preflight fails closed before diagnosis', async()=
   assert.deepEqual(h.requests,['/api/safety-triage']);
   assert.match(h.get('diagnoseResult').innerHTML,/Safety check unavailable/);
   assert.equal(h.get('btnDiagnose').disabled,false);
+});
+
+
+test('legacy dashboard locks after standalone evidence reports a persisted hold', async()=>{
+  const h=legacySafetyHarness({normal:true});
+  h.click('btnDiagnose');await h.settle();
+  assert.equal(h.store.get('sksk_active_diag_job'),'held-job');
+  h.get('skskTestName').value='Stationary check';
+  h.get('skskTestResult').value='Brake pedal sinks to floor';
+  await h.get('skskRecordTest').click();
+  assert.ok(h.get('skskSafetyLock'));
+  assert.equal(h.get('btnDiagnose').disabled,true);
+  assert.equal(h.store.has('sksk_active_diag_job'),false);
+  assert.equal(h.store.has('sksk_verified_diag_job'),false);
 });

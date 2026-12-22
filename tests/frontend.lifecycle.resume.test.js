@@ -581,3 +581,19 @@ test('S1: batch acknowledgement from a newly held lifecycle retains evidence ser
   assert.equal(h.run('safetyLifecycleId'),job.jobId);
   assert.equal(h.get('verifyCard').hidden,true);
 });
+
+test('S1: standalone evidence acknowledgement cannot advance Verify after a new safety hold', async () => {
+  const h = harness();
+  const job = testingJob();
+  const resumed = h.resume(job.jobId);
+  h.requests[0].respond(envelope(job));
+  await resumed;
+  h.resultRow.value = 'Brake pedal sinks to floor';
+  const pending = h.get('saveTests').onclick();
+  h.requests[1].respond({success:true,test:h.requests[1].body,safetyDisposition:'DO_NOT_DRIVE'},201);
+  await pending;
+  assert.equal(h.get('safetyLock').hidden,false);
+  assert.equal(h.run('safetyLifecycleId'),job.jobId);
+  assert.equal(h.run('jobId'),null);
+  assert.equal(h.get('verifyCard').hidden,true);
+});

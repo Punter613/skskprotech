@@ -4,6 +4,7 @@ const { detectCriticalSafety, criticalSafetyResult, mergeCriticalSafetyDiagnosis
 const { aiChat } = require('./ai/aiClient');
 const {
   normalizeDtcEvidence,
+  publicDtcEvidence,
   trustedDtcCodes,
   summarizeDtcProvenance,
   DTC_SOURCES,
@@ -213,6 +214,51 @@ function lockReassessmentSafety(job, candidate, previous = job.diagnosis?.result
       evidenceCount:Array.isArray(job.tests)?job.tests.length:0, reassessedAt:new Date().toISOString()}};
 }
 
+// Pure revision projection shared by saved-evidence safety and reassessment.
+function buildReassessmentRevisionPatch(current, reassessed, reason) {
+  const provenanceRefreshRequired = needsDtcProvenanceReassessment(current);
+  const previousDiagnosis = current.diagnosis || {};
+  const revision = current.diagnosis ? Math.max(1, Number(previousDiagnosis.revision) || 1) + 1 : 1;
+  const migrationRecords = provenanceRefreshRequired ? jobDtcEvidence(current) : null;
+  const migratedEvidencePacket = provenanceRefreshRequired
+    ? {
+        ...(previousDiagnosis.evidencePacket || {}),
+        schemaVersion: 2,
+        dtcs: trustedJobDtcs(current),
+        dtcProvenance: summarizeDtcProvenance(migrationRecords)
+      }
+    : previousDiagnosis.evidencePacket;
+  // A reassessment must be chronologically newer than every evidence item it consumed.
+  // The evidence saver may intentionally assign timestamps 1ms after the prior
+  // diagnosis, so Date.now() alone can still land on or before that evidence on
+  // a fast runner. Force the replacement diagnosis past the latest persisted test.
+  const latestEvidenceMs = Math.max(0, ...(current.tests || []).map(test => Date.parse(test?.recordedAt || '') || 0));
+  const previousDiagnosisMs = Date.parse(previousDiagnosis?.recordedAt || '') || 0;
+  const reassessedAt = new Date(Math.max(Date.now(), latestEvidenceMs + 1, previousDiagnosisMs + 1)).toISOString();
+
+  return {
+    ...(provenanceRefreshRequired ? {
+      intake: {
+        ...(current.intake || {}),
+        dtcEvidence: publicDtcEvidence(migrationRecords),
+        obdCodes: trustedJobDtcs(current)
+      }
+    } : {}),
+    diagnosisHistory: [...(current.diagnosisHistory || []), ...(current.diagnosis ? [previousDiagnosis] : [])],
+    diagnosis: {
+      ...previousDiagnosis,
+      evidencePacket: migratedEvidencePacket,
+      result: reassessed,
+      revision,
+      reassessmentReason: reason || reassessed.reassessment?.reason || 'REASSESSMENT',
+      recordedAt: reassessedAt,
+      stale: false,
+      staleReason: null,
+      staleAt: null
+    }
+  };
+}
+
 function sanitizeReassessment(job = {}, previous = {}, candidate = {}, reason = reassessmentReason(job) || 'NEW_TEST_EVIDENCE') {
   const primaryCause = clean(candidate.primaryCause || candidate.diagnosis, 300);
   if (!primaryCause) {
@@ -344,6 +390,7 @@ module.exports = {
   sanitizeReassessment,
   lockReassessmentSafety,
   hasPersistedSafetyHold,
+  buildReassessmentRevisionPatch,
   symptomRequiresVehicleMotion,
   isStationaryOnlyTest,
   jobDtcEvidence,

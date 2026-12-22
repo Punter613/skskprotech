@@ -776,3 +776,47 @@ test('customer decisions read a newly locked durable revision before replay, eve
     ctx.restore();
   }
 });
+
+test('S1: evidence and hold share a durable CAS; failed write and lost acknowledgement cannot split them', async () => {
+  await withVerifyHttp(async ({ctx, db, fetchJob}) => {
+    const {jobId} = await prepareVerify(ctx);
+    const before = copy(db.rows.get(jobId).payload);
+    const evidence = {id:'new-safety-evidence',name:'Stationary brake inspection',result:'Brake pedal sinks to floor',evidenceRole:'CONFIRMS',confirmedFault:'Brake hydraulic fault'};
+    const save = () => fetchJob(jobId, evidence, VERIFY_SHOP, 'tests');
+    db.failNextWrite();
+    assert.equal((await save()).status,409);
+    assert.deepEqual(db.rows.get(jobId).payload,before);
+    db.loseNextResponse();
+    const lost = await save();
+    assert.equal(lost.status,409);
+    assert.equal(lost.body.safetyDisposition,'DO_NOT_DRIVE');
+    const committed = copy(db.rows.get(jobId).payload);
+    assert.equal(committed.revision,before.revision+1);
+    assert.equal(committed.tests.length,before.tests.length+1);
+    assert.equal(committed.diagnosis.result.driveDisposition,'DO_NOT_DRIVE');
+    assert.equal(committed.unverifiedDiagnosis.stale,true);
+    const count = db.updates.length;
+    const retry = await save();
+    assert.equal(retry.status,201);
+    assert.equal(retry.body.safetyDisposition,'DO_NOT_DRIVE');
+    assert.equal(db.updates.length,count);
+    assert.deepEqual(db.rows.get(jobId).payload,committed);
+    const foreign = await fetchJob(jobId,evidence,'other_shop','tests');
+    assert.equal(foreign.status,404);
+    assert.equal(foreign.body.safetyDisposition,undefined);
+  },statefulSupabase(),false);
+});
+
+test('S1: delayed initial diagnosis or failure cannot overwrite concurrently recorded critical evidence', async () => {
+  const ctx = loadLifecycle(null);
+  try {
+    const job = await ctx.lifecycle.createJob(intake, VERIFY_SHOP);
+    const options = {expectedRevision:job.revision};
+    await ctx.lifecycle.addTest(job.jobId, {id:'critical',name:'Brake inspection',result:'Brake pedal sinks to floor'}, VERIFY_SHOP);
+    const held = await ctx.lifecycle.getJob(job.jobId,VERIFY_SHOP);
+    assert.equal(held.diagnosis.result.driveDisposition,'DO_NOT_DRIVE');
+    await assert.rejects(ctx.lifecycle.recordDiagnosis(job.jobId,{primaryCause:'Ignition fault',probability:[]},null,VERIFY_SHOP,options),{code:'JOB_REVISION_CONFLICT'});
+    await assert.rejects(ctx.lifecycle.recordDiagnosisFailure(job.jobId,'Provider capacity',VERIFY_SHOP,options),{code:'JOB_REVISION_CONFLICT'});
+    assert.deepEqual(await ctx.lifecycle.getJob(job.jobId,VERIFY_SHOP),held);
+  } finally {ctx.restore();}
+});

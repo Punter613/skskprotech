@@ -737,7 +737,7 @@ paths:
       tags:
       - jobs
       summary: Record a confirmation test
-      description: Adds one mechanic test result. Names and real observations/measurements are required; placeholders are refused (409).
+      description: Adds one mechanic test result. Names and real observations/measurements are required; placeholders are refused (409). Critical evidence and its safety restriction commit together. NO_RECORDED_HOLD is not clearance to drive.
       operationId: recordJobTest
       security:
       - ShopApiKey: []
@@ -785,6 +785,11 @@ paths:
                   status:
                     type: string
                     example: TESTING
+                  safetyDisposition:
+                    type: string
+                    enum:
+                    - DO_NOT_DRIVE
+                    - NO_RECORDED_HOLD
                   test:
                     type: object
                     additionalProperties: true
@@ -806,7 +811,7 @@ paths:
       tags:
       - jobs
       summary: Save a batch of test evidence atomically
-      description: Persists several test results in one serialized mutation and marks the prior diagnosis stale. 201 when new evidence was saved, 200 when all were reused. The response projects the persisted safety disposition; NO_RECORDED_HOLD is not clearance to drive.
+      description: Persists several test results in one serialized mutation, marking the prior diagnosis stale or recording a deterministic safety hold in that same commit. 201 when new evidence was saved, 200 when all were reused. The response projects the persisted safety disposition; NO_RECORDED_HOLD is not clearance to drive.
       operationId: recordJobTestBatch
       security:
       - ShopApiKey: []

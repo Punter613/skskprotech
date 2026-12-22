@@ -411,7 +411,7 @@ async function patchJob(jobId, patch = {}, shopId = '', { expectedRevision, requ
   return persist(updated, shopId, { requireDurable });
 }
 
-async function recordDiagnosis(jobId, diagnosis, traceLog = null, shopId = '') {
+async function recordDiagnosis(jobId, diagnosis, traceLog = null, shopId = '', options = {}) {
   // An explicit insufficient-evidence result (no candidate, not repair-authorized)
   // may be persisted for testing; an explicit safety-only hold may
   // also be retained without a cause. VERIFY and Estimate still require a candidate.
@@ -425,14 +425,14 @@ async function recordDiagnosis(jobId, diagnosis, traceLog = null, shopId = '') {
   return patchJob(jobId, {
     status: 'TESTING',
     diagnosis: { result, traceLog, revision: 1, recordedAt: nowIso() }
-  }, shopId);
+  }, shopId, options);
 }
 
-async function recordDiagnosisFailure(jobId, error, shopId = '') {
+async function recordDiagnosisFailure(jobId, error, shopId = '', options = {}) {
   return patchJob(jobId, {
     status: 'DIAG_FAILED',
     diagnosis: { error: String(error || 'Diagnosis failed'), recordedAt: nowIso() }
-  }, shopId);
+  }, shopId, options);
 }
 
 async function recordUnverifiedDiagnosis(jobId, shopId = '') {
@@ -544,7 +544,14 @@ async function persistRecordedEvidence(jobId, evidence, shopId = '') {
   }));
   const recordedAt = entries[entries.length - 1].recordedAt;
   job.tests = [...(job.tests || []), ...entries];
-  if (job.diagnosis) {
+  // Evaluate only recorded result/notes and intake through the same safety
+  // policy as reassessment. The new evidence and restriction share one CAS
+  // commit: no window in which a critical test can authorize VERIFY.
+  const { lockReassessmentSafety, buildReassessmentRevisionPatch, reassessmentReason } = require('./diagnostic.reassessment');
+  const hold = lockReassessmentSafety(job, null);
+  if (hold) {
+    job = { ...job, ...buildReassessmentRevisionPatch(job, hold, reassessmentReason(job)) };
+  } else if (job.diagnosis) {
     job.diagnosis = { ...job.diagnosis, stale: true, staleReason: 'NEW_TEST_EVIDENCE', staleAt: recordedAt };
   }
   if (job.unverifiedDiagnosis?.state === 'UNVERIFIED_DIAGNOSIS') {
@@ -554,7 +561,7 @@ async function persistRecordedEvidence(jobId, evidence, shopId = '') {
     };
   }
   job.status = 'TESTING';
-  job.updatedAt = recordedAt;
+  job.updatedAt = hold ? job.diagnosis.recordedAt : recordedAt;
   try {
     job = await persist(job, shopId, { requireDurable: true });
     return { job, saved: entries, reused };
@@ -568,11 +575,15 @@ async function persistRecordedEvidence(jobId, evidence, shopId = '') {
   }
 }
 
-async function addTest(jobId, test = {}, shopId = '') {
+async function persistSingleEvidence(jobId, test = {}, shopId = '') {
   const item = normalizeRecordedTest(test);
   // Without a client id this is a new observation, not a retry identity.
   if (!item.id) item.id = crypto.randomUUID();
-  const result = await persistRecordedEvidence(jobId, [item], shopId);
+  return persistRecordedEvidence(jobId, [item], shopId);
+}
+
+async function addTest(jobId, test = {}, shopId = '') {
+  const result = await persistSingleEvidence(jobId, test, shopId);
   return result ? result.saved[0] || result.reused[0] : null;
 }
 
@@ -782,6 +793,7 @@ module.exports = {
   recordDiagnosisFailure,
   recordUnverifiedDiagnosis,
   addTest,
+  persistSingleEvidence,
   normalizeRecordedTest,
   evidenceFingerprint,
   persistRecordedEvidence,

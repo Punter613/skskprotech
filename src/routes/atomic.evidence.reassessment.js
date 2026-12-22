@@ -99,7 +99,7 @@ router.post('/:id/tests/batch', async (req, res) => {
       evidenceReusedCount: result.reused.length,
       tests: result.saved,
       reusedTests: result.reused,
-      diagnosisStale: result.saved.length > 0
+      diagnosisStale: result.job.diagnosis?.stale === true
     });
   } catch (error) {
     return sendError(req, res, error);

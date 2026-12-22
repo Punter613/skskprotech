@@ -857,3 +857,44 @@ test('S1: new critical reassessment evidence persists a safety-only hold without
     assert.equal((await post(base, '/api/estimateHeuristic', {jobId:id})).status, 409);
   });
 });
+
+for (const route of ['tests', 'tests/batch']) {
+  test('S1: standalone ' + route + ' records the observation and safety hold atomically', async () => {
+    await withServer(async base => {
+      const diagnosed = await post(base, '/api/diagnose', fixture);
+      assert.equal(diagnosed.status, 200);
+      const id = diagnosed.body.jobId;
+      const path = '/api/jobs/' + id;
+      assert.equal((await post(base,path + '/unverified-diagnosis',{})).status,200);
+      const before = (await get(base,path)).body.job;
+      const calls = aiCalls;
+      const item = {id:'standalone-critical',name:'Stationary brake inspection',
+        result:'Brake pedal sinks to floor', evidenceRole:'CONFIRMS',confirmedFault:'Brake hydraulic fault'};
+      const payload = route === 'tests' ? item : {evidence:[item]};
+      const saved = await post(base,path + '/' + route,payload);
+      assert.equal(saved.status,201,JSON.stringify(saved.body));
+      assert.equal(saved.body.safetyDisposition,'DO_NOT_DRIVE');
+      const held = (await get(base,path)).body.job;
+      assert.equal(held.revision,before.revision+1,'hold and evidence must be one revision-checked commit');
+      assert.equal(held.tests.length,1);
+      assert.equal(held.tests[0].id,item.id);
+      assert.equal(held.status,'TESTING');
+      assert.equal(held.diagnosis.revision,before.diagnosis.revision+1);
+      assert.equal(held.diagnosis.result.driveDisposition,'DO_NOT_DRIVE');
+      assert.equal(held.diagnosis.result.diagnosisGenerated,false);
+      assert.equal(held.diagnosis.result.primaryCause,'');
+      assert.equal(held.diagnosis.result.safetyAuthority,'DETERMINISTIC_REPORTED_HOLD');
+      assert.equal(held.unverifiedDiagnosis.stale,true);
+      assert.equal(aiCalls,calls);
+      const retry = await post(base,path + '/' + route,payload);
+      assert.ok([200,201].includes(retry.status));
+      assert.equal(retry.body.safetyDisposition,'DO_NOT_DRIVE');
+      assert.deepEqual((await get(base,path)).body.job,held);
+      assert.equal((await post(base,path+'/verify',{confirmed:true,confirmedCause:'Brake hydraulic fault',
+        conclusion:'Stationary inspection',evidenceTestIds:[item.id]})).status,409);
+      assert.equal((await post(base,'/api/estimateHeuristic',{jobId:id})).status,409);
+      assert.deepEqual((await get(base,path)).body.job,held);
+      assert.equal(aiCalls,calls);
+    });
+  });
+}
