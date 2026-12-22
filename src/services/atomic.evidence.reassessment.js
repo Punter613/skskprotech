@@ -16,10 +16,8 @@ const {
   reassessDiagnosis,
   lockReassessmentSafety,
   hasPersistedSafetyHold,
-  jobDtcEvidence,
-  trustedJobDtcs
+  buildReassessmentRevisionPatch
 } = require('./diagnostic.reassessment');
-const { publicDtcEvidence, summarizeDtcProvenance } = require('../core/evidence/dtc.provenance');
 
 const MAX_ATOMIC_EVIDENCE_ITEMS = 20;
 const jobMutationQueues = new Map();
@@ -71,7 +69,6 @@ async function persistEvidenceBatch(jobId, evidence = [], shopId = '') {
 }
 
 async function applyReassessment(jobId, current, reason, reassessDiagnosisFn, shopId = '') {
-  const provenanceRefreshRequired = needsDtcProvenanceReassessment(current);
   // Apply the existing deterministic safety policy before the provider.
   // A held case has no candidate to generate; quota must not suppress a hold.
   const hold = lockReassessmentSafety(current, null);
@@ -79,46 +76,8 @@ async function applyReassessment(jobId, current, reason, reassessDiagnosisFn, sh
   if (!candidate) throw new Error('Diagnostic reassessment produced no replacement diagnosis');
   const reassessed = hold || lockReassessmentSafety(current, candidate);
 
-  const previousDiagnosis = current.diagnosis;
-  const revision = Math.max(1, Number(previousDiagnosis.revision) || 1) + 1;
-  const migrationRecords = provenanceRefreshRequired ? jobDtcEvidence(current) : null;
-  const migratedEvidencePacket = provenanceRefreshRequired
-    ? {
-        ...(previousDiagnosis.evidencePacket || {}),
-        schemaVersion: 2,
-        dtcs: trustedJobDtcs(current),
-        dtcProvenance: summarizeDtcProvenance(migrationRecords)
-      }
-    : previousDiagnosis.evidencePacket;
-  // A reassessment must be chronologically newer than every evidence item it consumed.
-  // The evidence saver may intentionally assign timestamps 1ms after the prior
-  // diagnosis, so Date.now() alone can still land on or before that evidence on
-  // a fast runner. Force the replacement diagnosis past the latest persisted test.
-  const latestEvidenceMs = Math.max(0, ...(current.tests || []).map(test => Date.parse(test?.recordedAt || '') || 0));
-  const previousDiagnosisMs = Date.parse(previousDiagnosis?.recordedAt || '') || 0;
-  const reassessedAt = new Date(Math.max(Date.now(), latestEvidenceMs + 1, previousDiagnosisMs + 1)).toISOString();
-
-  return patchJob(jobId, {
-    ...(provenanceRefreshRequired ? {
-      intake: {
-        ...(current.intake || {}),
-        dtcEvidence: publicDtcEvidence(migrationRecords),
-        obdCodes: trustedJobDtcs(current)
-      }
-    } : {}),
-    diagnosisHistory: [...(current.diagnosisHistory || []), previousDiagnosis],
-    diagnosis: {
-      ...previousDiagnosis,
-      evidencePacket: migratedEvidencePacket,
-      result: reassessed,
-      revision,
-      reassessmentReason: reason || reassessed.reassessment?.reason || 'REASSESSMENT',
-      recordedAt: reassessedAt,
-      stale: false,
-      staleReason: null,
-      staleAt: null
-    }
-  }, shopId, { expectedRevision: Number(current?.revision) || 0, requireDurable: hasPersistedSafetyHold(reassessed) });
+  return patchJob(jobId, buildReassessmentRevisionPatch(current, reassessed, reason), shopId,
+    { expectedRevision: Number(current?.revision) || 0, requireDurable: hasPersistedSafetyHold(reassessed) });
 }
 
 function failClosedAfterEvidence(error, saveResult, reason) {
@@ -182,7 +141,7 @@ async function atomicUnverifiedDiagnosis(jobId, evidence = [], options = {}, sho
         evidenceSaved: saveResult.saved.length > 0,
         evidenceSavedCount: saveResult.saved.length, evidenceReusedCount: saveResult.reused.length,
         savedEvidence: saveResult.saved, reusedEvidence: saveResult.reused,
-        diagnosisStale: current.diagnosis?.stale === true, reassessmentReason: reason
+        diagnosisStale: current.diagnosis?.stale === true, reassessmentReason: reason || current.diagnosis?.reassessmentReason || null
       });
     }
 

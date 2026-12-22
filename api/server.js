@@ -291,7 +291,9 @@ if (process.env.IS_PULL_REQUEST === 'true') {
         jobId,
         customer: { name: 'RUNTIME CANARY' },
         vehicle: { year: 2020, make: 'KIA', model: 'Optima', engine: '2.4L' },
-        customerStates: ['Flashing check-engine light after driving through standing water'],
+        // This is the normal VERIFY control, not the critical-symptom canary.
+        // A flashing MIL would correctly lock it during evidence persistence.
+        customerStates: ['Steady check-engine light after driving through standing water'],
         mechanicNotices: ['Engine currently runs smoothly'],
         obdCodes: ['P1326']
       }, shopId);

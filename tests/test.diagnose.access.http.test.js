@@ -195,3 +195,14 @@ test('repeated preview canary invocations create distinct jobs without overwriti
   assert.equal((await getJob(second, 'test-canary')).customer.name, 'second canary');
   await assert.rejects(createJob({ jobId: first }, 'test-canary'), { code: 'JOB_REVISION_CONFLICT' });
 });
+
+test('normal preview verification fixture is not a reported critical symptom; flashing MIL still holds', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../api/server.js'), 'utf8');
+  const start = source.indexOf("app.get('/health/preview-unverified-diagnosis'");
+  assert.ok(start >= 0);
+  const fixture = source.slice(start).match(/customerStates: (\[[^\]]+\])/);
+  assert.ok(fixture);
+  const { detectCriticalSafety } = require('../src/core/orchestrator/reported.safety');
+  assert.equal(detectCriticalSafety(vm.runInNewContext(fixture[1])).triggered, false);
+  assert.equal(detectCriticalSafety(['Flashing check-engine light after driving through standing water']).triggered, true);
+});

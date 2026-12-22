@@ -1,11 +1,12 @@
 const express = require('express');
 const router = express.Router();
-const { getJob, patchJob, addTest, verifyJob, recordUnverifiedDiagnosis } = require('../services/job.lifecycle');
+const { getJob, patchJob, persistSingleEvidence, verifyJob, recordUnverifiedDiagnosis } = require('../services/job.lifecycle');
 const {
   hasNewEvidenceSinceDiagnosis,
   needsDtcProvenanceReassessment,
   reassessmentReason,
   reassessDiagnosis,
+  hasPersistedSafetyHold,
   jobDtcEvidence,
   trustedJobDtcs
 } = require('../services/diagnostic.reassessment');
@@ -124,11 +125,17 @@ router.post('/:id/unverified-diagnosis', async (req, res) => {
 
 router.post('/:id/tests', async (req, res) => {
   try {
-    const test = await addTest(req.params.id, req.body || {}, req.shopId);
-    if (!test) return res.status(404).json({ success: false, error: 'Job not found' });
-    return res.status(201).json({ success: true, jobId: req.params.id, status: 'TESTING', test });
+    const result = await persistSingleEvidence(req.params.id, req.body || {}, req.shopId);
+    if (!result) return res.status(404).json({ success: false, error: 'Job not found' });
+    const test = result.saved[0] || result.reused[0];
+    const safetyDisposition = hasPersistedSafetyHold(result.job.diagnosis?.result) ? 'DO_NOT_DRIVE' : 'NO_RECORDED_HOLD';
+    return res.status(201).json({ success: true, jobId: req.params.id, status: 'TESTING', test, safetyDisposition });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message, jobId: req.params.id });
+    // A failed acknowledgement can follow a committed write. Read back only
+    // the caller's persisted restriction; an absent read is never clearance.
+    const committed = await getJob(req.params.id, req.shopId, { fresh: true }).catch(() => null);
+    const hold = hasPersistedSafetyHold(committed?.diagnosis?.result) ? { safetyDisposition: 'DO_NOT_DRIVE' } : {};
+    return res.status(409).json({ success: false, error: err.message, jobId: req.params.id, ...hold });
   }
 });
 

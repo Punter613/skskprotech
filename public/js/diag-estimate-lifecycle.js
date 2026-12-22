@@ -38,7 +38,7 @@
       body: JSON.stringify(payload)
     });
     const data = await readBody(res);
-    if (!res.ok) { const e = new Error(data.error || `Request failed (${res.status})`); e.status = res.status; e.code = data.code; throw e; }
+    if (!res.ok) { const e = new Error(data.error || `Request failed (${res.status})`); e.status = res.status; e.code = data.code; e.data = data; throw e; }
     return data;
   }
 
@@ -119,7 +119,7 @@
     let pendingTest = null;
     let lastRecorded = null;
     recordButton?.addEventListener('click', async () => {
-      if (recordButton.disabled) return;
+      if (recordButton.disabled || getSession(ACTIVE_JOB_KEY) !== jobId) return;
       const name = (byId('skskTestName')?.value || '').trim();
       const testResult = (byId('skskTestResult')?.value || '').trim();
       const status = byId('skskVerifyStatus');
@@ -146,11 +146,13 @@
       };
       recordButton.disabled = true;
       try {
-        await postJson(`${API_BASE}/api/jobs/${encodeURIComponent(jobId)}/tests`, {
+        const data = await postJson(`${API_BASE}/api/jobs/${encodeURIComponent(jobId)}/tests`, {
           id: pendingTest.id, name,
           result: testResult,
           notes: 'Recorded from ProTech diagnosis verification gate'
         });
+        if (getSession(ACTIVE_JOB_KEY) !== jobId) return;
+        if (data.safetyDisposition === 'DO_NOT_DRIVE') { showSafetyOnly(card); return; }
         lastRecorded = signature;
         pendingTest = null;
         if (status) {
@@ -159,6 +161,8 @@
         }
         if (byId('skskVerifyFault')) byId('skskVerifyFault').disabled = false;
       } catch (err) {
+        if (getSession(ACTIVE_JOB_KEY) !== jobId) return;
+        if (err.data?.safetyDisposition === 'DO_NOT_DRIVE') { showSafetyOnly(card); return; }
         if (status) {
           status.className = 'status-simple error';
           status.textContent = err.message;
@@ -169,6 +173,7 @@
     });
 
     byId('skskVerifyFault')?.addEventListener('click', async () => {
+      if (safetyHeld || getSession(ACTIVE_JOB_KEY) !== jobId || recordButton.disabled) return;
       const confirmedCause = (byId('skskConfirmedCause')?.value || '').trim();
       const conclusion = (byId('skskTestResult')?.value || '').trim();
       const status = byId('skskVerifyStatus');
@@ -187,6 +192,7 @@
           conclusion,
           notes: 'Explicit mechanic verification from ProTech UI'
         });
+        if (safetyHeld || getSession(ACTIVE_JOB_KEY) !== jobId) return;
         if (data.status !== 'VERIFIED') throw new Error('Job did not enter VERIFIED state.');
 
         setSession(VERIFIED_JOB_KEY, jobId);

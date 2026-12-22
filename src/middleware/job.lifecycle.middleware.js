@@ -217,8 +217,9 @@ async function diagnosisLifecycle(req, res, next) {
     wrapJson(res, async originalPayload => {
       const payload = await applyDiagnosisConfigurationBoundary(req, originalPayload);
       if (payload?.success && payload?.result) {
-        await recordDiagnosis(job.jobId, payload.result, payload.traceLog || null, req.shopId);
-        const persisted = await getJob(job.jobId, req.shopId);
+        // Do not overwrite evidence (including a newly committed hold) that
+        // arrived while the initial provider request was in flight.
+        const persisted = await recordDiagnosis(job.jobId, payload.result, payload.traceLog || null, req.shopId, { expectedRevision: job.revision });
         const evidencePacket = packetFromDiagnosisRequest(req, payload);
         await patchJob(job.jobId, {
           intake: {
@@ -230,7 +231,7 @@ async function diagnosisLifecycle(req, res, next) {
         }, req.shopId, { expectedRevision: Number(persisted?.revision) || 0 });
         return { ...payload, jobId: job.jobId, invoiceNumber: job.jobId };
       }
-      await recordDiagnosisFailure(job.jobId, payload?.details || payload?.error || 'Diagnosis failed', req.shopId);
+      await recordDiagnosisFailure(job.jobId, payload?.details || payload?.error || 'Diagnosis failed', req.shopId, { expectedRevision: job.revision });
       return { ...payload, jobId: job.jobId, invoiceNumber: job.jobId };
     });
     next();
