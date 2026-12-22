@@ -18,7 +18,7 @@ test('New Job requires two taps and clears previous vehicle and evidence fields'
     if (!elements.has(id)) elements.set(id, {value:'OLD',textContent:'OLD',innerHTML:'OLD',hidden:false,addEventListener(){},dataset:{aiTranslation:'OLD',aiKeywords:'OLD',aiTranslated:'1'}});
     return elements.get(id);
   };
-  const ctx = { $:get, vehicleEpoch:0, diagnosisVehicleKey:'OLD', hideInstallInvite(){}, renderVerifyEvidence(){}, setStatus(){}, stage(){} };
+  const ctx = { $:get, diagnosisIntent:null, diagnosisInFlight:false, diagnosisRetryLabel:()=>'🔍 Run Diagnosis', vehicleEpoch:0, diagnosisVehicleKey:'OLD', hideInstallInvite(){}, renderVerifyEvidence(){}, setStatus(){}, stage(){} };
   ctx.document = {querySelectorAll(){return []}};
   vm.runInNewContext(resetBlock[0], ctx);
   get('newJob').onclick();

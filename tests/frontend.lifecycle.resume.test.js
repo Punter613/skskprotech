@@ -47,7 +47,7 @@ function harness() {
   const sessionStorage = storageSpy(writes, 'sessionStorage');
   const requests = [];
   const context = vm.createContext({
-    navigator: {}, location: { hostname: 'localhost' }, AbortController, AbortSignal, setTimeout, clearTimeout, localStorage, sessionStorage,
+    navigator: {}, location: { hostname: 'localhost' }, crypto: { randomUUID: () => require('node:crypto').randomUUID() }, AbortController, AbortSignal, setTimeout, clearTimeout, localStorage, sessionStorage,
     window: { navigator: {}, location: { href: '' }, addEventListener() {}, scrollTo() {}, localStorage, sessionStorage },
     document: { getElementById: get, querySelector: () => null, querySelectorAll: selector => selectors[selector] || [], createElement: () => ({style:{}}) },
     SKSKAuth: {
@@ -596,4 +596,88 @@ test('S1: standalone evidence acknowledgement cannot advance Verify after a new 
   assert.equal(h.run('safetyLifecycleId'),job.jobId);
   assert.equal(h.run('jobId'),null);
   assert.equal(h.get('verifyCard').hidden,true);
+});
+
+// B1 diagnostic browser idempotency (#366): an ambiguous Diagnose outcome is
+// retried with the same request ID and exact intake; the server's existing
+// lifecycle (HTTP 409) is surfaced for Resume Job without any provider rerun,
+// automatic resume, or hold release.
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const KEYED_ID = 'SKSK-D-' + '0123456789ABCDEF'.repeat(2);
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('ambiguous diagnosis failure is retried with the same request ID and exact original intake', async () => {
+  const { h } = await resumeHeldJob();
+  const first = await retryAfterClearTriage(h);
+  const original = h.requests[2].body;
+  assert.match(original.requestId, UUID_V4);
+  h.requests[2].fail(new Error('network offline'));
+  await first.pending;
+  assert.equal(h.get('safetyLock').hidden, false, 'an ambiguous failure never releases the hold');
+  assert.equal(h.get('diag').textContent, '🔁 Retry Same Diagnosis');
+
+  const retry = h.run("$('diag').onclick()");
+  h.requests[3].respond({ success: true, triggered: false });
+  await settle();
+  assert.equal(h.requests[4].url, '/api/diagnose');
+  assert.deepEqual(h.requests[4].body, original, 'retry resends the identical keyed body');
+  h.requests[4].respond({ success: false, code: 'DIAGNOSIS_CREATION_ALREADY_EXISTS', jobId: KEYED_ID,
+    status: 'DIAG_FAILED', safetyDisposition: 'NO_RECORDED_HOLD', error: 'exists' }, 409);
+  await retry;
+  assert.equal(h.requests.length, 5, 'recovery makes no provider, offline or resume request');
+  assert.equal(h.get('safetyLock').hidden, false, 'NO_RECORDED_HOLD cannot release a prior hold');
+  assert.match(h.get('diagStatus').textContent, /^DO NOT DRIVE — this request already created SKSK-D-/);
+  assert.equal(h.get('resumeJobId').value, KEYED_ID);
+  assert.equal(h.get('diag').textContent, '🔍 Run Diagnosis', 'the recovered intention is retired');
+});
+
+test('409 recovery with a recorded hold locks the page to safety only and points at Resume Job', async () => {
+  const h = harness();
+  h.get('vin').value = '1FTFW1E50PFA00000';
+  h.get('make').value = 'Ford';
+  const pending = h.run("$('diag').onclick()");
+  await settle();
+  assert.equal(h.requests[0].url, '/api/diagnose');
+  assert.match(h.requests[0].body.requestId, UUID_V4);
+  h.requests[0].respond({ success: false, code: 'DIAGNOSIS_CREATION_ALREADY_EXISTS', jobId: KEYED_ID, status: 'TESTING',
+    safetyDisposition: 'DO_NOT_DRIVE', safetyWarning: 'DO NOT DRIVE. No clearance is recorded.', error: 'exists' }, 409);
+  await pending;
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.get('safetyLock').hidden, false);
+  assert.equal(h.get('safetyLockText').textContent, 'DO NOT DRIVE. No clearance is recorded.');
+  assert.equal(h.run('jobId'), null, 'no actionable job until the operator resumes it');
+  assert.equal(h.run('safetyLifecycleId'), KEYED_ID);
+  assert.equal(h.get('resumeJobId').value, KEYED_ID);
+  assert.equal(h.get('jobBadge').textContent, 'SAFETY ONLY');
+});
+
+test('changed intake cannot replace an unresolved diagnosis request', async () => {
+  const h = harness();
+  h.get('vin').value = '1FTFW1E50PFA00000';
+  const pending = h.run("$('diag').onclick()");
+  await settle();
+  h.requests[0].respond({ success: false, error: 'Persistent job storage is unavailable', code: 'PERSISTENCE_WRITE_FAILED' }, 503);
+  await pending;
+  h.get('mileage').value = '120000';
+  await h.run("$('diag').onclick()");
+  assert.equal(h.requests.length, 1, 'no second creation with a different intake');
+  assert.match(h.get('diagStatus').textContent, /previous diagnosis request may already have created a job/);
+  h.get('mileage').value = '';
+  const retry = h.run("$('diag').onclick()");
+  await settle();
+  assert.equal(h.requests[1].body.requestId, h.requests[0].body.requestId);
+  h.requests[1].respond({ success: true, jobId: KEYED_ID, result: { diagnosisGenerated: true, primaryCause: 'Candidate', recommendedTests: ['Stationary check'] } });
+  await retry;
+  assert.equal(h.run('jobId'), KEYED_ID);
+  assert.equal(h.get('diag').textContent, '🔍 Run Diagnosis');
+});
+
+test('diagnosis intention is never written to browser storage', async () => {
+  const h = harness();
+  h.get('vin').value = '1FTFW1E50PFA00000';
+  const pending = h.run("$('diag').onclick()");
+  await settle();
+  h.requests[0].fail(new Error('network offline'));
+  await pending;
+  assert.deepEqual(h.writes, []);
 });

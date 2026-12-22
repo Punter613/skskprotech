@@ -91,3 +91,34 @@ A recorded failed diagnosis remains DIAG_FAILED on replay. The existing
 revision-guarded two-write diagnosis/evidence-packet completion remains separate.
 Guest, existing unkeyed clients, return-visit creation and browser adoption
 remain separate; hosted multi-process validation is outstanding.
+
+## Browser Diagnose retry and recovery (lifecycle page)
+
+The default lifecycle page (`public/lifecycle.html`) now opts every Run Diagnosis
+into keyed initial creation. Each deliberate diagnosis gets a
+`crypto.randomUUID()` requestId; there is no insecure fallback, and a browser
+without secure UUID generation cannot run keyed diagnosis. The exact submitted
+intake and its key live only in the current page's memory, never in browser
+storage.
+
+An ambiguous outcome (no response, the 12-minute timeout, 429, or a 5xx that
+does not identify a lifecycle such as a persistence failure) keeps the intention.
+The button becomes Retry Same Diagnosis and resends the identical body and key,
+so a committed insert returns the existing lifecycle instead of a second
+diagnosis. Edited intake cannot silently replace an unresolved request: restore
+the original details, reconcile with Resume Job, or tap Clear / New Job twice to
+discard it (the first tap warns that a job may already exist).
+
+Any response that identifies a lifecycle (success, `PROVIDER_CAPACITY` with its
+recorded failed lifecycle, or 409), or a definite 4xx rejection, retires the
+intention. HTTP 409 `DIAGNOSIS_CREATION_ALREADY_EXISTS` with a keyed `SKSK-D-`
+identity is recovery, not a diagnosis: the page fills Resume Job with that
+lifecycle and makes no provider, offline or resume request. A recorded
+`DO_NOT_DRIVE`, or any disposition other than an explicit `NO_RECORDED_HOLD`,
+locks the page to safety only. `NO_RECORDED_HOLD` never clears an existing hold
+and never means safe to drive. Resume Job then reads the persisted state.
+
+Scope: same page, same shop, with the keyed backend from #365 deployed. The
+Command Center diagnose path (`public/index.html` with
+`public/js/diag-estimate-lifecycle.js`), guest diagnose, return-visit creation,
+cross-reload/tab recovery and hosted multi-process validation remain separate.
