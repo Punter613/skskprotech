@@ -109,3 +109,9 @@ Clarification prompts ride the advisory tier: they ask the reporter to tell us
 more, give the stop-and-tow condition in plain words, never set DO NOT DRIVE,
 are suppressed under a hold, and state that they are not a driving hold and do
 not mean the vehicle is safe.
+
+#376 (Muse's #375 probe): a severity word before the noun ("severe/bad/violent
+wheel wobble", "bad front wheel shake") or a severe shake ("wheel shaking
+badly") holds as `wheelLoss`. A plain "wheel shaking" or "shakes at 60" joins
+the `wheelWobble` advisory. A steering-wheel shake is not matched: it's a
+steering vibration report and is left for owner review.

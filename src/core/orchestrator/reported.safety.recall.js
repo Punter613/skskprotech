@@ -41,6 +41,9 @@ const rules = [
   ['tireStructure', /\bbulging\s+(?:tire|tyre|sidewall)\b|\bblown\s+(?:out\s+)?(?:tire|tyre)\b|\b(?:tire|tyre)\s+(?:just\s+)?blew(?:\s+out)?\b|\btread\s+(?:(?:is|was)\s+)?coming\s+apart\b|\b(?:(?:tire|tyre)\s+)belts?\s+(?:(?:has|is|was)\s+)?separat(?:ed|ing)\b|\bbelts?\s+(?:(?:has|is|was)\s+)?separat(?:ed|ing)\s+(?:in|inside)\s+(?:the\s+|my\s+|a\s+)?(?:tire|tyre)\b/gi],
   ['exhaustCabin', /\bexhaust\s+(?:smell|fumes|odou?r)\s+(?:inside|in\s+(?:the\s+)?(?:car|cabin|truck|vehicle))\b|\b(?:co|carbon\s+monoxide)\s+(?:detector|alarm)\s+(?:is\s+)?(?:going\s+off|went\s+off|beeping|alarming)\s+in\s+(?:the\s+|my\s+)?(?:car|truck|vehicle|cabin)\b/gi],
   ['suspensionSeparation', /\bbroken\s+(?:tie[ -]rod(?:\s+end)?|ball\s+joint|control\s+arm)\b/gi],
+  // #376 (Muse probe, Dec 22 2026): a severity word before the noun, and a
+  // severe wheel shake, hold like "wobbling badly" already does.
+  ['wheelLoss', /\b(?:severe|severely|bad|badly|violent|violently|heavy|serious|extreme|major)\s+(?:(?:front|rear|left|right)\s+)?(?<!steering\s)(?:wheel|tire|tyre)\s+(?:wobble|wobbling|shake|shaking|shimmy)\b|\b(?<!steering\s)(?:wheel|tire|tyre)s?\s+(?:(?:is|are|was|were|keeps?|started)\s+)?(?:shak(?:e|es|ing)|shook)\s+(?:(?:so|really|very)\s+)?(?:badly|severely|violently|hard)\b/gi],
   // #375 (owner ruling Brian, Dec 22 2026): brake fade and a burning smell
   // with smoke are DO NOT DRIVE.
   ['sinkingBrake', /\bbrakes?\s+(?:(?:is|are|keep|keeps|started|start)\s+)?(?:to\s+)?(?:fade|fades|fading|faded)\b|\bbrake\s+fade\b|\bbrake\s+pedal\s+(?:is\s+|was\s+)?to\s+the\s+floor\b/gi],
@@ -67,7 +70,7 @@ const advisoryRules = [
   // #375 (owner ruling Brian, Dec 22 2026): a wobbling wheel without a
   // severity word is an advisory, while a severe wobble already holds. Bare
   // ambiguous reports ask for clarification and never hold.
-  ['wheelWobble', /\b(?<!steering\s)(?:wheel|tire|tyre)s?\s+(?:(?:is|are|was|were|keeps?|started)\s+)?(?:wobbl(?:e|es|ing|ed)|wobbly)\b|\bwobbl(?:y|ing)\s+(?:wheel|tire|tyre)s?\b/gi],
+  ['wheelWobble', /\b(?<!steering\s)(?:wheel|tire|tyre)s?\s+(?:(?:is|are|was|were|keeps?|started)\s+)?(?:wobbl(?:e|es|ing|ed)|wobbly|shak(?:e|es|ing)|shook)\b|\bwobbl(?:y|ing)\s+(?:wheel|tire|tyre)s?\b/gi],
   ['clarifyFire', /^\s*(?:(?:there\s+(?:is|was)\s+(?:a\s+)?)|(?:it\s+)?)?fire\s*$/gi],
   ['clarifyBrakesStopped', /\bbrakes?\s+(?:just\s+)?stopped\b(?!\s+(?:working|squeal|squeak|squeaking|squealing|making|grinding|the\s+noise|noise))/gi],
   ['clarifyPedalFloor', /\b(?<!(?:gas|accelerator|throttle|clutch|brake)\s)pedal\s+(?:is\s+|was\s+)?to\s+the\s+floor\b/gi],

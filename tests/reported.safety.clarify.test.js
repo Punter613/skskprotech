@@ -47,3 +47,20 @@ test('#375 a hold suppresses wobble and clarification prompts',()=>{
   assert.deepEqual(detectSafetyAdvisories([phrase]),[],phrase);
  }
 });
+
+// #376: Muse's #375 probe found word-order gaps for a severe wobble or shake.
+test('#376 a severity word before the noun, or a severe shake, holds as wheelLoss',()=>{
+ for(const phrase of ['severe wheel wobble','bad wheel wobble','violent wheel wobble','bad front wheel shake','wheel shaking badly','wheel wobbling badly']){
+  const {r,classes:actual}=classes(phrase);
+  assert.deepEqual(actual,['wheelLoss'],phrase);
+  assert.equal(criticalSafetyResult(r).driveDisposition,'DO_NOT_DRIVE',phrase);
+ }
+});
+test('#376 a shake or wobble without severity stays an advisory; controls stay clear',()=>{
+ for(const phrase of ['front wheel wobbling at speed','wheel shaking','wheel shakes at 60']){
+  assert.equal(detectCriticalSafety([phrase]).triggered,false,phrase);
+  assert.deepEqual(detectSafetyAdvisories([phrase]).map(a=>a.class),['wheelWobble'],phrase);
+ }
+ for(const phrase of ['steering wheel shakes','no bad wheel wobble','wheel shaking badly last year and repaired','bad wheel bearing','severe wheel bearing noise'])
+  assert.equal(detectCriticalSafety([phrase]).triggered,false,phrase);
+});
