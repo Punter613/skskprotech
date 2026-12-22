@@ -37,6 +37,8 @@ function loadLifecycle(supabase, requirePersistence = Boolean(supabase)) {
 function statefulSupabase() {
   const rows = new Map();
   let failNextWrite = false;
+  let failNextInsert = false;
+  let loseNextInsertResponse = false;
   let failOnUpdate = null;
   let failNextRead = false;
   let loseNextResponse = false;
@@ -45,6 +47,8 @@ function statefulSupabase() {
     rows,
     updates,
     failNextWrite() { failNextWrite = true; },
+    failNextInsert() { failNextInsert = true; },
+    loseNextInsertResponse() { loseNextInsertResponse = true; },
     failOnUpdate(number) { failOnUpdate = number; },
     failNextRead() { failNextRead = true; },
     loseNextResponse() { loseNextResponse = true; },
@@ -52,8 +56,10 @@ function statefulSupabase() {
       assert.equal(table, 'service_jobs');
       return {
         async insert(row) {
+          if (failNextInsert) { failNextInsert = false; return { error: { message: 'simulated insert outage' } }; }
           if (rows.has(row.job_id)) return { error: { code: '23505', message: 'duplicate key' } };
           rows.set(row.job_id, JSON.parse(JSON.stringify(row)));
+          if (loseNextInsertResponse) { loseNextInsertResponse = false; return { error: { message: 'insert committed but response lost' } }; }
           return { error: null };
         },
         update(row) {
@@ -818,5 +824,38 @@ test('S1: delayed initial diagnosis or failure cannot overwrite concurrently rec
     await assert.rejects(ctx.lifecycle.recordDiagnosis(job.jobId,{primaryCause:'Ignition fault',probability:[]},null,VERIFY_SHOP,options),{code:'JOB_REVISION_CONFLICT'});
     await assert.rejects(ctx.lifecycle.recordDiagnosisFailure(job.jobId,'Provider capacity',VERIFY_SHOP,options),{code:'JOB_REVISION_CONFLICT'});
     assert.deepEqual(await ctx.lifecycle.getJob(job.jobId,VERIFY_SHOP),held);
+  } finally {ctx.restore();}
+});
+
+test('S1 return-visit first durable insert carries the restriction from fresh prior state; no partial child or memory fallback',async()=>{
+  const db=statefulSupabase();
+  const ctx=loadLifecycle(db,false);
+  try {
+    const prior=await ctx.lifecycle.createJob(intake,VERIFY_SHOP);
+    await ctx.lifecycle.addTest(prior.jobId,{id:'critical-prior',name:'Brake inspection',result:'Brake pedal sinks to floor'},VERIFY_SHOP);
+    const stored=copy(db.rows.get(prior.jobId).payload);
+    // A stale process cache must not be used to decide the prior restriction.
+    global.__jobs[VERIFY_SHOP+'::'+prior.jobId]=copy(prior);
+    assert.equal((await ctx.lifecycle.getJob(prior.jobId,VERIFY_SHOP)).diagnosis,null);
+    const create=()=>ctx.lifecycle.createReturnVisit(prior.jobId,{},VERIFY_SHOP);
+    db.failNextRead();
+    await assert.rejects(create(),{code:'PERSISTENCE_READ_FAILED'});
+    assert.equal(db.rows.size,1);
+    db.failNextInsert();
+    await assert.rejects(create(),{code:'PERSISTENCE_WRITE_FAILED'});
+    assert.equal(db.rows.size,1);
+    assert.equal(Object.keys(global.__jobs).length,1);
+    const n=db.updates.length;
+    db.loseNextInsertResponse();
+    await assert.rejects(create(),{code:'PERSISTENCE_WRITE_FAILED'});
+    assert.equal(db.rows.size,2);
+    const child=[...db.rows.values()].map(row=>row.payload).find(j=>j.jobId!==prior.jobId);
+    assert.equal(child.revision,1);
+    assert.equal(child.relationship.priorLifecycleNumber,prior.jobId);
+    assert.equal(child.diagnosis.result.driveDisposition,'DO_NOT_DRIVE');
+    assert.equal(child.diagnosis.inheritedSafetyHold.sourceJobRevision,stored.revision);
+    assert.equal(db.updates.length,n,'child is not patched in a second write');
+    assert.deepEqual(db.rows.get(prior.jobId).payload,stored);
+    assert.equal(await ctx.lifecycle.getJob(child.jobId,'other_shop',{fresh:true}),null);
   } finally {ctx.restore();}
 });

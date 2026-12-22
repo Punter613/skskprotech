@@ -898,3 +898,67 @@ for (const route of ['tests', 'tests/batch']) {
     });
   });
 }
+
+test('S1: explicit return visit carries a prior recorded restriction without old diagnostic or billing authority', async () => {
+  await withServer(async base => {
+    const diagnosed = await post(base, '/api/diagnose', fixture);
+    assert.equal(diagnosed.status,200);
+    const parent = diagnosed.body.jobId;
+    const path = '/api/jobs/' + parent;
+    assert.equal((await post(base,path+'/tests',{id:'prior-critical',name:'Brake inspection',result:'Brake pedal sinks to floor'})).body.safetyDisposition,'DO_NOT_DRIVE');
+    const before = (await get(base,path)).body.job;
+    const calls = aiCalls;
+    const create = id => post(base,'/api/jobs/estimate-center/'+id+'/return-visit',{customerStates:['Routine follow-up'],safetyDisposition:'NO_RECORDED_HOLD'});
+    let response = await create(parent);
+    for (let i=0;i<2;i++) {
+      assert.equal(response.status,201,JSON.stringify(response.body));
+      const id = response.body.jobId;
+      const child = (await get(base,'/api/jobs/'+id)).body.job;
+      assert.equal(child.diagnosis?.result?.driveDisposition,'DO_NOT_DRIVE');
+      assert.equal(response.body.safetyDisposition,'DO_NOT_DRIVE');
+      assert.equal(child.status,'TESTING');
+      assert.equal(child.revision,1,'relationship and restriction must be born together');
+      assert.equal(child.relationship.rootLifecycleNumber,parent);
+      assert.equal(child.diagnosis.result.safetyAuthority,'PRIOR_LIFECYCLE_PRECAUTIONARY_HOLD');
+      assert.equal(child.diagnosis.result.primaryCause,'');
+      assert.equal(child.diagnosis.result.diagnosisGenerated,false);
+      assert.equal(child.diagnosis.result.driveDisposition,'DO_NOT_DRIVE');
+      assert.equal(child.diagnosis.inheritedSafetyHold.priorLifecycleNumber,child.relationship.priorLifecycleNumber);
+      assert.deepEqual(child.tests,[]);
+      assert.equal(child.verification,null);
+      assert.equal(child.estimate,null);
+      assert.equal(child.invoice,null);
+      assert.equal(child.verifiedCase,undefined);
+      assert.equal((await get(base,'/api/jobs/estimate-center/'+id)).body.safetyDisposition,'DO_NOT_DRIVE');
+      const hold = await post(base,'/api/jobs/'+id+'/unverified-diagnosis',{});
+      assert.equal(hold.status,409);
+      assert.equal(hold.body.safetyDisposition,'DO_NOT_DRIVE');
+      assert.equal((await post(base,'/api/jobs/'+id+'/verify',{confirmed:true,confirmedCause:'Brake fault',conclusion:'inspection'})).status,409);
+      assert.equal((await post(base,'/api/estimateHeuristic',{jobId:id})).status,409);
+      if (i===0) response = await create(id);
+    }
+    assert.equal(aiCalls,calls);
+    assert.deepEqual((await get(base,path)).body.job,before);
+  });
+});
+
+test('S1: return visit detects explicitly critical fresh intake, while ordinary independent visit remains clean', async () => {
+  await withServer(async base => {
+    const diagnosed = await post(base,'/api/diagnose',fixture);
+    assert.equal(diagnosed.status,200);
+    const center = '/api/jobs/estimate-center/'+diagnosed.body.jobId+'/return-visit';
+    const calls=aiCalls;
+    const clean = await post(base,center,{customerStates:['Routine maintenance']});
+    assert.equal(clean.status,201);
+    assert.equal((await get(base,'/api/jobs/'+clean.body.jobId)).body.job.diagnosis,null);
+    const held = await post(base,center,{customerStates:['Brake pedal sinks to floor']});
+    assert.equal(held.status,201);
+    const child=(await get(base,'/api/jobs/'+held.body.jobId)).body.job;
+    assert.equal(child.diagnosis?.result?.driveDisposition,'DO_NOT_DRIVE');
+    assert.equal(held.body.safetyDisposition,'DO_NOT_DRIVE');
+    assert.equal(clean.body.safetyDisposition,'NO_RECORDED_HOLD');
+    assert.equal(child.diagnosis.result.safetyAuthority,'DETERMINISTIC_REPORTED_HOLD');
+    assert.equal(child.diagnosis.inheritedSafetyHold,undefined);
+    assert.equal(aiCalls,calls);
+  });
+});

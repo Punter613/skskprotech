@@ -60,7 +60,7 @@ function isSafetyOnlyHoldResult(result = {}) {
   return !!result && typeof result === 'object' && !Array.isArray(result) &&
     ((['DETERMINISTIC_PROVISIONAL_HOLD', 'DETERMINISTIC_REPORTED_HOLD'].includes(result.safetyAuthority) &&
       result.safetyTriage === 'DETERMINISTIC') ||
-     (result.safetyAuthority === 'MODEL_SIGNAL_PRECAUTIONARY_HOLD' && result.safetyTriage === 'PRECAUTIONARY')) &&
+     (['MODEL_SIGNAL_PRECAUTIONARY_HOLD', 'PRIOR_LIFECYCLE_PRECAUTIONARY_HOLD'].includes(result.safetyAuthority) && result.safetyTriage === 'PRECAUTIONARY')) &&
     result.diagnosticStatus === 'SAFETY_TRIAGE_ONLY' &&
     result.diagnosisGenerated === false &&
     result.driveDisposition === 'DO_NOT_DRIVE' &&

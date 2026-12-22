@@ -60,3 +60,26 @@ test('Estimate Center exposes immutable return-visit workflow', () => {
   assert.match(html, /return-visit/);
   assert.match(html, /historical job is never rewritten/i);
 });
+
+test('return visits traverse pre-existing linked history, fail closed for missing or foreign ancestors, and never inherit commercial data',async()=>{
+  global.__jobs={};
+  const {addTest,patchJob}=require('../src/services/job.lifecycle');
+  const root=await createJob({vehicle:{make:'Chevrolet',model:'Malibu'}},'shop-a');
+  await addTest(root.jobId,{id:'critical',name:'Stationary check',result:'Brake pedal sinks to floor'},'shop-a');
+  // Simulate a legacy unheld return visit created before safety propagation.
+  const legacy=await createJob({vehicle:{make:'Chevrolet',model:'Malibu'}},'shop-a');
+  await patchJob(legacy.jobId,{relationship:{type:'RETURN_VISIT',priorLifecycleNumber:root.jobId,rootLifecycleNumber:root.jobId}},'shop-a');
+  const next=await createReturnVisit(legacy.jobId,{},'shop-a');
+  assert.equal(next.diagnosis.result.driveDisposition,'DO_NOT_DRIVE');
+  assert.equal(next.diagnosis.inheritedSafetyHold.sourceLifecycleNumber,root.jobId);
+  assert.equal(next.diagnosis.inheritedSafetyHold.priorLifecycleNumber,legacy.jobId);
+  assert.equal(await createReturnVisit(root.jobId,{},'shop-b'),null);
+  const broken=await createJob({},'shop-b');
+  await patchJob(broken.jobId,{relationship:{type:'RETURN_VISIT',priorLifecycleNumber:root.jobId,rootLifecycleNumber:root.jobId}},'shop-b');
+  const count=Object.keys(global.__jobs).length;
+  await assert.rejects(createReturnVisit(broken.jobId,{},'shop-b'),/safety history could not be resolved/);
+  assert.equal(Object.keys(global.__jobs).length,count);
+  await patchJob(broken.jobId,{relationship:{type:'RETURN_VISIT',priorLifecycleNumber:broken.jobId,rootLifecycleNumber:broken.jobId}},'shop-b');
+  await assert.rejects(createReturnVisit(broken.jobId,{},'shop-b'),/safety history could not be resolved/);
+  assert.equal(Object.keys(global.__jobs).length,count);
+});
