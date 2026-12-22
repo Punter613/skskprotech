@@ -263,7 +263,7 @@ test('legacy final invoice identifiers and billing markers survive retrieval and
   await startAndComplete(jobId, workOrder.workOrderId, 'WOI-001', 'Brake service completed.');
   await startAndComplete(jobId, workOrder.workOrderId, 'WOI-002', 'Alignment completed.');
   const { invoice } = await createFinalInvoice(jobId);
-  const legacy = { ...invoice, invoiceNumber: 'INV-001', documentNumber: 'INV-001' };
+  const legacy = { ...invoice, schemaVersion: 1, invoiceNumber: 'INV-001', documentNumber: 'INV-001' };
   const { invoiceFingerprintPayload } = require('../src/services/final.work.invoice');
   const stable = value => Array.isArray(value) ? value.map(stable) :
     value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])])) : value;
@@ -435,5 +435,53 @@ test('B1: new-format invoice number must match the containing lifecycle even wit
   for (const operation of [getFinalInvoice, createFinalInvoice]) {
     await assert.rejects(operation(jobId), error => error?.code === 'FINAL_INVOICE_INTEGRITY_FAILED');
   }
+  assert.deepEqual(await getJob(jobId), before);
+});
+
+
+test('B1 replay: new invoice fingerprint protects stored request metadata and rejects changed request truth', async () => {
+  resetJobs();
+  const { jobId, workOrder } = await seedCommercialLifecycle('REQUEST-INTEGRITY');
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-001', 'Brake completed.');
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-002', 'Alignment completed.');
+  const payload = { requestId: 'persisted-key', note: 'Original note', recordedBy: 'Desk' };
+  const { invoice } = await createFinalInvoice(jobId, payload);
+  const changed = { ...invoice, request: { ...invoice.request, note: 'Changed after finalization' } };
+  await patchJob(jobId, { invoice: changed });
+  const before = await getJob(jobId);
+  await assert.rejects(getFinalInvoice(jobId), error => error.code === 'FINAL_INVOICE_INTEGRITY_FAILED');
+  await assert.rejects(createFinalInvoice(jobId, payload), error => error.code === 'FINAL_INVOICE_INTEGRITY_FAILED');
+  assert.deepEqual(await getJob(jobId), before);
+  assert.equal(invoice.schemaVersion, 2);
+});
+
+test('B1 replay: established schema-one fingerprint and request metadata remain readable without rewrite', async () => {
+  resetJobs();
+  const { jobId, workOrder } = await seedCommercialLifecycle('REQUEST-LEGACY');
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-001', 'Brake completed.');
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-002', 'Alignment completed.');
+  const payload = { requestId: 'legacy-key', note: 'Original legacy note', recordedBy: 'Desk' };
+  const { invoice } = await createFinalInvoice(jobId, payload);
+  const legacy = { ...invoice, schemaVersion: 1, invoiceNumber: 'INV-001', documentNumber: 'INV-001' };
+  // Independent historical schema-one fingerprint contract: request metadata was excluded.
+  const keys = ['schemaVersion','type','lifecycleNumber','documentNumber','policy','customer','vehicle',
+    'sourceWorkOrders','lineItems','totals','diagnosticTruthBoundary','finalizedAt'];
+  const stable = value => Array.isArray(value) ? value.map(stable) :
+    value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])])) : value;
+  legacy.invoiceFingerprint = require('node:crypto').createHash('sha256')
+    .update(JSON.stringify(stable(Object.fromEntries(keys.map(key => [key, legacy[key]]))))).digest('hex');
+  const job = await getJob(jobId);
+  const marker = billing => ({ ...billing, invoiceNumber: legacy.invoiceNumber, invoiceFingerprint: legacy.invoiceFingerprint });
+  const orders = job.workOrderCenter.workOrders.map(order => ({
+    ...order, billing: marker(order.billing),
+    workItems: order.workItems.map(item => ({ ...item, billing: marker(item.billing) }))
+  }));
+  await patchJob(jobId, { invoice: legacy, workOrderCenter: { ...job.workOrderCenter, workOrders: orders } });
+  const before = await getJob(jobId);
+  assert.deepEqual(await getFinalInvoice(jobId), legacy);
+  assert.deepEqual(await createFinalInvoice(jobId, payload), { created: false, invoice: legacy });
+  assert.deepEqual(await createFinalInvoice(jobId, {}), { created: false, invoice: legacy });
+  await assert.rejects(createFinalInvoice(jobId, { ...payload, note: 'Changed' }),
+    error => error.code === 'FINAL_INVOICE_IDEMPOTENCY_KEY_REUSED');
   assert.deepEqual(await getJob(jobId), before);
 });
