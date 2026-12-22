@@ -11,7 +11,7 @@ const {
   withWorkOrderMutationLock
 } = require('./work.order');
 
-const FINAL_INVOICE_SCHEMA_VERSION = 1;
+const FINAL_INVOICE_SCHEMA_VERSION = 2;
 const FINAL_INVOICE_TYPE = 'FINAL_INVOICE';
 const FINAL_INVOICE_POLICY = 'BILL_COMPLETED_AUTHORIZED_WORK_ONLY';
 const TERMINAL_WORK_ITEM_STATES = new Set(['COMPLETED', 'CANCELLED']);
@@ -50,6 +50,39 @@ function fail(message, code = 'FINAL_INVOICE_CONFLICT', statusCode = 409) {
   return error;
 }
 
+// Keep the existing whitespace normalization contract, but never silently
+// coerce or truncate a key or its request metadata into a different request.
+function normalizeFinalInvoiceRequest(input = {}) {
+  const invalid = () => fail('Invalid Final Invoice request metadata or key aliases.', 'INVALID_FINAL_INVOICE_REQUEST', 400);
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid();
+  const text = (value, max) => {
+    if (value === undefined) return '';
+    if (typeof value !== 'string') throw invalid();
+    const normalized = value.replace(/\s+/g, ' ').trim();
+    if (normalized.length > max) throw invalid();
+    return normalized;
+  };
+  const requestId = text(input.requestId, 160);
+  const alias = text(input.idempotencyKey, 160);
+  if (requestId && alias && requestId !== alias) throw invalid();
+  return {
+    requestId: requestId || alias,
+    recordedBy: text(input.recordedBy, 120),
+    identityVerified: false,
+    note: text(input.note, 800)
+  };
+}
+
+function assertRequestCompatible(invoice, input) {
+  const request = normalizeFinalInvoiceRequest(input);
+  // Only the first successful request owns a key. With no key or a fresh
+  // key, POST retains its existing single-invoice retrieval behavior.
+  if (request.requestId && request.requestId === invoice.request?.requestId &&
+      (request.recordedBy !== invoice.request.recordedBy || request.note !== invoice.request.note)) {
+    throw fail('The Final Invoice request key was already used with different request metadata.', 'FINAL_INVOICE_IDEMPOTENCY_KEY_REUSED');
+  }
+}
+
 function invoiceFingerprintPayload(invoice = {}) {
   return {
     schemaVersion: invoice.schemaVersion,
@@ -63,7 +96,9 @@ function invoiceFingerprintPayload(invoice = {}) {
     lineItems: invoice.lineItems,
     totals: invoice.totals,
     diagnosticTruthBoundary: invoice.diagnosticTruthBoundary,
-    finalizedAt: invoice.finalizedAt
+    finalizedAt: invoice.finalizedAt,
+    // Version one documents retain their exact historical fingerprint.
+    ...(invoice.schemaVersion === 2 ? { request: invoice.request } : {})
   };
 }
 
@@ -80,7 +115,7 @@ function assertInvoiceIntegrity(invoice = {}, lifecycleNumber) {
   if (typeof lifecycleNumber !== 'string' || !lifecycleNumber ||
       invoice.lifecycleNumber !== lifecycleNumber || invoice.jobId !== lifecycleNumber ||
       invoice.status !== 'FINAL' ||
-      (invoice.documentNumber !== 'INV-001' && invoice.documentNumber !== `INV-${lifecycleNumber}`) ||
+      (invoice.documentNumber !== `INV-${lifecycleNumber}` && !(invoice.schemaVersion === 1 && invoice.documentNumber === 'INV-001')) ||
       invoice.total !== invoice.totals?.total) {
     throw fail('Final invoice integrity check failed.', 'FINAL_INVOICE_INTEGRITY_FAILED');
   }
@@ -88,6 +123,19 @@ function assertInvoiceIntegrity(invoice = {}, lifecycleNumber) {
     invoiceCents(invoice.total);
   } catch {
     throw fail('Final invoice integrity check failed.', 'FINAL_INVOICE_INTEGRITY_FAILED');
+  }
+  if (![1, 2].includes(invoice.schemaVersion)) {
+    throw fail('Final invoice integrity check failed.', 'FINAL_INVOICE_INTEGRITY_FAILED');
+  }
+  if (invoice.schemaVersion === 2) {
+    try {
+      const request = normalizeFinalInvoiceRequest(invoice.request);
+      if (!invoice.request || invoice.request.requestId !== request.requestId ||
+          invoice.request.recordedBy !== request.recordedBy || invoice.request.note !== request.note ||
+          invoice.request.identityVerified !== false) throw new Error('Invalid stored request');
+    } catch {
+      throw fail('Final invoice integrity check failed.', 'FINAL_INVOICE_INTEGRITY_FAILED');
+    }
   }
   const actual = fingerprint(invoiceFingerprintPayload(invoice));
   if (!invoice.invoiceFingerprint || actual !== invoice.invoiceFingerprint) {
@@ -262,12 +310,7 @@ function buildFinalInvoice(job, completed, input = {}) {
       policy: 'AUTHORIZATION_AND_COMPLETION_DO_NOT_CREATE_DIAGNOSTIC_PROOF',
       note: 'This invoice proves what was authorized, completed, and billed. Diagnostic verification remains a separate fact recorded on the lifecycle.'
     },
-    request: {
-      requestId: clean(input.requestId || input.idempotencyKey, 160),
-      recordedBy: clean(input.recordedBy, 120),
-      identityVerified: false,
-      note: clean(input.note, 800)
-    },
+    request: normalizeFinalInvoiceRequest(input),
     createdAt: finalizedAt,
     finalizedAt
   };
@@ -360,6 +403,7 @@ async function createFinalInvoice(jobId, input = {}, shopId = '') {
     if (job.invoice) {
       if (job.invoice.type === FINAL_INVOICE_TYPE) {
         assertInvoiceIntegrity(job.invoice, jobId);
+        assertRequestCompatible(job.invoice, input);
         return { created: false, invoice: clone(job.invoice) };
       }
       throw fail('This lifecycle already contains a different invoice record.', 'INVOICE_ALREADY_EXISTS');

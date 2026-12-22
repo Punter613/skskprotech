@@ -1584,7 +1584,7 @@ paths:
       tags:
       - invoice
       summary: Create the final invoice
-      description: Builds the Final Invoice only from Work Order lines that are AUTHORIZED and COMPLETED. A safety-only TESTING lifecycle may settle separately authorized customer-request or preliminary-inspection scope without changing diagnostic stage or clearing the safety hold; verified-repair scope remains subject to the existing diagnostic transition rules. This grants no driving or work clearance. 201 when created, 200 for an intact existing invoice (regardless of retry key). An inconsistent existing invoice returns 409 FINAL_INVOICE_INTEGRITY_FAILED without mutation. Returns JSON; there is no PDF generation.
+      description: Builds the Final Invoice only from Work Order lines that are AUTHORIZED and COMPLETED. A safety-only TESTING lifecycle may settle separately authorized customer-request or preliminary-inspection scope without changing diagnostic stage or clearing the safety hold; verified-repair scope remains subject to the existing diagnostic transition rules. This grants no driving or work clearance. 201 when created, 200 for an intact existing invoice on exact keyed replay or retrieval with no key or a different key. Reusing the original nonempty key with different normalized recordedBy or note returns 409 FINAL_INVOICE_IDEMPOTENCY_KEY_REUSED. Invalid request metadata or conflicting key aliases returns 400 INVALID_FINAL_INVOICE_REQUEST. An inconsistent existing invoice returns 409 FINAL_INVOICE_INTEGRITY_FAILED without mutation. Returns JSON; there is no PDF generation.
       operationId: createFinalInvoice
       security:
       - ShopApiKey: []
@@ -1603,6 +1603,19 @@ paths:
           application/json:
             schema:
               type: object
+              properties:
+                requestId:
+                  type: string
+                  description: Optional lifecycle-scoped original request key, whitespace normalized, maximum 160 normalized characters.
+                idempotencyKey:
+                  type: string
+                  description: Alias of requestId. If both are nonempty they must match after normalization.
+                recordedBy:
+                  type: string
+                  description: Unverified recorder label, whitespace normalized, maximum 120 normalized characters.
+                note:
+                  type: string
+                  description: Optional request note, whitespace normalized, maximum 800 normalized characters.
               additionalProperties: true
       responses:
         '200':
@@ -1644,6 +1657,8 @@ paths:
                 required:
                 - success
                 additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -3457,7 +3472,7 @@ components:
     FinalInvoice:
       type: object
       additionalProperties: true
-      description: Final invoice built only from AUTHORIZED and COMPLETED Work Order lines.
+      description: Final invoice built only from AUTHORIZED and COMPLETED Work Order lines. Schema version 2 includes the normalized request metadata in the fingerprint; existing schema version 1 retains its historical fingerprint.
     IntelligenceStatus:
       type: object
       properties:

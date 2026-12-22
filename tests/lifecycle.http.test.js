@@ -1099,3 +1099,109 @@ test('B1: Final Invoice refuses transplanted or inconsistent records without hid
     assert.equal((await get(base, center)).body.invoice.total, 37.54);
   });
 });
+
+
+test('B1 replay: same invoice key cannot acknowledge conflicting metadata; exact and retrieval replays stay read-only', async () => {
+  await withServer(async base => {
+    const diagnosed = await post(base, '/api/diagnose', { ...fixture, customerStates: ['brake pedal sinks to floor'] });
+    const { path, center } = await prepareInspectionInvoice(base, diagnosed.body.jobId);
+    const original = { requestId: 'invoice-key-1', recordedBy: 'service desk', note: 'Stationary inspection invoice' };
+    const invoicePath = path + '/final-invoice';
+    const badInput = [
+      { requestId: 'one', idempotencyKey: 'two' },
+      { requestId: 42 }, { idempotencyKey: null }, { requestId: 'x'.repeat(161) },
+      { requestId: 'one', note: {} }, { requestId: 'one', recordedBy: 'x'.repeat(121) },
+      { requestId: 'one', note: 'x'.repeat(801) }
+    ];
+    const before = (await get(base, path)).body.job;
+    // Prove conflict after a successful commit independently of input validation.
+    const finalized = await post(base, invoicePath, original);
+    assert.equal(finalized.status, 201);
+    const invoice = finalized.body.invoice;
+    assert.equal(invoice.total, 37.54);
+    const after = (await get(base, path)).body.job;
+    assert.equal(after.revision, before.revision + 1);
+    for (const changed of [
+      { ...original, note: 'Different invoice note' },
+      { ...original, recordedBy: 'Different actor' },
+      { requestId: original.requestId },
+      { idempotencyKey: original.requestId, recordedBy: original.recordedBy, note: 'Different note' }
+    ]) {
+      const reply = await post(base, invoicePath, changed);
+      assert.equal(reply.status, 409, JSON.stringify(changed));
+      assert.equal(reply.body.code, 'FINAL_INVOICE_IDEMPOTENCY_KEY_REUSED');
+      assert.equal(reply.body.invoice, undefined);
+      assert.deepEqual((await get(base, path)).body.job, after);
+    }
+    for (const payload of [
+      original,
+      { idempotencyKey: original.requestId, recordedBy: ' service  desk ', note: 'Stationary inspection invoice' },
+      { requestId: original.requestId, idempotencyKey: original.requestId, recordedBy: original.recordedBy, note: original.note },
+      { requestId: 'new-retrieval-key' }, {}
+    ]) {
+      const retry = await post(base, invoicePath, payload);
+      assert.equal(retry.status, 200, JSON.stringify(payload));
+      assert.equal(retry.body.created, false);
+      assert.deepEqual(retry.body.invoice, invoice);
+    }
+    for (const payload of badInput) {
+      const rejected = await post(base, invoicePath, payload);
+      assert.equal(rejected.status, 400, JSON.stringify(payload));
+      assert.equal(rejected.body.code, 'INVALID_FINAL_INVOICE_REQUEST');
+    }
+    assert.deepEqual((await get(base, path)).body.job, after);
+    assert.deepEqual((await get(base, invoicePath)).body.invoice, invoice);
+    assert.equal((await get(base, center)).body.safetyDisposition, 'DO_NOT_DRIVE');
+  });
+});
+
+test('B1 replay: invalid request-key aliases and metadata reject before first invoice or billing write', async () => {
+  await withServer(async base => {
+    const job = await post(base, '/api/jobs/estimate-center/job', { customer: { name: 'Synthetic invoice key control' } });
+    const { path } = await prepareInspectionInvoice(base, job.body.jobId);
+    const before = (await get(base, path)).body.job;
+    for (const payload of [
+      { requestId: 'A', idempotencyKey: 'B' }, { requestId: [] }, { requestId: 'a'.repeat(161) },
+      { recordedBy: false }, { note: 'n'.repeat(801) }
+    ]) {
+      const reply = await post(base, path + '/final-invoice', payload);
+      assert.equal(reply.status, 400, JSON.stringify(payload));
+      assert.equal(reply.body.code, 'INVALID_FINAL_INVOICE_REQUEST');
+      assert.deepEqual((await get(base, path)).body.job, before);
+    }
+    const final = await post(base, path + '/final-invoice', { requestId: ' ', idempotencyKey: 'fallback-key', note: '' });
+    assert.equal(final.status, 201);
+    assert.equal(final.body.invoice.request.requestId, 'fallback-key');
+    assert.equal(final.body.invoice.total, 37.54);
+  });
+});
+
+
+test('B1 replay: concurrent conflicting uses of one final invoice key commit only the winning request', async () => {
+  await withServer(async base => {
+    const job = await post(base, '/api/jobs/estimate-center/job', { customer: { name: 'Synthetic concurrent invoice' } });
+    const { path } = await prepareInspectionInvoice(base, job.body.jobId);
+    const before = (await get(base, path)).body.job;
+    const invoicePath = path + '/final-invoice';
+    const requests = [
+      { requestId: 'concurrent-key', note: 'Pickup A' },
+      { requestId: 'concurrent-key', note: 'Pickup B' }
+    ];
+    const replies = await Promise.all(requests.map(payload => post(base, invoicePath, payload)));
+    assert.deepEqual(replies.map(reply => reply.status).sort(), [201, 409]);
+    const winner = replies.find(reply => reply.status === 201);
+    const loser = replies.find(reply => reply.status === 409);
+    assert.equal(loser.body.code, 'FINAL_INVOICE_IDEMPOTENCY_KEY_REUSED');
+    assert.equal(loser.body.invoice, undefined);
+    const after = (await get(base, path)).body.job;
+    assert.equal(after.revision, before.revision + 1);
+    assert.deepEqual(after.invoice, winner.body.invoice);
+    assert.equal(after.invoice.total, 37.54);
+    const other = await post(base, '/api/jobs/estimate-center/job', { customer: { name: 'Distinct key scope control' } });
+    const independent = await prepareInspectionInvoice(base, other.body.jobId);
+    const billed = await post(base, independent.path + '/final-invoice', requests[0]);
+    assert.equal(billed.status, 201);
+    assert.notEqual(billed.body.invoice.documentNumber, winner.body.invoice.documentNumber);
+    assert.deepEqual((await get(base, path)).body.job, after);
+  });
+});
