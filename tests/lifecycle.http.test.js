@@ -962,3 +962,87 @@ test('S1: return visit detects explicitly critical fresh intake, while ordinary 
     assert.equal(aiCalls,calls);
   });
 });
+
+async function prepareOverlappingAuthorization(base) {
+  const created = await post(base, '/api/jobs/estimate-center/job', {
+    customer: { name: 'Synthetic authorization identity' }
+  });
+  assert.equal(created.status, 201);
+  const path = '/api/jobs/' + created.body.jobId;
+  const center = '/api/jobs/estimate-center/' + created.body.jobId;
+  const quote = await post(base, center + '/quick', {
+    basis: 'CUSTOMER_REQUEST', laborRate: 100, taxRate: 0,
+    workItems: [
+      { description: 'Stationary inspection', laborHours: 0.35 },
+      { description: 'Bench inspection', partsCost: 20 },
+      { description: 'Deferred inspection', partsCost: 10 }
+    ]
+  });
+  assert.equal(quote.status, 201);
+  const decisions = await post(base, center + '/quick/QE-001/1/decisions', {
+    decisions: [
+      { itemId: 'LI-001', decision: 'AUTHORIZED' },
+      { itemId: 'LI-002', decision: 'AUTHORIZED' },
+      { itemId: 'LI-003', decision: 'DEFERRED' }
+    ]
+  });
+  assert.equal(decisions.status, 200);
+  const create = (itemIds, requestId) => post(base, path + '/work-orders', {
+    estimateId: 'QE-001', revision: 1, itemIds, requestId
+  });
+  const first = await create(['LI-001'], 'scope-first');
+  assert.equal(first.status, 201);
+  const complete = async order => {
+    const state = path + '/work-orders/' + order.workOrderId + '/items/WOI-001/state';
+    assert.equal((await post(base, state, { state: 'IN_PROGRESS' })).status, 200);
+    assert.equal((await post(base, state, { state: 'COMPLETED', completionNote: 'Stationary work performed' })).status, 200);
+  };
+  return { id: created.body.jobId, path, center, first: first.body.workOrder, create, complete };
+}
+
+test('B2: exact Work Order replay is read-only, overlapping scope rejects, disjoint scope bills once', async () => {
+  await withServer(async base => {
+    const { path, first, create, complete } = await prepareOverlappingAuthorization(base);
+    const before = (await get(base, path)).body.job;
+    for (const requestId of ['scope-first', 'scope-replay']) {
+      const replay = await create(['LI-001'], requestId);
+      assert.equal(replay.status, 200, JSON.stringify(replay.body));
+      assert.deepEqual(replay.body.workOrder, first);
+    }
+    const overlap = await create(['LI-001', 'LI-002'], 'scope-overlap');
+    assert.equal(overlap.status, 409, JSON.stringify(overlap.body));
+    assert.equal(overlap.body.code, 'WORK_ORDER_SCOPE_OVERLAP');
+    assert.deepEqual((await get(base, path)).body.job, before);
+    const second = await create(['LI-002'], 'scope-disjoint');
+    assert.equal(second.status, 201);
+    await complete(first);
+    await complete(second.body.workOrder);
+    const invoice = await post(base, path + '/final-invoice', {});
+    assert.equal(invoice.status, 201, JSON.stringify(invoice.body));
+    assert.equal(invoice.body.invoice.total, 55);
+    assert.equal(invoice.body.invoice.lineItems.length, 2);
+  });
+});
+
+test('B2: historical duplicate completed authorization cannot be invoiced or marked billed', async () => {
+  await withServer(async base => {
+    const { id, path, center, first, complete } = await prepareOverlappingAuthorization(base);
+    await complete(first);
+    const { patchJob } = require('../src/services/job.lifecycle');
+    const { assertScopeIntegrity } = require('../src/services/work.order');
+    const job = (await get(base, path)).body.job;
+    const order = job.workOrderCenter.workOrders[0];
+    // Simulate the same immutable authorized scope in another historical
+    // Work Order. Order/document number are not part of the scope fingerprint.
+    const duplicate = { ...structuredClone(order), workOrderId: 'WO-002', documentNumber: 'WO-002' };
+    assert.equal(assertScopeIntegrity(duplicate), true);
+    await patchJob(id, { workOrderCenter: { ...job.workOrderCenter, workOrders: [order, duplicate] } }, job.shopId);
+    const before = (await get(base, path)).body.job;
+    assert.equal((await get(base, center)).body.finalInvoiceEligible, false);
+    const invoice = await post(base, path + '/final-invoice', {});
+    assert.equal(invoice.status, 409, JSON.stringify(invoice.body));
+    assert.equal(invoice.body.code, 'DUPLICATE_AUTHORIZED_WORK');
+    assert.equal((await get(base, path + '/final-invoice')).status, 404);
+    assert.deepEqual((await get(base, path)).body.job, before);
+  });
+});

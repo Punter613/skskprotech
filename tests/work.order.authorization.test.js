@@ -417,3 +417,49 @@ test('Work Order and summary do not add a cent to a large representable authoriz
   assert.equal(workOrder.totals.authorizedPlanned, amount);
   assert.equal(workOrderSummary(await getJob(job.jobId))[0].authorizedPlanned, amount);
 });
+
+test('B2: concurrent overlapping new scopes reserve an authorized identity only once', async () => {
+  const { job, estimate } = await makeEstimate();
+  await recordCustomerDecisions(job.jobId, estimate.estimateId, 1, [
+    { itemId: 'LI-001', decision: 'AUTHORIZED' },
+    { itemId: 'LI-002', decision: 'AUTHORIZED' }
+  ]);
+  const before = await getJob(job.jobId);
+  const outcomes = await Promise.allSettled([
+    createWorkOrder(job.jobId, { estimateId: estimate.estimateId, revision: 1, itemIds: ['LI-001'], requestId: 'concurrent-a' }),
+    createWorkOrder(job.jobId, { estimateId: estimate.estimateId, revision: 1, itemIds: ['LI-001', 'LI-002'], requestId: 'concurrent-b' })
+  ]);
+  assert.equal(outcomes.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(outcomes.find(result => result.status === 'rejected').reason.code, 'WORK_ORDER_SCOPE_OVERLAP');
+  const after = await getJob(job.jobId);
+  assert.equal(after.workOrderCenter.workOrders.length, 1);
+  assert.equal(after.revision, before.revision + 1);
+});
+
+test('B2: stable line identity survives estimate revision and cancellation; new line remains available', async () => {
+  const { job, estimate } = await makeEstimate();
+  await recordCustomerDecisions(job.jobId, estimate.estimateId, 1, [{ itemId: 'LI-001', decision: 'AUTHORIZED' }]);
+  const first = await createWorkOrder(job.jobId, { estimateId: estimate.estimateId, revision: 1, itemIds: ['LI-001'] });
+  await updateWorkItemState(job.jobId, first.workOrder.workOrderId, 'WOI-001', {
+    state: 'CANCELLED', note: 'Not performed'
+  });
+  const revised = await reviseQuickEstimate(job.jobId, estimate.estimateId, {
+    baseRevision: 1, workItems: [
+      { itemId: 'LI-001', description: 'Front brake service revised', partsCost: 320, laborHours: 2 },
+      { itemId: 'LI-002', description: 'Wheel alignment', laborHours: 1 }
+    ]
+  });
+  await recordCustomerDecisions(job.jobId, revised.estimateId, 2, [
+    { itemId: 'LI-001', decision: 'AUTHORIZED' },
+    { itemId: 'LI-002', decision: 'AUTHORIZED' }
+  ]);
+  const before = await getJob(job.jobId);
+  await assert.rejects(createWorkOrder(job.jobId, {
+    estimateId: revised.estimateId, revision: 2, itemIds: ['LI-001']
+  }), error => error.code === 'WORK_ORDER_SCOPE_OVERLAP');
+  assert.deepEqual(await getJob(job.jobId), before);
+  const newOrder = await createWorkOrder(job.jobId, {
+    estimateId: revised.estimateId, revision: 2, itemIds: ['LI-002']
+  });
+  assert.equal(newOrder.created, true);
+});
