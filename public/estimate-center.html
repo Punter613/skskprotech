@@ -17,7 +17,7 @@
 
 <section class="card"><div class="title">Find Existing Lifecycle</div><div class="grid"><div class="field"><label>SKSK Lifecycle Number</label><input id="lookup" placeholder="SKSK-20260903-ABC123"></div><div class="field"><label>&nbsp;</label><button class="btn primary" id="load">🔎 Load Estimate History</button></div></div><div id="lookupStatus" class="status">Enter the lifecycle number printed on the customer's estimate or job paperwork.</div></section>
 
-<section class="card"><div class="title">New Estimate-Only Lifecycle</div><p class="muted">Use this when the customer only wants pricing before diagnosis or work. It creates a lifecycle number without creating VERIFIED_CASE.</p><div class="grid"><div class="field"><label>Customer Name</label><input id="newName"></div><div class="field"><label>Phone</label><input id="newPhone"></div></div><div class="grid3"><div class="field"><label>Year</label><input id="newYear"></div><div class="field"><label>Make</label><input id="newMake"></div><div class="field"><label>Model</label><input id="newModel"></div></div><div class="grid"><div class="field"><label>VIN</label><input id="newVin" maxlength="17"></div><div class="field"><label>Mileage</label><input id="newMileage" type="number"></div></div><div class="field"><label>Customer Requested Service</label><input id="newRequest" placeholder="Example: price front brakes before authorizing work"></div><button class="btn" id="createJob">➕ Create Lifecycle Number</button><div id="createStatus" class="status">No diagnosis is implied by creating an estimate-only lifecycle.</div></section>
+<section class="card"><div class="title">New Estimate-Only Lifecycle</div><p class="muted">Use this when the customer only wants pricing before diagnosis or work. It creates a lifecycle number without creating VERIFIED_CASE.</p><div class="grid"><div class="field"><label>Customer Name</label><input id="newName"></div><div class="field"><label>Phone</label><input id="newPhone"></div></div><div class="grid3"><div class="field"><label>Year</label><input id="newYear"></div><div class="field"><label>Make</label><input id="newMake"></div><div class="field"><label>Model</label><input id="newModel"></div></div><div class="grid"><div class="field"><label>VIN</label><input id="newVin" maxlength="17"></div><div class="field"><label>Mileage</label><input id="newMileage" type="number"></div></div><div class="field"><label>Customer Requested Service</label><input id="newRequest" placeholder="Example: price front brakes before authorizing work"></div><button class="btn" id="createJob">➕ Create Lifecycle Number</button><button type="button" class="btn" id="startNewCreation" hidden>Start another creation</button><div id="createStatus" class="status" role="status">No diagnosis is implied by creating an estimate-only lifecycle.</div></section>
 
 <section class="card" id="jobCard" hidden><div class="title">Loaded Customer / Vehicle</div><div id="jobSummary"></div><div id="relationshipSummary" class="status" hidden></div><div class="actions"><button class="btn" id="createReturnVisit">↩ Create Return Visit</button></div><div id="returnVisitStatus" class="status">A return visit creates a new lifecycle number. This historical job is never rewritten.</div></section>
 
@@ -29,7 +29,7 @@
 </div>
 <script src="/js/sksk-auth.js"></script>
 <script>
-const $=id=>document.getElementById(id);let current=null,revising=null,itemSeq=0,loadSeq=0,loadingLifecycle=false,lastSafetyRecord=null,pendingMutation=false;const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const dollars=n=>`$${Number(n||0).toFixed(2)}`;
+const $=id=>document.getElementById(id);let current=null,revising=null,itemSeq=0,loadSeq=0,loadingLifecycle=false,lastSafetyRecord=null,pendingMutation=false,creationIntent=null;const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const dollars=n=>`$${Number(n||0).toFixed(2)}`;
 async function request(path,opts={}){const r=await SKSKAuth.request(path,{headers:{'Content-Type':'application/json','Accept':'application/json'},...opts});const t=await r.text();let d;try{d=JSON.parse(t)}catch{d={error:t}}if(!r.ok)throw new Error(d.error||`HTTP ${r.status}`);return d}function setStatus(id,msg,kind=''){const e=$(id);e.textContent=msg;e.className=`status ${kind}`.trim()}
 function addBuilderItem(data={}){itemSeq++;const el=document.createElement('div');el.className='item';el.dataset.builderItem='1';if(typeof data.itemId==='string'&&data.itemId)el.dataset.itemId=data.itemId;el.innerHTML=`<div class="itemHead"><strong>Work Item</strong><button class="btn removeItem" type="button">Remove</button></div><div class="field"><label>Description</label><input class="desc" value="${esc(data.description||'')}" placeholder="Repair or service being priced"></div><div class="grid3"><div class="field"><label>Priority</label><select class="priority"><option value="CRITICAL">Critical / Safety</option><option value="WARNING">Warning</option><option value="ADVISORY">Advisory</option><option value="ROUTINE">Routine</option></select></div><div class="field"><label>Parts Cost</label><input class="partsCost" type="number" min="0" step="0.01" value="${Number(data.partsCost||0)}"></div><div class="field"><label>Labor Hours</label><input class="laborHours" type="number" min="0" step="0.1" value="${Number(data.laborHours||0)}"></div></div><div class="grid"><div class="field"><label>Line Labor Rate ($/hr)</label><input class="laborRateOverride" type="number" min="0" step="0.01" placeholder="Use default" value="${esc(data.laborRate??'')}"></div><div class="field"><label>Line Tax Rate (%)</label><input class="taxRateOverride" type="number" min="0" max="100" step="0.01" placeholder="Use default" value="${esc(data.taxRate??'')}"></div></div><div class="grid"><div class="field"><label>Shop Supplies / Fees</label><input class="supplies" type="number" min="0" step="0.01" value="${Number(data.shopSupplies||0)}"></div><div class="field"><label>Notes</label><input class="notes" value="${esc(data.notes||'')}"></div></div>`;el.querySelector('.priority').value=data.priority||'ROUTINE';el.querySelector('.removeItem').onclick=()=>{el.remove();if(!document.querySelector('[data-builder-item]'))addBuilderItem()};$('builderItems').appendChild(el)}
 function quoteField(el,label,max=Infinity){
@@ -74,7 +74,7 @@ function resetBuilder(defaults=false){const verified=isVerifiedRevision(revising
 // A read invalidates the prior selection immediately, even for the same lifecycle.
 function captureSelection(data=current){return{data,seq:loadSeq}}
 function selectionIsCurrent(ctx){return !loadingLifecycle&&current===ctx.data&&loadSeq===ctx.seq}
-function syncMutationControls(){const blocked=loadingLifecycle||pendingMutation;$('createJob').disabled=blocked;$('createReturnVisit').disabled=blocked||!current;$('saveEstimate').disabled=blocked||!current;$('builderCard').inert=blocked;$('docsCard').inert=blocked}
+function syncMutationControls(){const blocked=loadingLifecycle||pendingMutation;$('createJob').disabled=blocked||!!creationIntent?.settled;$('startNewCreation').hidden=!creationIntent;$('startNewCreation').disabled=blocked;$('createJob').textContent=creationIntent&&!creationIntent.settled?'Retry same creation':'➕ Create Lifecycle Number';$('createReturnVisit').disabled=blocked||!current;$('saveEstimate').disabled=blocked||!current;$('builderCard').inert=blocked;$('docsCard').inert=blocked}
 function mutationNotice(message,kind){$('mutationStatus').hidden=false;setStatus('mutationStatus',message,kind)}
 function confirmedEstimate(d,id){if(d?.success!==true||d.lifecycleNumber!==id||typeof d.estimate?.documentNumber!=='string'||!d.estimate.documentNumber)throw new Error('Invalid estimate mutation response');return d.estimate.documentNumber}
 function confirmedCreation(d){if(d?.success!==true||typeof d.lifecycleNumber!=='string'||!d.lifecycleNumber.trim()||d.jobId!==d.lifecycleNumber)throw new Error('Invalid lifecycle creation response');return d.lifecycleNumber}
@@ -156,10 +156,44 @@ $('createReturnVisit').onclick=()=>{
   if(!prior||!selectionIsCurrent(ctx)||pendingMutation)return;
   return mutateSelection(ctx,`Create return visit for ${prior}`,`/api/jobs/estimate-center/${encodeURIComponent(prior)}/return-visit`,{mileage:Number(ctx.data.vehicle?.mileage)||0},d=>{const id=confirmedCreation(d);if(ctx.data.safetyDisposition==='DO_NOT_DRIVE'&&d.safetyDisposition!=='DO_NOT_DRIVE')throw new Error(`Return visit ${id}: safety status inconsistent; prior restriction remains`);return{id,safetyDisposition:d.safetyDisposition,message:`Created return visit ${id}. Prior lifecycle ${prior} remains unchanged.`}});
 };
+// Keep only one creation intention in page memory. Selection/lookup changes
+// cannot retire an unresolved POST, and neither a rejected response nor a
+// lost acknowledgement is evidence that an insert did not commit.
+$('startNewCreation').onclick=()=>{
+  if(loadingLifecycle||pendingMutation||!creationIntent)return;
+  if(creationIntent.settled!=='confirmed'&&!window.confirm('The previous creation may already exist. Reconcile it before starting another request to avoid duplicate jobs. Start a different creation anyway?'))return;
+  creationIntent=null;setStatus('createStatus','Ready for a new creation. No diagnosis is implied.');syncMutationControls();
+};
 $('createJob').onclick=()=>{
-  const ctx=captureSelection();if(!selectionIsCurrent(ctx)||pendingMutation)return;
+  const ctx=captureSelection();if(!selectionIsCurrent(ctx)||pendingMutation||creationIntent?.settled)return;
   const body={customer:{name:$('newName').value,phone:$('newPhone').value},vehicle:{year:$('newYear').value,make:$('newMake').value,model:$('newModel').value,vin:$('newVin').value,mileage:Number($('newMileage').value)||0},requestedService:$('newRequest').value};
-  return mutateSelection(ctx,'Create estimate-only lifecycle','/api/jobs/estimate-center/job',body,d=>{const id=confirmedCreation(d);return{id,message:`Created ${id}. You can now build the preliminary estimate.`}});
+  const snapshot=JSON.stringify(body);
+  if(creationIntent&&creationIntent.snapshot!==snapshot){
+    setStatus('createStatus','The previous creation may already exist. Restore the original fields to retry, or start another creation explicitly.','warn');return;
+  }
+  if(!creationIntent){
+    let requestId;
+    try{requestId=window.crypto?.randomUUID()}catch{/* No insecure fallback. */}
+    if(typeof requestId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)){
+      setStatus('createStatus','Secure browser UUID generation is unavailable. Use a supported secure browser before creating a lifecycle.','bad');return;
+    }
+    creationIntent={snapshot,body:{...body,requestId},settled:null};
+  }
+  const intent=creationIntent;
+  setStatus('createStatus','Keep this page open. If the response is lost or fails, retry with the same original details and shop access.','warn');
+  return mutateSelection(ctx,'Create estimate-only lifecycle','/api/jobs/estimate-center/job',intent.body,d=>{
+    const id=confirmedCreation(d);
+    if(!/^SKSK-Q-[0-9A-F]{32}$/.test(id)){
+      intent.settled='unconfirmed';
+      setStatus('createStatus','Server did not confirm retry-safe creation. Reconcile lifecycle '+id+' before starting another creation.','bad');
+      throw new Error('Retry-safe lifecycle identity not confirmed');
+    }
+    if(typeof d.created!=='boolean')throw new Error('Invalid retry-safe creation response');
+    intent.settled='confirmed';
+    const action=d.created?'Created':'Recovered';
+    setStatus('createStatus',action+' '+id+'. Start another creation only for a distinct request.','ok');
+    return{id,message:action+' '+id+'. You can now build the preliminary estimate.'};
+  });
 };
 $('addItem').onclick=()=>{if(current&&!loadingLifecycle&&!pendingMutation&&!isVerifiedRevision(revising))addBuilderItem()};
 $('cancelRevision').onclick=()=>{if(current&&!loadingLifecycle&&!pendingMutation)resetBuilder()};

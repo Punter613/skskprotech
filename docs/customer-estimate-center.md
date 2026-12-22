@@ -68,7 +68,7 @@ Authorization applies only to work items marked `AUTHORIZED`. Authorization of a
 
 The Estimate Center is mounted below `/api/jobs/estimate-center`:
 
-- `POST /job` — create a fresh estimate-only lifecycle
+- `POST /job` — create a fresh estimate-only lifecycle; optional shop-scoped `requestId` returns 201 for creation or 200 for identical replay
 - `GET /:id` — retrieve estimate history by lifecycle number
 - `POST /:id/quick` — create a quick estimate
 - `POST /:id/quick/:estimateId/revise` — create a new revision
@@ -76,3 +76,21 @@ The Estimate Center is mounted below `/api/jobs/estimate-center`:
 - `POST /:id/quick/:estimateId/:revision/decisions` — record line-item customer decisions
 
 The existing verified `/api/estimateHeuristic` and `/api/invoice` lanes remain the source of verified repair estimates and locked invoices.
+
+## Estimate-only creation retry boundary
+
+The Estimate Center uses a cryptographically random browser UUID as the request
+ID for each deliberate new estimate-only creation. While a creation is unresolved,
+it keeps the exact original intake and UUID only in the current page's memory.
+A network failure, malformed response, or selection change cannot silently
+replace that request. Restore the original fields to retry, or explicitly confirm
+starting another creation after reconciling the previous one. A validated keyed
+response (including a replay) retires the intention even if the subsequent read
+fails. A successful response with a legacy lifecycle ID is not evidence of keyed
+creation and blocks retry until the operator reconciles it.
+
+This is same-page, same-shop retry protection with the compatible keyed backend
+deployed. It does not persist customer details or request IDs to browser storage,
+guarantee recovery across reloads/tabs/account changes, or make diagnosis or
+return-visit creation idempotent. Verify frontend/backend deployment alignment
+before enabling this workflow in a hosted environment.
