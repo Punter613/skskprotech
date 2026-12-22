@@ -923,3 +923,54 @@ test('B1 estimate job: initial insert is atomic and lost acknowledgement replays
     ctx.restore();
   }
 });
+
+test('B1 diagnostic creation: first keyed insert contains sanitized intake and reported hold; lost ack is read-only recovery',async()=>{
+  const db=statefulSupabase(),ctx=loadLifecycle(db,false);
+  try{
+    const payload={...intake,customerStates:['Steady check engine light'],notes:['Brake pedal sinks to the floor'],obdCodes:['P0301'],requestId:'lost-diagnostic-insert'};
+    db.failNextInsert();
+    await assert.rejects(()=>ctx.lifecycle.createInitialDiagnosisJob(payload,'shop_a'),{code:'PERSISTENCE_WRITE_FAILED'});
+    assert.equal(db.rows.size,0);assert.equal(Object.keys(global.__jobs).length,0);
+    db.loseNextInsertResponse();
+    await assert.rejects(()=>ctx.lifecycle.createInitialDiagnosisJob(payload,'shop_a'),{code:'PERSISTENCE_WRITE_FAILED'});
+    assert.equal(db.rows.size,1);assert.equal(Object.keys(global.__jobs).length,0);
+    const stored=[...db.rows.values()][0].payload;
+    assert.equal(stored.revision,1);
+    assert.equal(stored.creationRequest.kind,'INITIAL_DIAGNOSIS');
+    assert.equal(stored.intake.obdCodes.length,0);
+    assert.equal(stored.intake.dtcEvidence[0].code,'P0301');
+    assert.equal(stored.diagnosis.result.driveDisposition,'DO_NOT_DRIVE');
+    assert.equal(stored.diagnosis.result.primaryCause,'');
+    assert.equal(stored.status,'TESTING');
+    assert.equal(stored.verification,null);
+    assert.ok(!JSON.stringify(stored).includes('lost-diagnostic-insert'));
+    global.__jobs={};
+    const retry=await ctx.lifecycle.createInitialDiagnosisJob(payload,'shop_a');
+    assert.equal(retry.created,false);
+    assert.equal(retry.job.jobId,stored.jobId);
+    assert.equal(db.updates.length,0);assert.equal(db.rows.size,1);
+    assert.deepEqual(db.rows.get(stored.jobId).payload,stored);
+    db.failNextRead();
+    await assert.rejects(()=>ctx.lifecycle.createInitialDiagnosisJob(payload,'shop_a'),{code:'PERSISTENCE_READ_FAILED'});
+    assert.equal(db.rows.size,1);
+  }finally{ctx.restore();}
+});
+
+test('B1 diagnostic creation: unique conflict arbitrates competing inserts; key is scoped to trusted shop and full intake',async()=>{
+  const db=statefulSupabase(),ctx=loadLifecycle(db);
+  try{
+    const payload={...intake,symptoms:['rough idle'],requestId:'one-key',shopId:'foreign',jobId:'untrusted'};
+    const results=await Promise.all([ctx.lifecycle.createInitialDiagnosisJob(payload,'shop_a'),ctx.lifecycle.createInitialDiagnosisJob(payload,'shop_a')]);
+    assert.deepEqual(results.map(r=>r.created).sort(),[false,true]);
+    assert.equal(results[0].job.jobId,results[1].job.jobId);
+    assert.equal(db.rows.size,1);assert.equal(db.updates.length,0);
+    const id=results[0].job.jobId;
+    assert.match(id,/^SKSK-D-[0-9A-F]{32}$/);
+    assert.equal(results[0].job.shopId,'shop_a');
+    const other=await ctx.lifecycle.createInitialDiagnosisJob(payload,'shop_b');
+    assert.notEqual(other.job.jobId,id);
+    assert.equal(await ctx.lifecycle.getJob(id,'shop_b',{fresh:true}),null);
+    await assert.rejects(()=>ctx.lifecycle.createInitialDiagnosisJob({...payload,notes:['different']},'shop_a'),{code:'DIAGNOSIS_CREATION_KEY_REUSED'});
+    assert.equal(db.rows.size,2);assert.equal(db.updates.length,0);
+  }finally{ctx.restore();}
+});

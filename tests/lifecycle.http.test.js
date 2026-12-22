@@ -1205,3 +1205,82 @@ test('B1 replay: concurrent conflicting uses of one final invoice key commit onl
     assert.deepEqual((await get(base, path)).body.job, after);
   });
 });
+
+test('B1 keyed Diagnose retry recovers scoped job identity without replaying a stale candidate or dispatching again', async () => {
+  await withServer(async base => {
+    const intake={...fixture,requestId:'diagnosis-recovery-1',jobId:'CLIENT-CHOSEN',shopId:'CLIENT-SHOP'};
+    const first=await post(base,'/api/diagnose',intake);
+    assert.equal(first.status,200);
+    const id=first.body.jobId;
+    assert.match(id,/^SKSK-D-[0-9A-F]{32}$/);
+    const path='/api/jobs/'+id;
+    const before=(await get(base,path)).body.job;
+    assert.equal(before.shopId,'');
+    assert.equal(before.creationRequest.kind,'INITIAL_DIAGNOSIS');
+    assert.equal(before.intake.obdCodes.length,0);
+    assert.ok(before.diagnosis.evidencePacket);
+    const calls=aiCalls;
+    assert.ok(calls>0);
+    const {requestId,jobId,shopId,...fields}=intake;
+    const retry=await post(base,'/api/diagnose',{...fields,vehicle:{engine:'2.5L',model:'Malibu',make:'Chevrolet',year:2016},idempotencyKey:requestId});
+    assert.equal(retry.status,409);
+    assert.equal(retry.body.code,'DIAGNOSIS_CREATION_ALREADY_EXISTS');
+    assert.equal(retry.body.jobId,id);
+    assert.equal(retry.body.status,'TESTING');
+    assert.equal(retry.body.result,undefined);
+    assert.equal(aiCalls,calls);
+    for(const modified of [
+      {...intake,customerStates:['Different observation']},
+      {...intake,vehicle:{...fixture.vehicle,componentData:{brakes:{padThicknessMm:1.5}}}},
+      {...intake,laborRate:0},
+      {...intake,dtcEvidence:[{code:'P0301',source:'SCAN_TOOL',verified:true}]}
+    ]){
+      const conflict=await post(base,'/api/diagnose',modified);
+      assert.equal(conflict.status,409);
+      assert.equal(conflict.body.code,'DIAGNOSIS_CREATION_KEY_REUSED');
+      assert.equal(conflict.body.jobId,undefined);
+    }
+    assert.equal(aiCalls,calls);
+    assert.equal(Object.keys(global.__jobs).length,1);
+    assert.deepEqual((await get(base,path)).body.job,before);
+  });
+});
+
+test('B1 concurrent keyed Diagnose admits one provider dispatch and rejects malformed keys before any new job',async()=>{
+  await withServer(async base=>{
+    for(const keys of [{requestId:''},{requestId:[]},{requestId:'A',idempotencyKey:'B'},{idempotencyKey:null},{requestId:'a b'},{requestId:'x'.repeat(161)}]){
+      const result=await post(base,'/api/diagnose',{...fixture,...keys});
+      assert.equal(result.status,400);assert.equal(result.body.code,'INVALID_DIAGNOSIS_CREATION_KEY');
+    }
+    assert.equal(aiCalls,0);assert.equal(Object.keys(global.__jobs).length,0);
+    const body={...fixture,requestId:'concurrent-diagnosis'};
+    const replies=await Promise.all([post(base,'/api/diagnose',body),post(base,'/api/diagnose',body)]);
+    assert.deepEqual(replies.map(r=>r.status).sort(),[200,409]);
+    assert.equal(replies[0].body.jobId,replies[1].body.jobId);
+    assert.equal(aiCalls,1);
+    assert.equal(Object.keys(global.__jobs).length,1);
+    const unkeyed=await post(base,'/api/diagnose',fixture);
+    assert.equal(unkeyed.status,200);
+    assert.match(unkeyed.body.jobId,/^SKSK-\d{8}-[0-9A-F]{6}$/);
+    assert.notEqual(unkeyed.body.jobId,replies[0].body.jobId);
+  });
+});
+
+test('B1 keyed critical intake stays DO NOT DRIVE on exact replay without provider dispatch or stale candidate',async()=>{
+  await withServer(async base=>{
+    const body={...fixture,requestId:'held-diagnosis',notes:['Brake pedal sinks to the floor']};
+    const first=await post(base,'/api/diagnose',body);
+    assert.equal(first.status,200);
+    assert.equal(first.body.result.driveDisposition,'DO_NOT_DRIVE');
+    assert.equal(aiCalls,0);
+    const path='/api/jobs/'+first.body.jobId;
+    const before=(await get(base,path)).body.job;
+    const retry=await post(base,'/api/diagnose',body);
+    assert.equal(retry.status,409);
+    assert.equal(retry.body.code,'DIAGNOSIS_CREATION_ALREADY_EXISTS');
+    assert.equal(retry.body.safetyDisposition,'DO_NOT_DRIVE');
+    assert.equal(retry.body.result,undefined);
+    assert.equal(aiCalls,0);
+    assert.deepEqual((await get(base,path)).body.job,before);
+  });
+});

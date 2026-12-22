@@ -1,5 +1,6 @@
 const {
   createJob,
+  createInitialDiagnosisJob,
   getJob,
   patchJob,
   recordDiagnosis,
@@ -49,17 +50,33 @@ function wrapJson(res, handler) {
 }
 
 function forwardLifecycleError(err, res, next) {
-  if (err?.code === 'PERSISTENCE_WRITE_FAILED' || err?.code === 'PERSISTENCE_UNAVAILABLE') {
+  if (['PERSISTENCE_WRITE_FAILED', 'PERSISTENCE_READ_FAILED', 'PERSISTENCE_UNAVAILABLE'].includes(err?.code)) {
     if (res.headersSent) return res.end();
     return res.status(503).json({
       success: false,
-      error: err.code === 'PERSISTENCE_WRITE_FAILED'
-        ? 'Persistent job storage is unavailable'
-        : 'Job storage configuration is unavailable',
+      error: err.code === 'PERSISTENCE_UNAVAILABLE'
+        ? 'Job storage configuration is unavailable'
+        : 'Persistent job storage is unavailable',
       code: err.code
     });
   }
+  if (['INVALID_DIAGNOSIS_CREATION_KEY', 'DIAGNOSIS_CREATION_KEY_REUSED'].includes(err?.code)) {
+    return res.status(err.statusCode).json({ success: false, error: err.message, code: err.code });
+  }
   return next(err);
+}
+
+function creationRecovery(job) {
+  const held = job.diagnosis?.result?.driveDisposition === 'DO_NOT_DRIVE' || job.diagnosis?.result?.safetyTriage === 'DETERMINISTIC';
+  return {
+    success: false,
+    code: 'DIAGNOSIS_CREATION_ALREADY_EXISTS',
+    error: 'This creation request already has a lifecycle. Use Resume Job to review its current state; no new diagnosis was generated.',
+    jobId: job.jobId,
+    status: job.status,
+    safetyDisposition: held ? 'DO_NOT_DRIVE' : 'NO_RECORDED_HOLD',
+    ...(held ? { safetyWarning: 'DO NOT DRIVE. No clearance is recorded. Arrange towing and professional stationary inspection.' } : {})
+  };
 }
 
 function diagnosisMechanicObservations(body = {}) {
@@ -197,29 +214,44 @@ async function diagnosisLifecycle(req, res, next) {
 
   try {
     const dtcEvidence = resolveRequestDtcEvidence(req.body || {});
-    const { jobId: _untrustedJobId, ...diagnosisInput } = req.body || {};
-    let job = await createJob(diagnosisInput, req.shopId);
-
-    // Sanitize provenance immediately, before the Diagnose route runs. This
-    // means even a failed diagnosis job cannot leave raw typed/placeholder DTCs
-    // sitting in the trusted obdCodes field.
-    job = await patchJob(job.jobId, {
-      intake: {
-        ...(job.intake || {}),
-        dtcEvidence: publicDtcEvidence(dtcEvidence),
-        obdCodes: trustedDtcCodes(dtcEvidence)
-      }
-    }, req.shopId, { expectedRevision: Number(job?.revision) || 0 });
+    const { jobId: _untrustedJobId, shopId: _untrustedShopId, ...diagnosisInput } = req.body || {};
+    const keyed = await createInitialDiagnosisJob(diagnosisInput, req.shopId);
+    if (keyed && !keyed.created) return res.status(409).json(creationRecovery(keyed.job));
+    let job = keyed?.job;
+    if (!job) {
+      job = await createJob(diagnosisInput, req.shopId);
+      // Preserve legacy unkeyed behavior. The keyed path includes sanitized
+      // provenance and its creation binding in the first insert instead.
+      job = await patchJob(job.jobId, {
+        intake: {
+          ...(job.intake || {}),
+          dtcEvidence: publicDtcEvidence(dtcEvidence),
+          obdCodes: trustedDtcCodes(dtcEvidence)
+        }
+      }, req.shopId, { expectedRevision: Number(job?.revision) || 0 });
+    }
+    const options = { expectedRevision: job.revision, ...(keyed ? { requireDurable: true } : {}) };
 
     req.jobLifecycle = job;
-    req.body = { ...(req.body || {}), jobId: job.jobId };
+    const { requestId: _requestId, idempotencyKey: _idempotencyKey, ...routeInput } = diagnosisInput;
+    req.body = { ...routeInput, jobId: job.jobId };
 
     wrapJson(res, async originalPayload => {
       const payload = await applyDiagnosisConfigurationBoundary(req, originalPayload);
+      // A deterministic reported hold already committed with a keyed intake
+      // cannot be replaced by a failing or contradictory downstream response.
+      if (keyed && job.diagnosis?.result?.driveDisposition === 'DO_NOT_DRIVE' &&
+          !(payload?.success && payload.result?.driveDisposition === 'DO_NOT_DRIVE' &&
+            payload.result?.diagnosticStatus === 'SAFETY_TRIAGE_ONLY' && payload.result?.diagnosisGenerated === false &&
+            payload.result?.safetyTriage === 'DETERMINISTIC' && payload.result?.primaryCause === '' &&
+            ['DETERMINISTIC_REPORTED_HOLD', 'DETERMINISTIC_PROVISIONAL_HOLD'].includes(payload.result?.safetyAuthority))) {
+        res.status(409);
+        return creationRecovery(job);
+      }
       if (payload?.success && payload?.result) {
         // Do not overwrite evidence (including a newly committed hold) that
         // arrived while the initial provider request was in flight.
-        const persisted = await recordDiagnosis(job.jobId, payload.result, payload.traceLog || null, req.shopId, { expectedRevision: job.revision });
+        const persisted = await recordDiagnosis(job.jobId, payload.result, payload.traceLog || null, req.shopId, options);
         const evidencePacket = packetFromDiagnosisRequest(req, payload);
         await patchJob(job.jobId, {
           intake: {
@@ -228,10 +260,10 @@ async function diagnosisLifecycle(req, res, next) {
             obdCodes: trustedDtcCodes(dtcEvidence)
           },
           diagnosis: { ...(persisted?.diagnosis || {}), evidencePacket }
-        }, req.shopId, { expectedRevision: Number(persisted?.revision) || 0 });
+        }, req.shopId, { ...options, expectedRevision: Number(persisted?.revision) || 0 });
         return { ...payload, jobId: job.jobId, invoiceNumber: job.jobId };
       }
-      await recordDiagnosisFailure(job.jobId, payload?.details || payload?.error || 'Diagnosis failed', req.shopId, { expectedRevision: job.revision });
+      await recordDiagnosisFailure(job.jobId, payload?.details || payload?.error || 'Diagnosis failed', req.shopId, options);
       return { ...payload, jobId: job.jobId, invoiceNumber: job.jobId };
     });
     next();

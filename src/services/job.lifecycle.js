@@ -332,16 +332,9 @@ async function createJob(input = {}, shopId = '') {
   return persist(job, job.shopId, { create: true });
 }
 
-// Only estimate-only creation opts into a stable request identity. The
-// existing job_id unique constraint arbitrates competing inserts across
-// processes; no process-local reservation or second metadata write.
-function estimateJobRequestKey(input) {
-  const invalid = () => {
-    const error = new Error('Invalid estimate-only creation request key or conflicting aliases');
-    error.code = 'INVALID_ESTIMATE_JOB_REQUEST_KEY';
-    error.statusCode = 400;
-    return error;
-  };
+// Stable shop-scoped creation identity. Each operation has its own namespace;
+// the existing job_id unique constraint arbitrates competing inserts.
+function creationRequestKey(input, invalid) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid();
   const parse = value => {
     if (value === undefined) return '';
@@ -354,14 +347,86 @@ function estimateJobRequestKey(input) {
   return requestId || alias;
 }
 
-function estimateJobHash(value) {
-  // Canonicalize only the persisted normalized intake snapshot, not arbitrary
-  // request keys or insertion timestamps. Array order remains meaningful.
+function creationKeyError(message, code, statusCode) {
+  const error = new Error(message);
+  error.code = code;
+  error.statusCode = statusCode;
+  return error;
+}
+
+function estimateJobRequestKey(input) {
+  return creationRequestKey(input, () => creationKeyError(
+    'Invalid estimate-only creation request key or conflicting aliases', 'INVALID_ESTIMATE_JOB_REQUEST_KEY', 400));
+}
+
+function creationRequestHash(value) {
+  // Object order is immaterial; array order and JSON value types remain meaningful.
   const json = JSON.stringify(value, (_, entry) =>
     entry && typeof entry === 'object' && !Array.isArray(entry)
       ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]]))
       : entry);
   return crypto.createHash('sha256').update(json).digest('hex');
+}
+
+function replayInitialDiagnosisJob(existing, proposal) {
+  if (existing.jobId !== proposal.jobId || existing.creationRequest?.kind !== 'INITIAL_DIAGNOSIS' ||
+      existing.creationRequest?.version !== 1 || existing.creationRequest?.intakeFingerprint !== proposal.creationRequest.intakeFingerprint) {
+    throw creationKeyError('The initial diagnosis creation key was already used with a different intake',
+      'DIAGNOSIS_CREATION_KEY_REUSED', 409);
+  }
+  return { created: false, job: existing };
+}
+
+// Null means the caller did not opt into keyed creation. Legacy unkeyed callers
+// keep their existing lifecycle behavior. A successful insert alone admits the
+// initial route; replay never claims an old diagnostic result is current.
+async function createInitialDiagnosisJob(input = {}, shopId = '') {
+  const key = creationRequestKey(input, () => creationKeyError(
+    'Invalid initial diagnosis creation request key or conflicting aliases', 'INVALID_DIAGNOSIS_CREATION_KEY', 400));
+  if (!key) return null;
+  assertPersistenceConfigured();
+  const owner = normalizeShopId(shopId);
+  const { requestId, idempotencyKey, jobId: ignoredJobId, shopId: ignoredShopId, ...intake } = input;
+  const jobId = 'SKSK-D-' + creationRequestHash(['INITIAL_DIAGNOSIS_V1', owner, key]).slice(0, 32).toUpperCase();
+  const job = buildNewJob({ ...intake, jobId }, owner);
+  // Bind all submitted diagnostic input, including non-persisted measurement,
+  // provenance and pricing fields. Only key aliases and untrusted identity are
+  // excluded. Store the fingerprint, not the raw key or another intake copy.
+  job.creationRequest = { kind: 'INITIAL_DIAGNOSIS', version: 1, intakeFingerprint: creationRequestHash(intake) };
+  const { resolveRequestDtcEvidence, publicDtcEvidence, trustedDtcCodes, summarizeDtcProvenance } = require('../core/evidence/dtc.provenance');
+  const records = resolveRequestDtcEvidence(intake);
+  const list = value => Array.isArray(value) ? value : [];
+  job.intake = {
+    ...job.intake,
+    customerStates: [...list(intake.symptoms), ...list(intake.customerStates)],
+    mechanicNotices: [...list(intake.mechanicNotices), ...list(intake.notes)],
+    dtcEvidence: publicDtcEvidence(records),
+    obdCodes: trustedDtcCodes(records)
+  };
+  // A committed-but-unacknowledged insert must not strand reported critical
+  // observations without their deterministic restriction. Run the same
+  // reported-symptom detector as the route, before the first durable write.
+  const { detectCriticalSafety, criticalSafetyResult } = require('../core/orchestrator/reported.safety');
+  const observations = [...job.intake.customerStates, ...job.intake.mechanicNotices].map(value => String(value).trim()).filter(Boolean);
+  const detected = detectCriticalSafety(observations);
+  if (detected.triggered) {
+    const result = {
+      ...criticalSafetyResult(detected, { ...summarizeDtcProvenance(records), records: publicDtcEvidence(records) }),
+      primaryCause: '', safetyAuthority: 'DETERMINISTIC_REPORTED_HOLD'
+    };
+    job.status = 'TESTING';
+    job.diagnosis = { result, traceLog: null, revision: 1, recordedAt: job.createdAt };
+  }
+  const existing = await getJob(jobId, owner, { fresh: true });
+  if (existing) return replayInitialDiagnosisJob(existing, job);
+  try {
+    return { created: true, job: await persist(job, owner, { create: true, requireDurable: true }) };
+  } catch (error) {
+    if (error?.code !== 'JOB_REVISION_CONFLICT') throw error;
+    const existing = await getJob(jobId, owner, { fresh: true });
+    if (!existing) throw error;
+    return replayInitialDiagnosisJob(existing, job);
+  }
 }
 
 function replayEstimateJob(existing, proposal) {
@@ -385,7 +450,7 @@ async function createEstimateOnlyJob(input = {}, shopId = '') {
   // This preserves the existing date-based ID format for unkeyed jobs and
   // uses the existing unique job_id constraint without any new migration.
   const jobId = key
-    ? `SKSK-Q-${estimateJobHash(['ESTIMATE_ONLY_V1', owner, key]).slice(0, 32).toUpperCase()}`
+    ? `SKSK-Q-${creationRequestHash(['ESTIMATE_ONLY_V1', owner, key]).slice(0, 32).toUpperCase()}`
     : undefined;
   const job = buildNewJob({ ...input, jobId, shopId: undefined }, owner);
   job.intake = {
@@ -398,7 +463,7 @@ async function createEstimateOnlyJob(input = {}, shopId = '') {
     job.creationRequest = {
       kind: 'ESTIMATE_ONLY',
       version: 1,
-      intakeFingerprint: estimateJobHash({ customer: job.customer, vehicle: job.vehicle, intake: job.intake })
+      intakeFingerprint: creationRequestHash({ customer: job.customer, vehicle: job.vehicle, intake: job.intake })
     };
     const existing = await getJob(job.jobId, owner, { fresh: true });
     if (existing) return replayEstimateJob(existing, job);
@@ -916,6 +981,7 @@ module.exports = {
   makeJobId,
   createJob,
   createEstimateOnlyJob,
+  createInitialDiagnosisJob,
   getJob,
   patchJob,
   createReturnVisit,
