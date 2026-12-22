@@ -416,6 +416,7 @@ test('HTTP lifecycle: unverified diagnosis returns a best diagnosis but cannot u
     const fallback = await post(base, `/api/jobs/${jobId}/unverified-diagnosis`, {});
     assert.equal(fallback.status, 200);
     assert.equal(fallback.body.status, 'TESTING');
+    assert.equal(fallback.body.safetyDisposition, 'NO_RECORDED_HOLD');
     assert.equal(fallback.body.diagnosisState, 'UNVERIFIED_DIAGNOSIS');
     assert.equal(fallback.body.unverifiedDiagnosis.state, 'UNVERIFIED_DIAGNOSIS');
     assert.equal(fallback.body.unverifiedDiagnosis.mostLikelyCause, 'Cylinder 1 ignition fault requires confirmation');
@@ -813,5 +814,46 @@ test('DOT-FIN-01: estimate-only commercial control retains INVOICED and identica
     assert.equal(billed.body.invoice.lineItems.length, 1);
     assert.equal((await get(base, path)).body.job.status, 'INVOICED');
     assert.equal(ready.finalInvoiceEligible, true);
+  });
+});
+
+test('S1: new critical reassessment evidence persists a safety-only hold without a provider, not an unverified cause', async () => {
+  await withServer(async base => {
+    const diagnosed = await post(base, '/api/diagnose', fixture);
+    assert.equal(diagnosed.status, 200);
+    const id = diagnosed.body.jobId;
+    const path = '/api/jobs/' + id;
+    const before = (await get(base, path)).body.job;
+    const calls = aiCalls;
+    const evidence = [{id:'held-observation', name:'Stationary brake inspection',
+      result:'Brake pedal sinks to floor', evidenceRole:'CONFIRMS', confirmedFault:'Brake hydraulic fault'}];
+    const held = await post(base, path + '/unverified-diagnosis', {evidence});
+    assert.equal(held.status, 409, JSON.stringify(held.body));
+    assert.equal(held.body.code, 'SAFETY_HOLD_ACTIVE');
+    assert.equal(held.body.safetyDisposition, 'DO_NOT_DRIVE');
+    assert.equal(held.body.evidenceSavedCount, 1);
+    assert.equal(held.body.savedEvidence[0].id, 'held-observation');
+    assert.equal(held.body.estimateReady, false);
+    assert.equal(held.body.unverifiedDiagnosis, undefined);
+    assert.equal(aiCalls, calls);
+    const after = (await get(base, path)).body.job;
+    assert.equal(after.status, 'TESTING');
+    assert.equal(after.diagnosis.revision, before.diagnosis.revision + 1);
+    assert.equal(after.diagnosis.result.diagnosisGenerated, false);
+    assert.equal(after.diagnosis.result.primaryCause, '');
+    assert.equal(after.diagnosis.result.safetyAuthority, 'DETERMINISTIC_REPORTED_HOLD');
+    assert.equal(after.diagnosis.result.driveDisposition, 'DO_NOT_DRIVE');
+    assert.equal(after.tests.length, 1);
+    assert.ok(!after.unverifiedDiagnosis || after.unverifiedDiagnosis.stale);
+    const retry = await post(base, path + '/unverified-diagnosis', {evidence});
+    assert.equal(retry.status, 409);
+    assert.equal(retry.body.safetyDisposition, 'DO_NOT_DRIVE');
+    assert.equal(retry.body.evidenceReusedCount, 1);
+    const reread = (await get(base, path)).body.job;
+    assert.deepEqual(reread, after);
+    assert.equal(aiCalls, calls);
+    assert.equal((await post(base, path + '/verify', {confirmed:true, confirmedCause:'Brake hydraulic fault',
+      conclusion:'Confirmed by stationary inspection', evidenceTestIds:['held-observation']})).status, 409);
+    assert.equal((await post(base, '/api/estimateHeuristic', {jobId:id})).status, 409);
   });
 });

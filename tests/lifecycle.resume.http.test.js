@@ -88,6 +88,21 @@ test('resume lookup: own shop reads its job; another shop and anonymous callers 
       });
       return { status: response.status, body: await response.json() };
     };
+    const heldPath = held.jobId + '/unverified-diagnosis';
+    const authorizedHold = await commercial(heldPath, {});
+    assert.equal(authorizedHold.status, 409);
+    assert.equal(authorizedHold.body.safetyDisposition, 'DO_NOT_DRIVE');
+    const deniedHold = await commercial(heldPath, {}, 'resume-beta-key');
+    assert.equal(deniedHold.status, 404);
+    assert.equal(deniedHold.body.safetyDisposition, undefined);
+    const batchHold = await commercial(held.jobId + '/tests/batch', {evidence:[]});
+    assert.equal(batchHold.status, 200);
+    assert.equal(batchHold.body.safetyDisposition, 'DO_NOT_DRIVE');
+    const badBatch = await commercial(held.jobId + '/tests/batch', {evidence:[{id:'invalid'}]});
+    assert.equal(badBatch.status, 409);
+    assert.equal(badBatch.body.safetyDisposition, 'DO_NOT_DRIVE');
+    const foreignBatch = await commercial(held.jobId + '/tests/batch', {evidence:[{id:'invalid'}]}, 'resume-beta-key');
+    assert.equal(foreignBatch.body.safetyDisposition, undefined);
     const center = 'estimate-center/' + held.jobId;
     assert.equal((await commercial(center + '/quick', {
       basis: 'PRELIMINARY_INSPECTION', workItems: [{ description: 'Stationary inspection', partsCost: 35 }], taxRate: 7.25

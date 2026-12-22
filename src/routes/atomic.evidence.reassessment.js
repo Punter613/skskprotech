@@ -2,6 +2,26 @@
 
 const express = require('express');
 const router = express.Router();
+const { getJob } = require('../services/job.lifecycle');
+const { hasPersistedSafetyHold } = require('../services/diagnostic.reassessment');
+
+function safetyDisposition(job) {
+  return hasPersistedSafetyHold(job?.diagnosis?.result) ? 'DO_NOT_DRIVE' : 'NO_RECORDED_HOLD';
+}
+
+// Errors can occur after evidence/reassessment has committed. Read only the
+// caller's scoped lifecycle, and never imply clearance on lookup failure.
+async function sendError(req, res, error) {
+  const payload = errorPayload(error, req.params.id);
+  if (error.safetyDisposition === 'DO_NOT_DRIVE') payload.safetyDisposition = 'DO_NOT_DRIVE';
+  else if (error.statusCode !== 404) {
+    try {
+      const job = await getJob(req.params.id, req.shopId, { fresh: true });
+      if (job && hasPersistedSafetyHold(job.diagnosis?.result)) payload.safetyDisposition = 'DO_NOT_DRIVE';
+    } catch { /* unknown is not clearance */ }
+  }
+  return res.status(error.statusCode || 409).json(payload);
+}
 const {
   persistEvidenceBatch,
   atomicUnverifiedDiagnosis
@@ -74,6 +94,7 @@ router.post('/:id/tests/batch', async (req, res) => {
       success: true,
       jobId: req.params.id,
       status: 'TESTING',
+      safetyDisposition: safetyDisposition(result.job),
       evidenceSavedCount: result.saved.length,
       evidenceReusedCount: result.reused.length,
       tests: result.saved,
@@ -81,7 +102,7 @@ router.post('/:id/tests/batch', async (req, res) => {
       diagnosisStale: result.saved.length > 0
     });
   } catch (error) {
-    return res.status(error.statusCode || 409).json(errorPayload(error, req.params.id));
+    return sendError(req, res, error);
   }
 });
 
@@ -103,6 +124,7 @@ router.post('/:id/unverified-diagnosis', async (req, res) => {
       success: true,
       jobId: job.jobId,
       status: job.status,
+      safetyDisposition: safetyDisposition(job),
       diagnosisState: job.unverifiedDiagnosis?.state || 'UNVERIFIED_DIAGNOSIS',
       diagnosisRevision: Number(job.diagnosis?.revision) || 1,
       reassessmentApplied: result.reassessmentApplied,
@@ -117,7 +139,7 @@ router.post('/:id/unverified-diagnosis', async (req, res) => {
       diagnosisStale: false
     });
   } catch (error) {
-    return res.status(error.statusCode || 409).json(errorPayload(error, req.params.id));
+    return sendError(req, res, error);
   }
 });
 

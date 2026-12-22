@@ -31,6 +31,9 @@ function isValidDiagnosticCandidate(value) {
 function assertValidDiagnosticResult(result = {}, message = 'A valid persisted diagnostic candidate is required') {
   if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error(message);
   if (result.generationFailed === true || result.parseFailed === true) throw new Error(message);
+  // Historical reassessment records may have a safety-only placeholder in
+  // primaryCause. It is not a candidate and cannot authorize VERIFY.
+  if (result.diagnosticStatus === 'SAFETY_TRIAGE_ONLY' && result.diagnosisGenerated === false) throw new Error(message);
 
   const candidate = candidateFromResult(result);
   if (!isValidDiagnosticCandidate(candidate)) throw new Error(message);

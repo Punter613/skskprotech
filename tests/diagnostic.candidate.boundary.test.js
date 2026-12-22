@@ -92,3 +92,11 @@ test('diagnosis persistence itself rejects invalid candidates and leaves lifecyc
   assert.equal(persisted.status, 'DIAGNOSING');
   assert.equal(persisted.diagnosis, null);
 });
+
+
+test('historical safety-only reassessment placeholder is not a diagnostic candidate', () => {
+  const result = {primaryCause:'Critical reported symptom; underlying fault not confirmed',
+    driveDisposition:'DO_NOT_DRIVE', diagnosticStatus:'SAFETY_TRIAGE_ONLY', diagnosisGenerated:false};
+  assert.throws(() => assertValidDiagnosticResult(result));
+  assert.throws(() => buildUnverifiedDiagnosis({diagnosis:{result},tests:[]}));
+});

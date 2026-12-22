@@ -184,21 +184,31 @@ function applicabilityMechanicObservations(job = {}) {
 
 // Reassessment cannot clear a critical restriction. Only deterministic observations
 // and the persisted diagnosis establish the lock, never candidate safety fields.
+function hasPersistedSafetyHold(result) {
+  return result?.driveDisposition === 'DO_NOT_DRIVE' || result?.safetyTriage === 'DETERMINISTIC';
+}
+
 function lockReassessmentSafety(job, candidate, previous = job.diagnosis?.result || {}) {
   const intake = job.intake || {};
   const observations = ['symptoms','customerStates','mechanicNotices','notes'].flatMap(k => Array.isArray(intake[k]) ? intake[k] : [])
     .concat((job.tests || []).flatMap(t => [t?.result, t?.notes].filter(Boolean)));
   const detected = detectCriticalSafety(observations);
-  if (!detected.triggered && previous.driveDisposition !== 'DO_NOT_DRIVE') return candidate;
+  if (!detected.triggered && !hasPersistedSafetyHold(previous)) return candidate;
   const critical = criticalSafetyResult(detected, summarizeDtcProvenance(jobDtcEvidence(job)));
-  const warnings = [...new Set([previous.driveDisposition === 'DO_NOT_DRIVE' && previous.safetyWarning, critical.safetyWarning].filter(v => typeof v === 'string' && v.trim()))];
+  const warnings = [...new Set([hasPersistedSafetyHold(previous) && previous.safetyWarning, critical.safetyWarning].filter(v => typeof v === 'string' && v.trim()))];
   if (!warnings.length) warnings.push('DO NOT DRIVE. Arrange towing and professional inspection.');
   critical.safetyWarning = warnings.join(' ');
   critical.recommendedTests = [...warnings, 'Arrange stationary professional inspection before any road test.'];
   // Arbitrary model prose and nested fields cannot be proven safe under a critical
   // lock. Keep only deterministic guidance and server-generated reassessment metadata.
   const locked = mergeCriticalSafetyDiagnosis({}, critical);
-  return {...critical, ...locked, diagnosisGenerated:false, diagnosticStatus:'SAFETY_TRIAGE_ONLY',
+  // Never manufacture a diagnostic cause or promote a prior precautionary
+  // signal to deterministic authority without a newly detected observation.
+  const authority = detected.triggered ? 'DETERMINISTIC_REPORTED_HOLD' : previous.safetyAuthority;
+  return {...critical, ...locked, primaryCause:'',
+    safetyAuthority: authority,
+    safetyTriage: detected.triggered || previous.safetyTriage === 'DETERMINISTIC' ? 'DETERMINISTIC' : 'PRECAUTIONARY',
+    diagnosisGenerated:false, diagnosticStatus:'SAFETY_TRIAGE_ONLY',
     reassessment: {applied:true, reason:reassessmentReason(job) || 'NEW_TEST_EVIDENCE',
       evidenceCount:Array.isArray(job.tests)?job.tests.length:0, reassessedAt:new Date().toISOString()}};
 }
@@ -333,6 +343,7 @@ module.exports = {
   reassessDiagnosis,
   sanitizeReassessment,
   lockReassessmentSafety,
+  hasPersistedSafetyHold,
   symptomRequiresVehicleMotion,
   isStationaryOnlyTest,
   jobDtcEvidence,

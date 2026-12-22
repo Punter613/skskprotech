@@ -183,6 +183,7 @@
       const persisted = [...(data.tests || []), ...(data.reusedTests || [])];
       mergeSavedEvidence(persisted);
       clearPersistedInputs(persisted);
+      if (applyReassessmentHold(data, context)) return;
 
       document.getElementById('candidate').textContent = 'New evidence recorded — diagnosis reassessment pending';
       document.getElementById('candidate').dataset.stale = '1';
@@ -199,6 +200,7 @@
       }
     } catch (error) {
       if (!isCurrentJobContext(context)) return;
+      if (applyReassessmentHold(error.data, context)) return;
       out.innerHTML = `<div class="status bad">${esc(error.message)}</div>`;
     } finally {
       saveButton.disabled = false;
@@ -223,13 +225,14 @@
 
       const data = await atomicPost(`/api/jobs/${encodeURIComponent(context.jobId)}/unverified-diagnosis`, { evidence: submitted });
       if (!isCurrentJobContext(context)) return;
-      if (data.diagnosisState !== 'UNVERIFIED_DIAGNOSIS') {
+      const persisted = [...(data.savedEvidence || []), ...(data.reusedEvidence || [])];
+      if (data.diagnosisState !== 'UNVERIFIED_DIAGNOSIS' && data.safetyDisposition !== 'DO_NOT_DRIVE') {
+        if (applyReassessmentHold(data, context)) return;
         throw new Error('Backend did not return an UNVERIFIED_DIAGNOSIS');
       }
-
-      const persisted = [...(data.savedEvidence || []), ...(data.reusedEvidence || [])];
       mergeSavedEvidence(persisted);
       clearPersistedInputs(persisted);
+      if (applyReassessmentHold(data, context)) return;
       renderUnverified(data);
       document.getElementById('testOut').innerHTML = Number(data.evidenceSavedCount || 0)
         ? `<div class="status ok">Evidence save + diagnosis reassessment completed as one serialized action. Revision ${Number(data.diagnosisRevision || 1)} is current.</div>`
@@ -245,6 +248,7 @@
         mergeSavedEvidence(persisted);
         clearPersistedInputs(persisted);
       }
+      if (applyReassessmentHold(error.data, context)) return;
       if (data.diagnosisStale === true) {
         document.getElementById('candidate').textContent = 'Evidence saved — prior diagnosis STALE; reassessment failed';
         document.getElementById('candidate').dataset.stale = '1';
