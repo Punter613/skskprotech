@@ -1284,3 +1284,45 @@ test('B1 keyed critical intake stays DO NOT DRIVE on exact replay without provid
     assert.deepEqual((await get(base,path)).body.job,before);
   });
 });
+
+test('B7 an interrupted completion never leaves a diagnosis result without its evidence packet', async () => {
+  await withServer(async base => {
+    // Fail the first durable write after a diagnosis result exists; whatever
+    // reached storage must be all-or-nothing for the result + packet.
+    let failedOnce = false;
+    global.__jobs = new Proxy({}, { set(target, key, value) {
+      if (!failedOnce && value?.diagnosis?.result && value.status === 'TESTING') {
+        failedOnce = true;
+        if (!value.diagnosis.evidencePacket) { target[key] = value; return true; } // first of two writes lands
+        throw new Error('simulated storage interruption');
+      }
+      if (failedOnce && value?.diagnosis?.evidencePacket && !target[key]?.diagnosis?.evidencePacket) {
+        throw new Error('simulated storage interruption');
+      }
+      target[key] = value; return true;
+    } });
+    const response = await post(base, '/api/diagnose', { ...fixture, requestId: 'b7-interrupted' });
+    assert.notEqual(response.status, 200, 'an interrupted completion is not acknowledged');
+    const stored = Object.values(global.__jobs);
+    assert.equal(stored.length, 1);
+    const job = stored[0];
+    assert.ok(!(job.diagnosis?.result && !job.diagnosis?.evidencePacket),
+      'a persisted diagnosis result must carry its evidence packet: ' + JSON.stringify({status: job.status, hasResult: !!job.diagnosis?.result, hasPacket: !!job.diagnosis?.evidencePacket}));
+  });
+});
+
+test('B7 a successful Diagnose persists result, packet and sanitized intake in one write', async () => {
+  await withServer(async base => {
+    const writes = [];
+    global.__jobs = new Proxy({}, { set(target, key, value) { writes.push(JSON.parse(JSON.stringify(value))); target[key] = value; return true; } });
+    const response = await post(base, '/api/diagnose', { ...fixture, requestId: 'b7-single-write' });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const withResult = writes.filter(job => job.diagnosis?.result);
+    assert.equal(withResult.length, 1, 'exactly one write carries the diagnosis result');
+    assert.ok(withResult[0].diagnosis.evidencePacket, 'and it carries the evidence packet');
+    assert.equal(withResult[0].status, 'TESTING');
+    assert.deepEqual(withResult[0].intake.obdCodes, [], 'untrusted entered codes stay out of trusted obdCodes');
+    const stored = (await get(base, '/api/jobs/' + response.body.jobId)).body.job;
+    assert.deepEqual(stored.diagnosis.evidencePacket, withResult[0].diagnosis.evidencePacket);
+  });
+});

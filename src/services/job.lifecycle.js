@@ -675,7 +675,11 @@ async function patchJob(jobId, patch = {}, shopId = '', { expectedRevision, requ
   return persist(updated, shopId, { requireDurable });
 }
 
+// B7: an optional evidencePacket and sanitized intake are written in the SAME
+// revision-guarded write as the result, so a diagnosis result can never be
+// stored without the packet that VERIFY, reassessment and the knowledge core read.
 async function recordDiagnosis(jobId, diagnosis, traceLog = null, shopId = '', options = {}) {
+  const { evidencePacket, intake, ...writeOptions } = options || {};
   // An explicit insufficient-evidence result (no candidate, not repair-authorized)
   // may be persisted for testing; an explicit safety-only hold may
   // also be retained without a cause. VERIFY and Estimate still require a candidate.
@@ -688,8 +692,9 @@ async function recordDiagnosis(jobId, diagnosis, traceLog = null, shopId = '', o
   }
   return patchJob(jobId, {
     status: 'TESTING',
-    diagnosis: { result, traceLog, revision: 1, recordedAt: nowIso() }
-  }, shopId, options);
+    ...(intake ? { intake } : {}),
+    diagnosis: { result, traceLog, revision: 1, recordedAt: nowIso(), ...(evidencePacket ? { evidencePacket } : {}) }
+  }, shopId, writeOptions);
 }
 
 async function recordDiagnosisFailure(jobId, error, shopId = '', options = {}) {

@@ -34,12 +34,12 @@ test('authenticated HTTP lifecycle passes server shop context into storage', () 
   assert.ok(middleware.includes('createJob(diagnosisInput, req.shopId)'));
   assert.ok(middleware.includes('createInitialDiagnosisJob(diagnosisInput, req.shopId)'));
   assert.ok(middleware.includes('getJob(jobId, req.shopId)'));
-  // The diagnosis write returns the committed snapshot; packet attachment is
-  // bound to that exact revision instead of accepting a later read.
+  // B7: result, evidence packet and sanitized intake are one write, bound to
+  // the guarded revision of the shop-scoped job instead of a later read.
   assert.ok(middleware.includes('const options = { expectedRevision: job.revision, ...(keyed ? { requireDurable: true } : {}) }'));
-  assert.ok(middleware.includes('recordDiagnosis(job.jobId, payload.result, payload.traceLog || null, req.shopId, options)'));
+  assert.ok(middleware.includes('await recordDiagnosis(job.jobId, payload.result, payload.traceLog || null, req.shopId, {\n          ...options,\n          evidencePacket,'));
   assert.ok(middleware.includes('recordDiagnosisFailure(job.jobId, payload?.details || payload?.error || \'Diagnosis failed\', req.shopId, options)'));
-  assert.ok(middleware.includes('}, req.shopId, { ...options, expectedRevision: Number(persisted?.revision) || 0 });'));
+  assert.equal(middleware.includes('Number(persisted?.revision)'), false, 'no second completion write');
   assert.ok(protectedJobs.includes('getJob(req.params.id, req.shopId, { fresh: true })'));
   assert.ok(authorizedEstimate.includes('getJob(jobId, req.shopId)'));
   assert.ok(access.includes("markPrincipal(req, 'shop_key', shopId, { shopId })"));

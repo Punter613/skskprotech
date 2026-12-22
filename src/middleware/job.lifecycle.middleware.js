@@ -249,18 +249,23 @@ async function diagnosisLifecycle(req, res, next) {
         return creationRecovery(job);
       }
       if (payload?.success && payload?.result) {
-        // Do not overwrite evidence (including a newly committed hold) that
-        // arrived while the initial provider request was in flight.
-        const persisted = await recordDiagnosis(job.jobId, payload.result, payload.traceLog || null, req.shopId, options);
+        // B7: build the evidence packet first, then persist the result, the
+        // packet and the sanitized intake in ONE revision-guarded write. An
+        // interruption leaves either the whole completion or none of it, never
+        // a result without its packet. The revision guard still refuses to
+        // overwrite evidence (including a newly committed hold) that arrived
+        // while the provider request was in flight; the intake is derived from
+        // the snapshot at that guarded revision.
         const evidencePacket = packetFromDiagnosisRequest(req, payload);
-        await patchJob(job.jobId, {
+        await recordDiagnosis(job.jobId, payload.result, payload.traceLog || null, req.shopId, {
+          ...options,
+          evidencePacket,
           intake: {
-            ...(persisted?.intake || {}),
+            ...(job.intake || {}),
             dtcEvidence: publicDtcEvidence(dtcEvidence),
             obdCodes: trustedDtcCodes(dtcEvidence)
-          },
-          diagnosis: { ...(persisted?.diagnosis || {}), evidencePacket }
-        }, req.shopId, { ...options, expectedRevision: Number(persisted?.revision) || 0 });
+          }
+        });
         return { ...payload, jobId: job.jobId, invoiceNumber: job.jobId };
       }
       await recordDiagnosisFailure(job.jobId, payload?.details || payload?.error || 'Diagnosis failed', req.shopId, options);
