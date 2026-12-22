@@ -197,7 +197,7 @@
           failure = response.status === 400 ? `Request rejected (HTTP 400): ${reason}` : reason;
           data = null;
         }
-      } catch (err) { failure = err.message; }
+      } catch (err) { failure = err?.name === 'TimeoutError' ? 'Diagnosis took longer than 90 seconds. It may still be running; a new attempt is refused until it finishes, so wait a minute before trying again.' : err.message; }
       if (!data) throw new Error(failure);
       const result = data.result || {};
       if (result.driveDisposition === 'DO_NOT_DRIVE' || result.safetyTriage === 'DETERMINISTIC') {

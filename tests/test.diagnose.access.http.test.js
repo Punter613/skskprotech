@@ -206,3 +206,83 @@ test('normal preview verification fixture is not a reported critical symptom; fl
   assert.equal(detectCriticalSafety(vm.runInNewContext(fixture[1])).triggered, false);
   assert.equal(detectCriticalSafety(['Flashing check-engine light after driving through standing water']).triggered, true);
 });
+
+test('B1 guest: a client abort does not free the in-flight slot while the diagnosis is still running', async () => {
+  let unlock;
+  const release = new Promise(resolve => { unlock = resolve; });
+  let started;
+  const firstStarted = new Promise(resolve => { started = resolve; });
+  let runs = 0;
+  await withServer({ maxInFlight: 1, onIntake(req, res) {
+    runs++;
+    started();
+    release.then(() => res.json({ success: true }));
+  } }, async ({ base }) => {
+    const controller = new AbortController();
+    const first = fetch(base + '/api/test/diagnose', { method: 'POST', signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', 'X-SKSK-API-Key': 'demo-test-secret' }, body: JSON.stringify(VALID) }).catch(e => e);
+    await firstStarted;
+    controller.abort();
+    await first;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const retry = fetch(base + '/api/test/diagnose', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-SKSK-API-Key': 'demo-test-secret' }, body: JSON.stringify(VALID) });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const dispatched = runs;
+    unlock();
+    assert.equal(dispatched, 1, 'no second provider dispatch while the first is still running');
+    assert.equal((await retry).status, 429, 'an abandoned request still occupies its provider slot');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const after = await fetch(base + '/api/test/diagnose', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-SKSK-API-Key': 'demo-test-secret' }, body: JSON.stringify(VALID) });
+    assert.equal(after.status, 200, 'the slot is released once the diagnosis handler finishes');
+  });
+}, { concurrency: false });
+
+test('B1 guest: one running diagnosis per client address prevents a duplicate provider dispatch below the global cap', async () => {
+  let unlock;
+  const release = new Promise(resolve => { unlock = resolve; });
+  let started;
+  const firstStarted = new Promise(resolve => { started = resolve; });
+  let runs = 0;
+  await withServer({ maxInFlight: 2, onIntake(req, res) {
+    runs++;
+    started();
+    release.then(() => res.json({ success: true }));
+  } }, async ({ post }) => {
+    const first = post(VALID);
+    await firstStarted;
+    const duplicate = await post(VALID);
+    assert.equal(duplicate.status, 429);
+    assert.equal((await duplicate.json()).code, 'TESTER_DIAGNOSIS_IN_PROGRESS');
+    assert.equal(runs, 1);
+    unlock();
+    assert.equal((await first).status, 200);
+    assert.equal((await post(VALID)).status, 200, 'the address is free again once the first diagnosis ends');
+  });
+}, { concurrency: false });
+
+test('B1 guest: a handler that never responds releases its slot at the hold bound', async () => {
+  const quota = createTestDiagnosisQuota({ maxInFlight: 1, maxHoldMs: 1000, dailyMax: 10, perIpMax: 10 });
+  const fakeRes = () => {
+    const res = { statusCode: 200, headers: {}, body: null,
+      setHeader(k, v) { this.headers[k] = v; }, status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this.end(); }, end() { return this; }, once() {} };
+    return res;
+  };
+  let nexts = 0;
+  quota({ ip: '10.0.0.1' }, fakeRes(), () => { nexts++; });
+  const blocked = fakeRes();
+  quota({ ip: '10.0.0.2' }, blocked, () => { nexts++; });
+  assert.equal(blocked.statusCode, 429);
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  const later = fakeRes();
+  quota({ ip: '10.0.0.2' }, later, () => { nexts++; });
+  assert.equal(later.statusCode, 200);
+  assert.equal(nexts, 2);
+});
+
+test('B1 guest page explains a client timeout without inviting a duplicate dispatch', () => {
+  const page = fs.readFileSync(path.join(__dirname, '../public/try.html'), 'utf8');
+  assert.match(page, /err\?\.name === 'TimeoutError' \? 'Diagnosis took longer than 90 seconds\. It may still be running; a new attempt is refused until it finishes/);
+});
