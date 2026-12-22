@@ -94,3 +94,31 @@ deployed. It does not persist customer details or request IDs to browser storage
 guarantee recovery across reloads/tabs/account changes, or make diagnosis or
 return-visit creation idempotent. Verify frontend/backend deployment alignment
 before enabling this workflow in a hosted environment.
+
+## Return-visit creation retry boundary (server)
+
+`POST /:id/return-visit` accepts an optional shop-scoped `requestId` (alias
+`idempotencyKey`, which must agree when both are sent). A keyed request gets a
+deterministic `SKSK-R-` lifecycle in the caller's shop. The existing unique
+`job_id` constraint arbitrates competing inserts. The first durable insert
+carries the parent relationship, any restriction inherited from the scoped
+lineage or raised by new critical intake, and a fingerprint of what the caller
+submitted (parent, odometer, customer states, mechanic notices, codes). Values
+copied from the parent are not bound, so a later edit to the parent does not
+break an honest retry. No raw key is stored.
+
+The first creation returns 201 (`created: true`). An identical replay, including
+after a lost insert acknowledgement or a concurrent duplicate, returns the same
+lifecycle with 200 (`created: false`) and writes nothing to the child or the
+parent. Replay reports `DO_NOT_DRIVE` when the child is held or the lineage
+holds a restriction now, even one recorded after the child was created, without
+writing it; `NO_RECORDED_HOLD` is never clearance. A reused key with another
+parent or intake returns 409 `RETURN_VISIT_KEY_REUSED` without a lifecycle
+identity; a malformed or contradictory key returns 400
+`INVALID_RETURN_VISIT_REQUEST_KEY` before any read. With configured storage, a
+read or write failure is 503 and never a memory-only success. A parent outside
+the caller's shop is 404.
+
+Unkeyed callers keep the existing behavior, and the Estimate Center's Create
+Return Visit button does not send a key yet. Browser adoption, guest diagnose
+and hosted multi-process validation remain separate.

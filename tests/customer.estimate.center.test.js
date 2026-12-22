@@ -631,3 +631,46 @@ test('B1 estimate job: malformed keys and contradictory aliases reject before cr
     }
   });
 });
+
+test('B1 return visit HTTP: keyed creation is 201 once, replay is 200 without a new lifecycle, and conflicts carry no identity', async () => {
+  await withServer(async base => {
+    const prior = await request(base, '/api/jobs/estimate-center/job', 'POST', { customer: { name: 'Return customer' }, vehicle: { year: 2018, make: 'Kia', model: 'Sorento' } });
+    assert.equal(prior.status, 201);
+    const path = '/api/jobs/estimate-center/' + prior.body.jobId + '/return-visit';
+    const body = { requestId: 'return-retry-1', mileage: 88000, customerStates: ['Noise came back'] };
+    const first = await request(base, path, 'POST', body);
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+    assert.equal(first.body.created, true);
+    assert.match(first.body.jobId, /^SKSK-R-[0-9A-F]{32}$/);
+    assert.equal(first.body.relationship.priorLifecycleNumber, prior.body.jobId);
+    assert.equal(first.body.safetyDisposition, 'NO_RECORDED_HOLD');
+    const count = Object.keys(global.__jobs).length;
+    const before = (await request(base, '/api/jobs/' + first.body.jobId)).body.job;
+    const replays = await Promise.all([request(base, path, 'POST', body), request(base, path, 'POST', { ...body, requestId: undefined, idempotencyKey: 'return-retry-1' })]);
+    for (const replay of replays) {
+      assert.equal(replay.status, 200, JSON.stringify(replay.body));
+      assert.equal(replay.body.created, false);
+      assert.equal(replay.body.jobId, first.body.jobId);
+    }
+    assert.equal(Object.keys(global.__jobs).length, count);
+    assert.deepEqual((await request(base, '/api/jobs/' + first.body.jobId)).body.job, before);
+    const conflict = await request(base, path, 'POST', { ...body, mileage: 88001 });
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.code, 'RETURN_VISIT_KEY_REUSED');
+    assert.equal(conflict.body.jobId, undefined);
+    const invalid = await request(base, path, 'POST', { requestId: 'a', idempotencyKey: 'b' });
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.body.code, 'INVALID_RETURN_VISIT_REQUEST_KEY');
+    const missing = await request(base, '/api/jobs/estimate-center/SKSK-20261221-NOPE00/return-visit', 'POST', body);
+    assert.equal(missing.status, 404);
+    const history = await request(base, '/api/jobs/estimate-center/' + prior.body.jobId);
+    assert.deepEqual(history.body.returnVisits.map(v => v.lifecycleNumber), [first.body.jobId], 'one child despite retries');
+    const concurrent = await Promise.all([1, 2, 3].map(() => request(base, path, 'POST', { requestId: 'return-parallel' })));
+    assert.deepEqual(concurrent.map(r => r.status).sort(), [200, 200, 201]);
+    assert.equal(new Set(concurrent.map(r => r.body.jobId)).size, 1);
+    const unkeyed = await request(base, path, 'POST', {});
+    assert.equal(unkeyed.status, 201);
+    assert.equal(unkeyed.body.created, true);
+    assert.match(unkeyed.body.jobId, /^SKSK-\d{8}-[0-9A-F]{6}$/);
+  });
+});

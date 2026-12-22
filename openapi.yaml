@@ -1878,7 +1878,7 @@ paths:
       tags:
       - estimate-center
       summary: Open a return visit
-      description: Creates a new lifecycle linked to a prior one for the same vehicle. Carries forward a recorded restriction in the scoped lineage or applies a hold for new critical intake. The relationship and restriction are committed at creation; no previous diagnostic or commercial authority is transferred. NO_RECORDED_HOLD is not clearance to drive.
+      description: Creates a new lifecycle linked to a prior one for the same vehicle. Carries forward a recorded restriction in the scoped lineage or applies a hold for new critical intake. The relationship and restriction are committed at creation; no previous diagnostic or commercial authority is transferred. NO_RECORDED_HOLD is not clearance to drive. With an optional opaque request key, the first creation returns 201 with a shop-scoped SKSK-R- lifecycle carrying the relationship, restriction and creation binding in its first insert; a same-key replay with the same parent and submitted intake returns that lifecycle with 200 and no write, and reports DO_NOT_DRIVE when the lineage holds a restriction now. A reused key with another parent or intake returns 409 RETURN_VISIT_KEY_REUSED without a lifecycle identity. Unkeyed requests create distinct lifecycles.
       operationId: createReturnVisit
       security:
       - ShopApiKey: []
@@ -1898,6 +1898,18 @@ paths:
             schema:
               type: object
               properties:
+                requestId:
+                  type: string
+                  minLength: 1
+                  maxLength: 160
+                  pattern: '^[A-Za-z0-9._:-]+$'
+                  description: Optional opaque per-intent creation key, scoped to the authenticated shop. Retain across retries.
+                idempotencyKey:
+                  type: string
+                  minLength: 1
+                  maxLength: 160
+                  pattern: '^[A-Za-z0-9._:-]+$'
+                  description: Alias of requestId; both must agree if supplied.
                 mileage:
                   oneOf:
                   - type: integer
@@ -1916,8 +1928,8 @@ paths:
                     type: string
               additionalProperties: true
       responses:
-        '201':
-          description: Created
+        '200':
+          description: Existing keyed return visit returned without mutation (created false).
           content:
             application/json:
               schema:
@@ -1926,6 +1938,11 @@ paths:
                   success:
                     type: boolean
                     example: true
+                  created:
+                    type: boolean
+                    example: false
+                  status:
+                    type: string
                   lifecycleNumber:
                     type: string
                   jobId:
@@ -1947,6 +1964,44 @@ paths:
                 required:
                 - success
                 additionalProperties: true
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  created:
+                    type: boolean
+                    example: true
+                  status:
+                    type: string
+                  lifecycleNumber:
+                    type: string
+                  jobId:
+                    type: string
+                  safetyDisposition:
+                    type: string
+                    enum:
+                    - DO_NOT_DRIVE
+                    - NO_RECORDED_HOLD
+                  relationship:
+                    type: object
+                    additionalProperties: true
+                  customer:
+                    type: object
+                    additionalProperties: true
+                  vehicle:
+                    type: object
+                    additionalProperties: true
+                required:
+                - success
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
