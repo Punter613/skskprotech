@@ -8,14 +8,14 @@ const { diagnosisLifecycle } = require('../src/middleware/job.lifecycle.middlewa
 function resetJobs() { global.__jobs = {}; }
 function jobCount() { return Object.keys(global.__jobs || {}).length; }
 
-async function withServer(run) {
+async function withServer(run, handler) {
   const app = express();
   app.use(express.json());
   app.use('/api/diagnose', diagnosisLifecycle);
-  app.post('/api/diagnose', (req, res) => res.json({
+  app.post('/api/diagnose', handler || ((req, res) => res.json({
     success: true,
     result: { primaryCause: 'test candidate', safetyRisk: false, urgency: 'soon' }
-  }));
+  })));
   const server = await new Promise(resolve => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -103,4 +103,46 @@ test('minimal valid diagnostic inputs still pass the pre-create guard', async ()
       assert.equal(jobCount(), 1);
     }
   });
+});
+
+
+test('keyed first reported hold survives a contradictory downstream success or failure',async()=>{
+  for(const failure of [false,true]){
+    resetJobs();
+    let calls=0;
+    await withServer(async base=>{
+      const submit=async()=>{const response=await fetch(base+'/api/diagnose',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestId:'held-insert',symptoms:['Brake pedal sinks to the floor']})});return {status:response.status,body:await response.json()};};
+      const first=await submit();
+      assert.equal(first.status,409);
+      assert.equal(first.body.safetyDisposition,'DO_NOT_DRIVE');
+      assert.equal(first.body.result,undefined);
+      const before=JSON.parse(JSON.stringify(Object.values(global.__jobs)[0]));
+      assert.equal(before.revision,1);
+      assert.equal(before.diagnosis.result.driveDisposition,'DO_NOT_DRIVE');
+      const retry=await submit();
+      assert.equal(retry.status,409);
+      assert.equal(retry.body.jobId,first.body.jobId);
+      assert.equal(retry.body.safetyDisposition,'DO_NOT_DRIVE');
+      assert.equal(calls,1);
+      assert.deepEqual(Object.values(global.__jobs)[0],before);
+    },(req,res)=>{calls++;return failure?res.status(503).json({success:false,error:'Unavailable'}):res.json({success:true,result:{primaryCause:'contradiction',urgency:'soon',safetyRisk:false}});});
+  }
+});
+
+test('keyed provider failure recovers existing DIAG_FAILED job without another downstream invocation',async()=>{
+  let calls=0;
+  await withServer(async base=>{
+    const submit=async()=>{const response=await fetch(base+'/api/diagnose',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestId:'failure-replay',symptoms:['Rough idle']})});return {status:response.status,body:await response.json()};};
+    const first=await submit();
+    assert.equal(first.status,503);assert.match(first.body.jobId,/^SKSK-D-/);
+    const before=JSON.parse(JSON.stringify(Object.values(global.__jobs)[0]));
+    assert.equal(before.status,'DIAG_FAILED');
+    const retry=await submit();
+    assert.equal(retry.status,409);
+    assert.equal(retry.body.code,'DIAGNOSIS_CREATION_ALREADY_EXISTS');
+    assert.equal(retry.body.jobId,first.body.jobId);
+    assert.equal(retry.body.status,'DIAG_FAILED');
+    assert.equal(calls,1);
+    assert.deepEqual(Object.values(global.__jobs)[0],before);
+  },(req,res)=>{calls++;return res.status(503).json({success:false,error:'Unavailable'});});
 });

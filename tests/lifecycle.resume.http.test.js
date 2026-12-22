@@ -34,6 +34,10 @@ test('resume lookup: own shop reads its job; another shop and anonymous callers 
   const app = express();
   app.use(express.json());
   app.use('/api/jobs', requireApiAccess, jobsRouter);
+  const { diagnosisLifecycle } = require('../src/middleware/job.lifecycle.middleware');
+  let admittedDiagnoses=0;
+  app.use('/api/diagnose',requireApiAccess,diagnosisLifecycle);
+  app.post('/api/diagnose',(req,res)=>{admittedDiagnoses++;return res.status(503).json({success:false,error:'Synthetic unavailable'});});
   const server = http.createServer(app);
   try {
     const job = await createJob({
@@ -133,6 +137,33 @@ test('resume lookup: own shop reads its job; another shop and anonymous callers 
     assert.equal(alphaReplay.status, 200);
     assert.deepEqual(alphaReplay.body.invoice, billed.body.invoice);
     assert.deepEqual(await getJob(held.jobId, 'shop_alpha'), heldAfter);
+
+    // Initial keyed Diagnose recovery uses the server-authenticated shop,
+    // not the submitted job or shop identity, even on an error response.
+    const createDiagnostic=async(key,extra={})=>{
+      const response=await fetch(base.replace('/api/jobs/','/api/diagnose'),{
+        method:'POST',headers:{'content-type':'application/json',...(key?{'X-SKSK-API-Key':key}:{})},
+        body:JSON.stringify({requestId:'scoped-diagnosis-key',symptoms:['Rough idle'],...extra})
+      });
+      return {status:response.status,body:await response.json()};
+    };
+    assert.equal((await createDiagnostic(null)).status,401);
+    assert.equal(admittedDiagnoses,0);
+    const diagnosticAlpha=await createDiagnostic('resume-alpha-key',{shopId:'shop_beta',jobId:job.jobId});
+    assert.equal(diagnosticAlpha.status,503);
+    assert.match(diagnosticAlpha.body.jobId,/^SKSK-D-/);
+    const alphaId=diagnosticAlpha.body.jobId;
+    assert.equal((await getJob(alphaId,'shop_alpha')).status,'DIAG_FAILED');
+    assert.equal(await getJob(alphaId,'shop_beta'),null);
+    const replayAlpha=await createDiagnostic('resume-alpha-key');
+    assert.equal(replayAlpha.status,409);
+    assert.equal(replayAlpha.body.jobId,alphaId);
+    assert.equal(replayAlpha.body.code,'DIAGNOSIS_CREATION_ALREADY_EXISTS');
+    const diagnosticBeta=await createDiagnostic('resume-beta-key');
+    assert.equal(diagnosticBeta.status,503);
+    assert.notEqual(diagnosticBeta.body.jobId,alphaId);
+    assert.equal((await call(alphaId,'resume-beta-key')).status,404);
+    assert.equal(admittedDiagnoses,2);
 
   } finally {
     await new Promise(resolve => server.listening ? server.close(resolve) : resolve());

@@ -148,7 +148,7 @@ paths:
       tags:
       - diagnose
       summary: Diagnose and persist a lifecycle job
-      description: Creates a shop-scoped lifecycle job, runs deterministic safety triage first, then the evidence-bound diagnosis. The result is a candidate, never a verified fault. AI rate limited.
+      description: Creates a shop-scoped lifecycle job, runs deterministic safety triage first, then the evidence-bound diagnosis. The result is a candidate, never a verified fault. Optional requestId or idempotencyKey binds one initial lifecycle to the exact submitted intake. An identical replay returns 409 with the existing lifecycle identity and no new diagnosis. AI rate limited.
       operationId: runDiagnose
       security:
       - ShopApiKey: []
@@ -172,6 +172,26 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Existing keyed initial diagnosis lifecycle (DIAGNOSIS_CREATION_ALREADY_EXISTS), conflicting intake (DIAGNOSIS_CREATION_KEY_REUSED), or lifecycle revision conflict. Recovery carries the scoped jobId, current status, and recorded safety disposition without a diagnosis candidate; Resume Job to read current state. NO_RECORDED_HOLD is not driving clearance.
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Error'
+                - type: object
+                  properties:
+                    jobId:
+                      type: string
+                    status:
+                      type: string
+                    safetyDisposition:
+                      type: string
+                      enum:
+                      - DO_NOT_DRIVE
+                      - NO_RECORDED_HOLD
+                    safetyWarning:
+                      type: string
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -3366,6 +3386,18 @@ components:
     DiagnoseRequest:
       type: object
       properties:
+        requestId:
+          type: string
+          minLength: 1
+          maxLength: 160
+          pattern: '^[A-Za-z0-9._:-]+$'
+          description: Optional shop-scoped initial creation key. Generate a cryptographically random value for each distinct intention and retain it across ambiguous retries.
+        idempotencyKey:
+          type: string
+          minLength: 1
+          maxLength: 160
+          pattern: '^[A-Za-z0-9._:-]+$'
+          description: Alias for requestId; both must match when supplied.
         vin:
           type: string
         mileage:
@@ -3411,7 +3443,7 @@ components:
         axleCode:
           type: string
       additionalProperties: true
-      description: Requires at least a VIN, vehicle information, an observation, or DTC evidence. Legacy obdCodes/codes are treated as unverified entered context; only scan-tool dtcEvidence is trusted. A client-supplied jobId is ignored.
+      description: Requires at least a VIN, vehicle information, an observation, or DTC evidence. Legacy obdCodes/codes are treated as unverified entered context; only scan-tool dtcEvidence is trusted. Client-supplied jobId and shopId are ignored. Keyed retries bind complete submitted JSON intake except those identity fields and the two key aliases; object member order is immaterial, array order and value types remain meaningful.
     GuestDiagnoseRequest:
       type: object
       properties:

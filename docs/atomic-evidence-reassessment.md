@@ -61,3 +61,33 @@ This flow does not change verification semantics:
 `POST /api/jobs/:id/unverified-diagnosis`
 
 The same optional `evidence` array may be supplied. Existing callers sending `{}` remain compatible.
+
+
+## Initial Diagnose creation recovery (separate from reassessment)
+
+Authenticated shop callers may supply an optional high-entropy requestId (alias
+idempotencyKey, agreeing when both appear) on POST /api/diagnose. Unlike ordinary
+unkeyed Diagnose, a keyed attempt reserves a single stable shop-scoped SKSK-D-
+lifecycle through the existing unique job_id constraint. The first insert binds
+the canonical submitted intake fingerprint, sanitized DTC provenance, and any
+deterministic reported-symptom safety restriction in revision one. Client jobId
+and shopId cannot set identity. No raw key is stored. With configured storage,
+read or write failure is 503; no memory-only acknowledgement.
+
+Only the request that receives a successful initial insert acknowledgement may
+enter the initial Diagnose route. Exact replay returns HTTP 409 with
+DIAGNOSIS_CREATION_ALREADY_EXISTS, scoped jobId, current status and recorded
+safety disposition, **not** a prior diagnosis candidate. Use Resume Job/readback
+to inspect current persisted state. A reused key with different intake returns
+409 DIAGNOSIS_CREATION_KEY_REUSED without a job identity; invalid keys return
+400. Object key ordering is ignored; JSON types, array order and other submitted
+fields are bound. NO_RECORDED_HOLD never means safe to drive.
+
+This is creation idempotency, not a guarantee of completed diagnosis or
+exactly-once external provider execution. A lost initial insert acknowledgement
+or interrupted provider can leave a DIAGNOSING lifecycle requiring operator
+reconciliation rather than automatically spending another provider call.
+A recorded failed diagnosis remains DIAG_FAILED on replay. The existing
+revision-guarded two-write diagnosis/evidence-packet completion remains separate.
+Guest, existing unkeyed clients, return-visit creation and browser adoption
+remain separate; hosted multi-process validation is outstanding.
