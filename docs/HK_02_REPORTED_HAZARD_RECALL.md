@@ -88,3 +88,24 @@ and smoke" with no location, and "pedal stuck to floor" (brake or gas unclear).
 "Steering wheel came off" holds as `wheelLoss`. Repaired history still requires
 "last year / years ago / previous vehicle", so "last summer and was repaired"
 holds conservatively.
+
+
+## Ambiguous-phrase ruling (#375, Dec 22 2026)
+
+Brian's ruling (Hammer and Muse concurring on the holds) settles the #374
+unmatched list:
+
+| Report | Disposition |
+|---|---|
+| Brake fade ("brakes fade/fading", "brake fade") | DO NOT DRIVE (`sinkingBrake`) |
+| "Brake pedal to the floor" | DO NOT DRIVE (`sinkingBrake`) |
+| Burning smell together with smoke | DO NOT DRIVE (`fire`) |
+| Wheel or tire wobble without a severity word | Advisory `wheelWobble` (a severe wobble already holds as `wheelLoss`) |
+| A bare "fire" | Clarification prompt `clarifyFire` |
+| A bare "brakes stopped" | Clarification prompt `clarifyBrakesStopped` |
+| A bare "pedal to the floor" | Clarification prompt `clarifyPedalFloor` (a gas, accelerator or clutch pedal is excluded) |
+
+Clarification prompts ride the advisory tier: they ask the reporter to tell us
+more, give the stop-and-tow condition in plain words, never set DO NOT DRIVE,
+are suppressed under a hold, and state that they are not a driving hold and do
+not mean the vehicle is safe.

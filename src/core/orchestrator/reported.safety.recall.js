@@ -41,6 +41,10 @@ const rules = [
   ['tireStructure', /\bbulging\s+(?:tire|tyre|sidewall)\b|\bblown\s+(?:out\s+)?(?:tire|tyre)\b|\b(?:tire|tyre)\s+(?:just\s+)?blew(?:\s+out)?\b|\btread\s+(?:(?:is|was)\s+)?coming\s+apart\b|\b(?:(?:tire|tyre)\s+)belts?\s+(?:(?:has|is|was)\s+)?separat(?:ed|ing)\b|\bbelts?\s+(?:(?:has|is|was)\s+)?separat(?:ed|ing)\s+(?:in|inside)\s+(?:the\s+|my\s+|a\s+)?(?:tire|tyre)\b/gi],
   ['exhaustCabin', /\bexhaust\s+(?:smell|fumes|odou?r)\s+(?:inside|in\s+(?:the\s+)?(?:car|cabin|truck|vehicle))\b|\b(?:co|carbon\s+monoxide)\s+(?:detector|alarm)\s+(?:is\s+)?(?:going\s+off|went\s+off|beeping|alarming)\s+in\s+(?:the\s+|my\s+)?(?:car|truck|vehicle|cabin)\b/gi],
   ['suspensionSeparation', /\bbroken\s+(?:tie[ -]rod(?:\s+end)?|ball\s+joint|control\s+arm)\b/gi],
+  // #375 (owner ruling Brian, Dec 22 2026): brake fade and a burning smell
+  // with smoke are DO NOT DRIVE.
+  ['sinkingBrake', /\bbrakes?\s+(?:(?:is|are|keep|keeps|started|start)\s+)?(?:to\s+)?(?:fade|fades|fading|faded)\b|\bbrake\s+fade\b|\bbrake\s+pedal\s+(?:is\s+|was\s+)?to\s+the\s+floor\b/gi],
+  ['fire', /\bburning\s+smell\b.*\bsmoke\b|\bsmoke\b.*\bburning\s+smell\b|\bsmells?\s+(?:like\s+)?(?:something\s+)?burning\b.*\bsmoke\b|\bsmoke\b.*\bsmells?\s+(?:like\s+)?(?:something\s+)?burning\b/gi],
   ['electricalArcing', /\b(?:sparks?|arcing)\s+(?:(?:is|are|was|were|coming|shooting)\s+)*(?:from(?:\s+under)?|under)\s+(?:the |my )?(?:hood|dash(?:board)?|wiring|wiring harness|battery|fuse box)\b|\b(?:wiring(?: harness)?|battery cable|fuse box)\s+(?:(?:is|was|keeps?)\s+)?(?:sparking|arcing)\b/gi]
 ];
 
@@ -60,10 +64,21 @@ const newWarnings = Object.freeze({
 // never create DO NOT DRIVE, and their absence never means the vehicle is safe.
 const advisoryRules = [
   ['brakeGrinding', /\bgrind(?:s|ing)?\s+(?:noise\s+)?(?:brakes?|when\s+(?:i\s+)?(?:brake|braking|stopping|stop)|while\s+(?:braking|stopping))\b|\bbrakes?\s+(?:(?:is|are|keep|keeps?|started)\s+)?grind(?:s|ing)?\b|\bmetal[\s-]+on[\s-]+metal\b|\bbrake\s+pads?\s+(?:(?:is|are)\s+)?(?:gone|down\s+to\s+(?:the\s+)?(?:metal|backing\s+plate|rotor))\b/gi],
+  // #375 (owner ruling Brian, Dec 22 2026): a wobbling wheel without a
+  // severity word is an advisory, while a severe wobble already holds. Bare
+  // ambiguous reports ask for clarification and never hold.
+  ['wheelWobble', /\b(?<!steering\s)(?:wheel|tire|tyre)s?\s+(?:(?:is|are|was|were|keeps?|started)\s+)?(?:wobbl(?:e|es|ing|ed)|wobbly)\b|\bwobbl(?:y|ing)\s+(?:wheel|tire|tyre)s?\b/gi],
+  ['clarifyFire', /^\s*(?:(?:there\s+(?:is|was)\s+(?:a\s+)?)|(?:it\s+)?)?fire\s*$/gi],
+  ['clarifyBrakesStopped', /\bbrakes?\s+(?:just\s+)?stopped\b(?!\s+(?:working|squeal|squeak|squeaking|squealing|making|grinding|the\s+noise|noise))/gi],
+  ['clarifyPedalFloor', /\b(?<!(?:gas|accelerator|throttle|clutch|brake)\s)pedal\s+(?:is\s+|was\s+)?to\s+the\s+floor\b/gi],
   ['restraintWarning', /\b(?:air\s*bag|srs|supplemental\s+restraint)\s+(?:warning\s+)?(?:light|lamp|indicator|warning|fault|message)\b/gi]
 ];
 const advisoryMessages = Object.freeze({
   brakeGrinding: 'Reported grinding brakes: safety assessment required. Grinding can mean pads are worn to metal and braking is reduced. Have the brakes inspected before relying on them. If braking feels weaker, the pedal sinks or feels soft, or the vehicle pulls when braking, stop driving and arrange towing.',
+  wheelWobble: 'Reported wheel or tire wobble: safety assessment required. A wobble can mean loose lug nuts, a damaged tire or a failing wheel bearing. Have it inspected before driving further. If the wobble is severe, worsening or the steering shakes hard, stop driving and arrange towing.',
+  clarifyFire: 'Reported "fire" without detail: tell us more. If there is any smoke, flame or burning smell from the vehicle, stop safely, switch off, get everyone out and call emergency services. This is not a driving hold, and it does not mean the vehicle is safe.',
+  clarifyBrakesStopped: 'Reported "brakes stopped" without detail: tell us more. If the brakes stopped working or braking is weak, do not drive the vehicle; arrange towing. This is not a driving hold, and it does not mean the vehicle is safe.',
+  clarifyPedalFloor: 'Reported "pedal to the floor" without detail: tell us which pedal. A brake pedal that goes to the floor means do not drive the vehicle; arrange towing. This is not a driving hold, and it does not mean the vehicle is safe.',
   restraintWarning: 'Reported airbag (SRS) warning: the restraint system may not deploy in a crash. This is not a driving hold, and it does not mean the vehicle is safe. Have the restraint system inspected promptly.'
 });
 
