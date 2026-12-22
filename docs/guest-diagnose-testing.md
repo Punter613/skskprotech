@@ -111,3 +111,28 @@ exact PR commit on a Render preview with a preview-specific guest key. Verify
 unauthorized access to `/api/jobs`, invalid input 400, and shared quota 429.
 Record those exact HTTP results and the deployed commit in the PR before
 merging to `main`.
+
+## Duplicate provider dispatch (B1)
+
+Guest diagnosis persists no lifecycle, so there is nothing to make idempotent.
+What a retry can duplicate is the provider call and its cost. The tester quota
+middleware (`src/middleware/test.diagnose.js`) now bounds that:
+
+- An in-flight slot is released when the diagnosis handler ends its response
+  (`res.end`), not when the client disconnects. Before, a client abort freed
+  the slot while the provider call kept running, so an abandoned request plus a
+  retry could run past the in-flight cap.
+- One diagnosis runs per client address at a time
+  (`SKSK_TEST_DIAGNOSE_MAX_IN_FLIGHT_PER_IP`, default 1). A second request while
+  one is running returns 429 `TESTER_DIAGNOSIS_IN_PROGRESS` and no provider call.
+- A slot whose handler never ends is released after
+  `SKSK_TEST_DIAGNOSE_MAX_HOLD_MS` (default 15 minutes), so a stuck request
+  cannot pin the lane.
+- `try.html` explains its 90-second client timeout: the diagnosis may still be
+  running, and a new attempt is refused until it finishes.
+
+Daily, per-address and per-minute counts are unchanged, and every accepted
+attempt still counts. Safety is unchanged: preflight triage and a
+DO_NOT_DRIVE result stay terminal on the page. These quotas are process-local,
+so multiple instances or a restart reset them. A public beta still needs a
+durable distributed quota, as noted above.

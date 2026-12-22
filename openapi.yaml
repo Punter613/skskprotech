@@ -203,7 +203,7 @@ paths:
       tags:
       - guest
       summary: Guest (tester) diagnosis
-      description: Bounded guest diagnosis. No shop identity, no job persistence, no lifecycle. Per-minute rate limit plus daily and in-flight quotas.
+      description: Bounded guest diagnosis. No shop identity, no job persistence, no lifecycle. Per-minute rate limit plus daily and in-flight quotas. An in-flight slot is held until the diagnosis handler ends, not freed by a client disconnect, and one diagnosis runs per client address at a time; a second request while one is running returns 429 TESTER_DIAGNOSIS_IN_PROGRESS instead of starting another provider call. Quotas are process-local.
       operationId: runGuestDiagnose
       security:
       - GuestApiKey: []

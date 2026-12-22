@@ -130,6 +130,14 @@ function createTestDiagnosisQuota(options = {}) {
   const dailyMax = Math.max(1, Number(options.dailyMax || process.env.SKSK_TEST_DIAGNOSE_DAILY_MAX || 50));
   const perIpMax = Math.max(1, Number(options.perIpMax || process.env.SKSK_TEST_DIAGNOSE_PER_IP_MAX || 8));
   const maxInFlight = Math.max(1, Number(options.maxInFlight || process.env.SKSK_TEST_DIAGNOSE_MAX_IN_FLIGHT || 3));
+  // One running diagnosis per client address: a retry after a client timeout
+  // or a double submit waits for the first provider call instead of starting
+  // a second one. Configurable for testers behind one shared address.
+  const maxInFlightPerIp = Math.max(1, Number(options.maxInFlightPerIp || process.env.SKSK_TEST_DIAGNOSE_MAX_IN_FLIGHT_PER_IP || 1));
+  const perIpInFlight = new Map();
+  // Upper bound for a slot whose handler never ends, so a stuck request cannot
+  // pin the guest lane forever. Normal release happens when the handler ends.
+  const maxHoldMs = Math.max(1000, Number(options.maxHoldMs || process.env.SKSK_TEST_DIAGNOSE_MAX_HOLD_MS || 15 * 60 * 1000));
   let day = '';
   let total = 0;
   let inFlight = 0;
@@ -150,14 +158,36 @@ function createTestDiagnosisQuota(options = {}) {
       res.setHeader('Retry-After', '10');
       return res.status(429).json({ success: false, error: 'Tester slots are busy; try again shortly' });
     }
+    if ((perIpInFlight.get(ip) || 0) >= maxInFlightPerIp) {
+      res.setHeader('Retry-After', '30');
+      return res.status(429).json({ success: false, code: 'TESTER_DIAGNOSIS_IN_PROGRESS',
+        error: 'Your previous diagnosis is still running; wait for it to finish before retrying' });
+    }
 
     total += 1;
     perIp.set(ip, ipCount + 1);
     inFlight += 1;
+    perIpInFlight.set(ip, (perIpInFlight.get(ip) || 0) + 1);
     let released = false;
-    function release() { if (!released) { released = true; inFlight -= 1; } }
+    let holdTimer = null;
+    function release() {
+      if (released) return;
+      released = true;
+      inFlight -= 1;
+      const remaining = (perIpInFlight.get(ip) || 1) - 1;
+      if (remaining > 0) perIpInFlight.set(ip, remaining); else perIpInFlight.delete(ip);
+      if (holdTimer) clearTimeout(holdTimer);
+    }
+    // B1: a client disconnect does not stop the provider call already under
+    // way, so it must not free the slot. Freeing it on 'close' let an abandoned
+    // request plus a retry run two provider calls past the in-flight cap. The
+    // slot is released when the diagnosis handler actually ends its response
+    // (res.end is still called after a disconnect), or by the hold bound.
+    const end = res.end;
+    res.end = function endAndRelease(...args) { release(); return end.apply(this, args); };
     res.once('finish', release);
-    res.once('close', release);
+    holdTimer = setTimeout(release, maxHoldMs);
+    holdTimer.unref?.();
     return next();
   };
 }
