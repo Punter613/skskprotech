@@ -165,7 +165,7 @@ const additionalHazards = [
   ['fuelLeak', /\b(?:fuel|gasoline|diesel|petrol)\s+(?:is\s+)?(?:leak(?:s|ing)?|dripping|pouring)|\b(?:leaking|dripping)\s+(?:fuel|gasoline|diesel|petrol)\b/i, 'Reported fuel leak: stop safely, shut off the engine, avoid ignition sources and arrange towing. If fire or immediate danger, evacuate and call emergency services.'],
   ['overheat', /\b(?:steam\s+(?:coming\s+)?from\s+(?:the\s+)?(?:hood|engine|radiator)|overheat(?:ing|ed)?\s+(?:with\s+)?steam|temperature gauge\s+(?:is\s+)?(?:in the red|pegged))\b/i, 'Reported severe overheating: stop safely, shut off the engine and arrange towing. Do not open a hot cooling system.'],
   ['oilPressure', /\b(?:no|zero|lost|loss of|low)\s+(?:engine\s+)?oil pressure\b|\boil pressure\s+(?:warning|light|is zero|dropped to zero)\b/i, 'Reported oil-pressure warning or loss: stop safely, shut off the engine and arrange towing. Do not restart to test.'],
-  ['steeringLoss', /\b(?:lost steering|loss of steering|no steering|steering\s+(?:failed|went out|locked up)|(?:cannot|can.t|unable to)\s+steer)\b/i, 'Reported steering loss: stop as safely as possible and arrange towing. Do not road-test.']
+  ['steeringLoss', /\b(?:lost steering|loss of steering|no steering(?!\s+(?:wheel\s+)?(?:shake|shaking|shimmy|vibration|noise|play|issues?|problems?|concerns?|complaints?)\b)|steering\s+(?:failed|went out|locked up)|(?:cannot|can.t|unable to)\s+steer)\b/i, 'Reported steering loss: stop as safely as possible and arrange towing. Do not road-test.']
 ];
 function detectCriticalSafety(observations = []) {
   const clauses = observations.flatMap(v => String(v).split(/[,;.!?\n]|\bbut\b/i));

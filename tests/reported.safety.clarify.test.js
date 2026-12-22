@@ -37,7 +37,7 @@ test('#375 wobble advisory and clarification prompts never hold',()=>{
  assert.equal(detectCriticalSafety(['wheel wobbles violently']).triggered,true,'a severe wobble still holds');
 });
 test('#375 negative controls: no hold and no advisory',()=>{
- const negatives=['no brake fade','brake fade ruled out','paint fade','headlight fade','burning smell from new brakes','steering wheel wobbles','no wheel wobble','fire extinguisher in trunk','misfire','fire up the engine','brakes stopped squealing','gas pedal to the floor','i put the gas pedal to the floor','the car stopped'];
+ const negatives=['no brake fade','brake fade ruled out','paint fade','headlight fade','burning smell from new brakes','no wheel wobble','fire extinguisher in trunk','misfire','fire up the engine','brakes stopped squealing','gas pedal to the floor','i put the gas pedal to the floor','the car stopped'];
  const failures=negatives.filter(p=>detectCriticalSafety([p]).triggered||detectSafetyAdvisories([p]).length).map(p=>({phrase:p,hold:classes(p).classes,advisories:detectSafetyAdvisories([p]).map(a=>a.class)}));
  assert.deepEqual(failures,[]);
 });
@@ -46,4 +46,36 @@ test('#375 a hold suppresses wobble and clarification prompts',()=>{
   assert.equal(detectCriticalSafety([phrase]).triggered,true,phrase);
   assert.deepEqual(detectSafetyAdvisories([phrase]),[],phrase);
  }
+});
+
+// #376: Muse's #375 probe found word-order gaps for a severe wobble or shake.
+test('#376 a severity word before the noun, or a severe shake, holds as wheelLoss',()=>{
+ for(const phrase of ['severe wheel wobble','bad wheel wobble','violent wheel wobble','bad front wheel shake','wheel shaking badly','wheel wobbling badly']){
+  const {r,classes:actual}=classes(phrase);
+  assert.deepEqual(actual,['wheelLoss'],phrase);
+  assert.equal(criticalSafetyResult(r).driveDisposition,'DO_NOT_DRIVE',phrase);
+ }
+});
+test('#376 a shake or wobble without severity stays an advisory; controls stay clear',()=>{
+ for(const phrase of ['front wheel wobbling at speed','wheel shaking','wheel shakes at 60']){
+  assert.equal(detectCriticalSafety([phrase]).triggered,false,phrase);
+  assert.deepEqual(detectSafetyAdvisories([phrase]).map(a=>a.class),['wheelWobble'],phrase);
+ }
+ for(const phrase of ['steering wheel shakes','no bad wheel wobble','wheel shaking badly last year and repaired','bad wheel bearing','severe wheel bearing noise'])
+  assert.equal(detectCriticalSafety([phrase]).triggered,false,phrase);
+});
+
+// #376 owner ruling (Brian, Dec 22 2026): a shaking steering wheel warns.
+test('#376 steering-wheel shake is a steeringShake advisory, never a hold',()=>{
+ for(const phrase of ['steering wheel shaking badly','steering wheel shakes','steering wheel wobbles','steering wheel vibrates at 70','shaky steering wheel','death wobble','steering wheel shimmy when braking']){
+  assert.equal(detectCriticalSafety([phrase]).triggered,false,phrase);
+  const advisories=detectSafetyAdvisories([phrase]);
+  assert.deepEqual(advisories.map(a=>a.class),['steeringShake'],phrase);
+  assert.match(advisories[0].message,/safety assessment required/,phrase);
+ }
+ for(const phrase of ['steering wheel off center','steering wheel cover']) assert.deepEqual(detectSafetyAdvisories([phrase]),[],phrase);
+});
+test('#376 "no steering" still holds, but a denied steering complaint no longer reads as steering loss',()=>{
+ for(const phrase of ['no steering','no steering at all','lost steering']) assert.deepEqual(classes(phrase).classes,['steeringLoss'],phrase);
+ for(const phrase of ['no steering wheel shake','no steering issues','no steering noise']) assert.equal(detectCriticalSafety([phrase]).triggered,false,phrase);
 });
