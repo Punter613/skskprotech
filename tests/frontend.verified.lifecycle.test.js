@@ -177,8 +177,13 @@ test('Quick Ask visibly warns when a bounded retrieval source may be partial', (
 });
 
 test('Render PR preview can call its own API without opening CORS to arbitrary Render apps', () => {
-  assert.match(serverSource, /\^p613-backend-pr-\\d\+\\\.onrender\\\.com\$/);
-  assert.doesNotMatch(serverSource, /hostname\.endsWith\(['"]\.onrender\.com['"]\)/);
+  // B14 moved the origin policy out of api/server.js; check both files.
+  const corsSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'middleware', 'cors.policy.js'), 'utf8');
+  assert.match(serverSource, /cors\.policy'\)\.createCorsMiddleware\(\)/);
+  assert.match(corsSource, /\^p613-backend-pr-\\d\+\\\.onrender\\\.com\$/);
+  for (const source of [serverSource, corsSource]) {
+    assert.doesNotMatch(source, /hostname\.endsWith\(['"]\.onrender\.com['"]\)/);
+  }
 });
 
 test('verified estimate follows the same persisted job into customer authorization, not direct billing', () => {
