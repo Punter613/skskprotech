@@ -70,7 +70,16 @@ router.post('/:id/return-visit', async (req, res) => {
 });
 
 router.get('/:id', async (req, res) => {
-  const job = await getJob(req.params.id, req.shopId);
+  // S9: Express 4 does not catch async rejections; a storage outage is a 503,
+  // not 404 "not found" or a hung request.
+  let job;
+  try {
+    job = await getJob(req.params.id, req.shopId, { strict: true });
+  } catch (err) {
+    const unavailable = ['PERSISTENCE_READ_FAILED', 'PERSISTENCE_UNAVAILABLE'].includes(err?.code);
+    if (res.headersSent) return undefined;
+    return fail(res, unavailable ? 503 : 500, unavailable ? 'Job storage is temporarily unavailable. Try again shortly.' : 'Could not load lifecycle', { lifecycleNumber: req.params.id, ...(unavailable ? { code: err.code } : {}) });
+  }
   if (!job) return fail(res, 404, 'Lifecycle number not found', { lifecycleNumber: req.params.id });
   const returnVisits = await findReturnVisits(job.jobId, req.shopId);
   return res.json({

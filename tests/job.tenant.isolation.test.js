@@ -33,7 +33,8 @@ test('authenticated HTTP lifecycle passes server shop context into storage', () 
   assert.ok(middleware.includes('const { jobId: _untrustedJobId, shopId: _untrustedShopId, ...diagnosisInput } = req.body || {}'));
   assert.ok(middleware.includes('createJob(diagnosisInput, req.shopId)'));
   assert.ok(middleware.includes('createInitialDiagnosisJob(diagnosisInput, req.shopId)'));
-  assert.ok(middleware.includes('getJob(jobId, req.shopId)'));
+  // S9: estimate reads are strict (storage outage -> 503) and still shop-scoped.
+  assert.ok(middleware.includes('getJob(jobId, req.shopId, { strict: true })'));
   // B7: result, evidence packet and sanitized intake are one write, bound to
   // the guarded revision of the shop-scoped job instead of a later read.
   assert.ok(middleware.includes('const options = { expectedRevision: job.revision, ...(keyed ? { requireDurable: true } : {}) }'));
@@ -41,7 +42,7 @@ test('authenticated HTTP lifecycle passes server shop context into storage', () 
   assert.ok(middleware.includes('recordDiagnosisFailure(job.jobId, payload?.details || payload?.error || \'Diagnosis failed\', req.shopId, options)'));
   assert.equal(middleware.includes('Number(persisted?.revision)'), false, 'no second completion write');
   assert.ok(protectedJobs.includes('getJob(req.params.id, req.shopId, { fresh: true })'));
-  assert.ok(authorizedEstimate.includes('getJob(jobId, req.shopId)'));
+  assert.ok(authorizedEstimate.includes('getJob(jobId, req.shopId, { strict: true })'));
   assert.ok(access.includes("markPrincipal(req, 'shop_key', shopId, { shopId })"));
   assert.ok(access.includes('req.shopId = shopId'));
 });
