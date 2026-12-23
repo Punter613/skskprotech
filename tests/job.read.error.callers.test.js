@@ -19,7 +19,7 @@ function fakeSupabase(state) {
           if (state.fail) return { data: null, error: { message: 'simulated read outage' } };
           return { data: state.row || null, error: null };
         },
-        then(resolve) { return resolve({ data: [], error: null }); }
+        then(resolve) { return resolve(state.failList ? { data: null, error: { message: 'secret list detail' } } : { data: [], error: null }); }
       };
       return q;
     }
@@ -106,5 +106,45 @@ test('S9: another shop\'s job still reads as 404 on the estimate center', async 
   const payload = { jobId: 'job-x', shopId: 'shop-b', status: 'VERIFIED', revision: 1 };
   await withApp({ fail: false, row: { payload } }, mounts.estimateCenter, async base => {
     assert.equal((await fetch(`${base}/api/jobs/estimate-center/job-x`)).status, 404);
+  });
+});
+
+const verifiedRow = { payload: { jobId: 'job-x', shopId: 'shop-a', status: 'VERIFIED', revision: 1 } };
+
+test('S9: estimate center answers 503 when the return-visit lookup fails, not a partial list', async () => {
+  await withApp({ fail: false, row: verifiedRow, failList: true }, mounts.estimateCenter, async base => {
+    const res = await fetch(`${base}/api/jobs/estimate-center/job-x`);
+    assert.equal(res.status, 503);
+    assert.doesNotMatch(JSON.stringify(await res.json()), /secret list detail/);
+  });
+  await withApp({ fail: false, row: verifiedRow }, mounts.estimateCenter, async base => {
+    const res = await fetch(`${base}/api/jobs/estimate-center/job-x`);
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).returnVisits, []);
+  });
+});
+
+test('S9: outcome events answer 503 on a job or event read outage and never leak DB detail', async () => {
+  for (const state of [{ fail: true }, { fail: false, row: verifiedRow, failList: true }]) {
+    await withApp(state, mounts.jobs, async base => {
+      const res = await fetch(`${base}/api/jobs/job-x/outcome-events`);
+      assert.equal(res.status, 503, JSON.stringify(state));
+      const body = await res.json();
+      assert.match(body.error, /storage/i);
+      assert.doesNotMatch(JSON.stringify(body), /secret list detail|simulated read outage/);
+    });
+  }
+  await withApp({ fail: false, row: verifiedRow }, mounts.jobs, async base => {
+    const res = await fetch(`${base}/api/jobs/job-x/outcome-events`);
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).events, []);
+  });
+});
+
+test('findReturnVisits keeps its memory-only fallback for non-strict callers', async () => {
+  await withApp({ fail: false, failList: true }, () => {}, async () => {
+    const { findReturnVisits } = require('../src/services/job.lifecycle');
+    assert.deepEqual(await findReturnVisits('job-x', 'shop-a'), []);
+    await assert.rejects(findReturnVisits('job-x', 'shop-a', { strict: true }), { code: 'PERSISTENCE_READ_FAILED' });
   });
 });

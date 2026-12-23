@@ -82,7 +82,13 @@ router.get('/:id', async (req, res) => {
     return fail(res, unavailable ? 503 : 500, unavailable ? 'Job storage is temporarily unavailable. Try again shortly.' : 'Could not load lifecycle', { lifecycleNumber: req.params.id, ...(unavailable ? { code: err.code } : {}) });
   }
   if (!job) return fail(res, 404, 'Lifecycle number not found', { lifecycleNumber: req.params.id });
-  const returnVisits = await findReturnVisits(job.jobId, req.shopId);
+  let returnVisits;
+  try {
+    returnVisits = await findReturnVisits(job.jobId, req.shopId, { strict: true });
+  } catch (err) {
+    if (isStorageUnavailable(err)) return sendStorageUnavailable(res, err, { lifecycleNumber: req.params.id });
+    return fail(res, 500, 'Could not load return visits', { lifecycleNumber: req.params.id });
+  }
   return res.json({
     success: true,
     ...estimateCenterSummary(job),

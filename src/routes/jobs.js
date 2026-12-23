@@ -263,7 +263,8 @@ router.get('/:id/outcome-events', async (req, res) => {
     const events = await getJobOutcomeEvents(req.params.id, req.shopId);
     return res.json({ success: true, jobId: req.params.id, events });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message, jobId: req.params.id });
+    if (isStorageUnavailable(err)) return sendStorageUnavailable(res, err, { jobId: req.params.id });
+    return res.status(500).json({ success: false, error: 'Could not load outcome events', jobId: req.params.id });
   }
 });
 
