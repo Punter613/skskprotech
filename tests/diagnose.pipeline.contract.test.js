@@ -19,8 +19,9 @@ test('Diagnose pipeline resolves common F-150 model spellings and returns explic
     assert.equal(result.type, 'diagnostic_plan', model);
     assert.equal(result.profile?.vehicleId, 'FORD_F150_3V_TRITON', model);
     assert.equal(result.vinBuildProfile, null, model);
-    assert.equal(result.localSafetyTriggered, false, model);
-    assert.equal(result.safetyNotes, '', model);
+    // PR-A: the adapter assesses no safety, so it must not report a safety result.
+    assert.equal(Object.hasOwn(result, 'localSafetyTriggered'), false, model);
+    assert.equal(Object.hasOwn(result, 'safetyNotes'), false, model);
     assert.deepEqual(result.matchedPatterns, [], model);
     assert.equal(result.assemblyData, null, model);
     assert.equal(Object.prototype.hasOwnProperty.call(result, 'dynamicRisk'), false, model);

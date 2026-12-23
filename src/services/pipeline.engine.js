@@ -19,8 +19,9 @@ function runDiagnosticPipeline(input = {}) {
     ...plan,
     profile,
     vinBuildProfile: null,
-    localSafetyTriggered: false,
-    safetyNotes: '',
+    // PR-A: this adapter performs no safety assessment, so it reports none.
+    // Live safety holds come from reported.safety and the TAG overlay in
+    // /api/diagnose (req.deterministicSafetyEvidence), never from here.
     matchedPatterns: [],
     assemblyData: null,
     confidence: { percentage: null, rating: 'UNKNOWN' },
