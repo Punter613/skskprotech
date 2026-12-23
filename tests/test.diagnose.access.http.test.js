@@ -286,3 +286,43 @@ test('B1 guest page explains a client timeout without inviting a duplicate dispa
   const page = fs.readFileSync(path.join(__dirname, '../public/try.html'), 'utf8');
   assert.match(page, /err\?\.name === 'TimeoutError' \? 'Diagnosis took longer than 90 seconds\. It may still be running; a new attempt is refused until it finishes/);
 });
+
+test('S2 guest: mechanic TAG measurements reach the diagnosis and TAG holds run', async () => {
+  const { evaluateTag } = require('../src/core/orchestrator/tag.overlay');
+  let intake;
+  await withServer({ onIntake: (req, res) => { intake = req.body; res.json({ success: true }); } }, async ({ post }) => {
+    const vehicle = { year: 2017, make: 'Kia', model: 'Sorento',
+      componentData: { brakes: { padThicknessMm: 1.5 }, electrical: { batteryVoltageV: 12.6 } } };
+    assert.equal((await post({ vehicle, symptoms: ['Squeal when braking'] })).status, 200);
+    assert.deepEqual(intake.vehicle.componentData, vehicle.componentData);
+    const tag = await evaluateTag(intake.vehicle, 'Squeal when braking');
+    assert.equal(tag.status, 'CHECKED');
+    assert.ok(tag.overrides.some(o => o.component === 'brakes' && o.metric === 'padThickness'), JSON.stringify(tag.overrides));
+    // An empty measurement block is accepted and adds nothing.
+    assert.equal((await post({ vehicle: { year: 2017, make: 'Kia', model: 'Sorento', componentData: {} }, symptoms: ['x'] })).status, 200);
+    assert.equal(Object.hasOwn(intake.vehicle, 'componentData'), false);
+  });
+});
+
+test('S2 guest: component measurements outside the mechanic form are rejected', async () => {
+  await withServer({}, async ({ post }) => {
+    const base = { year: 2017, make: 'Kia', model: 'Sorento' };
+    for (const componentData of [
+      [], 'brakes', null,
+      { engine: { compression: 120 } },
+      { brakes: { padThicknessMm: '1.5' } },
+      { brakes: { padThicknessMm: -1 } },
+      { brakes: { padThicknessMm: 1001 } },
+      { brakes: { padThicknessMm: null } },
+      { brakes: { notes: 1 } },
+      { brakes: [] },
+      { steering: { leak: true } },
+      { transmission: { slipDetected: false } },
+      { __proto__: null, constructor: { prototype: 1 } }
+    ]) {
+      const res = await post({ vehicle: { ...base, componentData }, symptoms: ['Rough idle'] });
+      assert.equal(res.status, 400, JSON.stringify(componentData));
+      assert.equal((await res.json()).error, 'Invalid component measurements');
+    }
+  });
+});

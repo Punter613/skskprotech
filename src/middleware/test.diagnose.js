@@ -7,7 +7,33 @@ const { configuredKeys, extractCredential } = require('./api.access');
 const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/i;
 const DTC_PATTERN = /^[PCBU][0-3][0-9A-F]{3}$/i;
 const INPUT_KEYS = new Set(['vin', 'vehicle', 'symptoms', 'customerStates', 'mechanicNotices', 'obdCodes', 'mileage', 'rawObservations']);
-const VEHICLE_KEYS = new Set(['year', 'make', 'model', 'trim', 'engine']);
+const VEHICLE_KEYS = new Set(['year', 'make', 'model', 'trim', 'engine', 'componentData']);
+// S2: mechanic-entered TAG measurements a guest may send. Only the numeric
+// measurements the mechanic form collects (and their canonical names); any
+// other component, field, or value type is rejected, not silently dropped.
+const GUEST_MEASUREMENT_FIELDS = Object.freeze({
+  brakes: new Set(['padThickness', 'padThicknessMm', 'rotorRunout', 'rotorRunoutMm', 'brakeFluid', 'brakeFluidAgeMonths']),
+  tires: new Set(['treadDepth', 'treadDepth32nds']),
+  steering: new Set(['play', 'playInches']),
+  electrical: new Set(['batteryVoltage', 'batteryVoltageV', 'alternatorOutput', 'alternatorOutputV'])
+});
+const MAX_MEASUREMENT = 1000;
+
+// Returns a validated copy, null when nothing was entered, or undefined when invalid.
+function guestComponentData(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out = {};
+  for (const [component, fields] of Object.entries(value)) {
+    const allowed = Object.hasOwn(GUEST_MEASUREMENT_FIELDS, component) ? GUEST_MEASUREMENT_FIELDS[component] : null;
+    if (!allowed || !fields || typeof fields !== 'object' || Array.isArray(fields)) return undefined;
+    for (const [field, measurement] of Object.entries(fields)) {
+      if (!allowed.has(field) || typeof measurement !== 'number' || !Number.isFinite(measurement) ||
+          measurement < 0 || measurement > MAX_MEASUREMENT) return undefined;
+      (out[component] || (out[component] = {}))[field] = measurement;
+    }
+  }
+  return Object.keys(out).length ? out : null;
+}
 
 function sameKey(left, right) {
   const a = Buffer.from(String(left));
@@ -69,6 +95,11 @@ function validateTestDiagnosis(req, res, next) {
       const year = Number(body.vehicle.year);
       if (!Number.isInteger(year) || year < 1886 || year > new Date().getUTCFullYear() + 2) return reject(res, 'Invalid vehicle year');
       vehicle.year = year;
+    }
+    if (body.vehicle.componentData !== undefined) {
+      const componentData = guestComponentData(body.vehicle.componentData);
+      if (componentData === undefined) return reject(res, 'Invalid component measurements');
+      if (componentData) vehicle.componentData = componentData;
     }
   }
   if (!vin && !(vehicle.year && vehicle.make && vehicle.model)) {
