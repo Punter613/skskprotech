@@ -515,7 +515,9 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     executionTrace.log('FATAL', quota ? 'AI provider capacity unavailable' : 'Diagnosis could not be completed');
     const failClosed = typeof err?.code === 'string' && Object.hasOwn(FAIL_CLOSED_DETAILS, err.code) ? FAIL_CLOSED_DETAILS[err.code] : null;
     if (!quota && failClosed) return res.status(500).json({ success: false, code: err.code, error: 'Diagnosis failed', details: failClosed, trace: executionTrace.traceId });
-    if (quota) return res.status(503).json({ success: false, code: 'PROVIDER_CAPACITY', reason: providerReason, error: 'Diagnosis temporarily unavailable', details: 'AI diagnostic capacity is temporarily exhausted. Try again later or arrange professional inspection. No diagnosis has been generated.', trace: executionTrace.traceId });
+    if (quota) return res.status(503).json({ success: false, code: 'PROVIDER_CAPACITY', reason: providerReason, error: 'Diagnosis temporarily unavailable', details: providerReason === 'not_configured'
+      ? 'AI diagnosis is not available on this server right now. Arrange professional inspection or use limited assistance. No diagnosis has been generated.'
+      : 'AI diagnostic capacity is temporarily exhausted. Try again later or arrange professional inspection. No diagnosis has been generated.', trace: executionTrace.traceId });
     return res.status(500).json({ success: false, error: 'Diagnosis failed', details: 'Diagnosis could not be completed. No diagnosis has been generated.', trace: executionTrace.traceId });
   } finally {
     if (criticalDeadline) clearTimeout(criticalDeadline);
@@ -524,11 +526,13 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
 
 
 // Classifies AI-provider failures that mean "temporarily unavailable" rather than a defect.
-// Returns 'quota' | 'timeout' | 'upstream', or null for anything else (real failures stay 500).
+// Returns 'quota' | 'timeout' | 'upstream' | 'not_configured', or null for anything else (real failures stay 500).
 function classifyProviderFailure(err) {
   if (!err || typeof err !== 'object') return null;
   const status = Number(err.status || err.statusCode || 0);
   const code = String(err.code || '').toLowerCase();
+  // S4: no configured provider is a bounded 503 (limited assistance), not a 500.
+  if (code === 'provider_not_configured') return 'not_configured';
   const name = String(err.name || '');
   if (status === 429 || ['rate_limit_exceeded', 'resource_exhausted'].includes(code)) return 'quota';
   if (status === 408 || code === 'request_timeout' || name === 'APIConnectionTimeoutError') return 'timeout';
