@@ -151,6 +151,8 @@ router.post('/:id/tests', async (req, res) => {
     // the caller's persisted restriction; an absent read is never clearance.
     const committed = await getJob(req.params.id, req.shopId, { fresh: true }).catch(() => null);
     const hold = hasPersistedSafetyHold(committed?.diagnosis?.result) ? { safetyDisposition: 'DO_NOT_DRIVE' } : {};
+    // S9: a job-store failure is a 503 (try again), not a 409 conflict verdict.
+    if (isStorageUnavailable(err)) return res.status(503).json({ success: false, error: 'Job storage is temporarily unavailable. Try again shortly.', code: err.code, jobId: req.params.id, ...hold });
     return res.status(409).json({ success: false, error: err.message, jobId: req.params.id, ...hold });
   }
 });

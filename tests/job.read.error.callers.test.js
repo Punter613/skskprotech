@@ -148,3 +148,21 @@ test('findReturnVisits keeps its memory-only fallback for non-strict callers', a
     await assert.rejects(findReturnVisits('job-x', 'shop-a', { strict: true }), { code: 'PERSISTENCE_READ_FAILED' });
   });
 });
+
+test('S9: recording evidence during a job-store outage is 503, not a 409 conflict', async () => {
+  const evidence = { id: 'ev-1', name: 'Road test', result: 'Clunk reproduced on throttle lift', passed: null };
+  await withApp({ fail: true }, mounts.jobs, async base => {
+    const res = await fetch(`${base}/api/jobs/job-x/tests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(evidence) });
+    assert.equal(res.status, 503);
+    assert.equal((await res.json()).code, 'PERSISTENCE_READ_FAILED');
+  });
+  await withApp({ fail: true }, app => app.use('/api/jobs', require('../src/routes/atomic.evidence.reassessment')), async base => {
+    for (const path of ['tests/batch', 'unverified-diagnosis']) {
+      const res = await fetch(`${base}/api/jobs/job-x/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ evidence: [evidence] }) });
+      assert.equal(res.status, 503, path);
+      const body = await res.json();
+      assert.equal(body.code, 'PERSISTENCE_READ_FAILED', path);
+      assert.doesNotMatch(JSON.stringify(body), /simulated read outage/);
+    }
+  });
+});

@@ -4,6 +4,7 @@ const express = require('express');
 const router = express.Router();
 const { getJob } = require('../services/job.lifecycle');
 const { hasPersistedSafetyHold } = require('../services/diagnostic.reassessment');
+const { isStorageUnavailable } = require('./storage.unavailable');
 
 function safetyDisposition(job) {
   return hasPersistedSafetyHold(job?.diagnosis?.result) ? 'DO_NOT_DRIVE' : 'NO_RECORDED_HOLD';
@@ -20,7 +21,8 @@ async function sendError(req, res, error) {
       if (job && hasPersistedSafetyHold(job.diagnosis?.result)) payload.safetyDisposition = 'DO_NOT_DRIVE';
     } catch { /* unknown is not clearance */ }
   }
-  return res.status(error.statusCode || 409).json(payload);
+  // S9: a job-store failure is a 503 (try again), not a 409 conflict verdict.
+  return res.status(isStorageUnavailable(error) ? 503 : (error.statusCode || 409)).json(payload);
 }
 const {
   persistEvidenceBatch,
