@@ -12,8 +12,10 @@ function stubModule(modulePath, exports) {
 
 let lastPrompt = '';
 let torqueAdvice = [];
+let aiFailure = null; // S4: when set, aiChat rejects with this error
 stubModule('../src/services/ai/aiClient', {
   aiChat: async payload => {
+    if (aiFailure) throw aiFailure;
     lastPrompt = payload.messages.map(message => message.content).join('\n');
     return {
       model: 'test-model',
@@ -249,4 +251,62 @@ test('Estimate preserves evidence-matched torque units without confusing inch an
       assert.equal(body.estimate.evidence.unsupportedTorqueSpecsRemoved, 8);
     });
   } finally { torqueAdvice = []; }
+});
+
+test('S4: estimate answers 503 PROVIDER_CAPACITY when the AI provider is not configured, rate-limited or down', async () => {
+  const verifiedCase = makeVerifiedCase();
+  const errorLog = console.error; console.error = () => {};
+  try {
+    for (const [failure, reason] of [
+      [Object.assign(new Error('No AI provider is configured'), { code: 'PROVIDER_NOT_CONFIGURED' }), 'not_configured'],
+      [Object.assign(new Error('rate limited'), { status: 429 }), 'quota'],
+      [Object.assign(new Error('high demand'), { status: 503, code: 'UNAVAILABLE' }), 'upstream']
+    ]) {
+      aiFailure = failure;
+      await withServer(async base => {
+        const result = await post(base, { verifiedCase, laborRate: 65, partsCost: 80 });
+        assert.equal(result.status, 503, reason);
+        assert.equal(result.body.code, 'PROVIDER_CAPACITY');
+        assert.equal(result.body.reason, reason);
+        assert.equal('estimate' in result.body, false);
+        assert.ok(result.body.traceId);
+      });
+    }
+    aiFailure = new Error('unexpected defect');
+    await withServer(async base => {
+      const result = await post(base, { verifiedCase, laborRate: 65, partsCost: 80 });
+      assert.equal(result.status, 500, 'a real defect stays 500');
+    });
+  } finally { aiFailure = null; console.error = errorLog; }
+});
+
+test('S4: translate answers 503 PROVIDER_CAPACITY when the configured provider is rate-limited (no key still returns the original text)', async () => {
+  const savedKey = process.env.GROQ_API_KEY;
+  process.env.GROQ_API_KEY = 'test-only-key';
+  aiFailure = Object.assign(new Error('rate limited'), { status: 429 });
+  try {
+    const app = express();
+    app.use(express.json());
+    app.use('/translate', require('../src/routes/translate'));
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise(r => server.once('listening', r));
+    try {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/translate`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'car shakes when I brake at highway speed' })
+      });
+      assert.equal(response.status, 503);
+      const body = await response.json();
+      assert.equal(body.code, 'PROVIDER_CAPACITY');
+      assert.equal(body.reason, 'quota');
+      delete process.env.GROQ_API_KEY;
+      const noKey = await fetch(`http://127.0.0.1:${server.address().port}/translate`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'squeal' })
+      });
+      assert.equal(noKey.status, 200);
+      assert.equal((await noKey.json()).translated, 'squeal');
+    } finally { await new Promise(r => server.close(r)); }
+  } finally {
+    aiFailure = null;
+    if (savedKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = savedKey;
+  }
 });

@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const { aiChat } = require('../services/ai/aiClient');
+const { classifyProviderFailure } = require('../services/ai/provider.failure');
 const { extractJSON } = require('../services/estimateHelpers');
 
 /**
@@ -54,6 +55,11 @@ Respond with JSON ONLY:
       keywords: Array.isArray(parsed?.keywords) ? parsed.keywords : []
     });
   } catch (err) {
+    // S4: provider unavailable is a bounded 503 the page can treat as "use the original text".
+    const providerReason = classifyProviderFailure(err);
+    if (providerReason) {
+      return res.status(503).json({ success: false, code: 'PROVIDER_CAPACITY', reason: providerReason, error: 'Translation temporarily unavailable' });
+    }
     console.error('[Translate System Fault]:', err.message);
     next(err);
   }

@@ -4,6 +4,7 @@ const { citationSanitizerMiddleware, formatKnownIssues } = require('../core/evid
 // Never surface unlicensed manual-mirror URLs or branding to API clients.
 router.use(citationSanitizerMiddleware);
 const { aiChat } = require('../services/ai/aiClient');
+const { classifyProviderFailure } = require('../services/ai/provider.failure');
 const { verifiedEstimateInput } = require('../core/evidence/verified.case');
 const {
   buildVerifiedRepairResolution,
@@ -362,6 +363,14 @@ router.post('/', async (req, res) => {
   } catch (err) {
     if (err.code === 'INVALID_ESTIMATE_PRICING') {
       return res.status(400).json({ success: false, error: err.message, code: err.code, traceId });
+    }
+    // S4: a provider that is not configured, rate-limited, timed out or down is a
+    // bounded 503; the estimate was not generated and nothing was billed.
+    const providerReason = classifyProviderFailure(err);
+    if (providerReason) {
+      console.error(`[${traceId}] [Estimate] provider unavailable:`, providerReason);
+      return res.status(503).json({ success: false, code: 'PROVIDER_CAPACITY', reason: providerReason,
+        error: 'Estimate temporarily unavailable', details: 'AI estimate generation is unavailable right now. No estimate has been generated; enter parts and labor manually or try again later.', traceId });
     }
     console.error(`[${traceId}] [Estimate System Fault]:`, err.message);
     const verificationFailure = /VERIFIED_CASE|Verified case|verified|repair resolution/i.test(err.message || '');
