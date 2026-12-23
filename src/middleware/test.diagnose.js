@@ -137,13 +137,24 @@ function validateTestDiagnosis(req, res, next) {
   if (![...(observations.symptoms || []), ...(observations.customerStates || []), ...(observations.mechanicNotices || []), ...(body.obdCodes || [])].length) {
     return reject(res, 'Enter a symptom or an OBD code');
   }
-  const mileage = body.mileage === undefined ? 0 : Number(body.mileage);
-  if (!Number.isInteger(mileage) || mileage < 0 || mileage > 2_000_000) return reject(res, 'Invalid mileage');
+  // B22: blank or missing mileage is unknown and is omitted, never 0. An entered
+  // odometer is a whole number (digits only when sent as text); booleans,
+  // fractions, exponents, and other strings are rejected rather than coerced.
+  const blankMileage = body.mileage === undefined || body.mileage === null ||
+    (typeof body.mileage === 'string' && body.mileage.trim() === '');
+  let mileage;
+  if (!blankMileage) {
+    const text = typeof body.mileage === 'string' ? body.mileage.trim() : null;
+    if (text !== null && !/^\d{1,7}$/.test(text)) return reject(res, 'Invalid mileage');
+    if (text === null && typeof body.mileage !== 'number') return reject(res, 'Invalid mileage');
+    mileage = text !== null ? Number(text) : body.mileage;
+    if (!Number.isInteger(mileage) || mileage < 0 || mileage > 2_000_000) return reject(res, 'Invalid mileage');
+  }
 
   req.body = {
     vin,
     vehicle,
-    mileage,
+    ...(mileage === undefined ? {} : { mileage }),
     symptoms: (observations.symptoms || []).map(s => s.trim()),
     customerStates: (observations.customerStates || []).map(s => s.trim()),
     mechanicNotices: (observations.mechanicNotices || []).map(s => s.trim()),
