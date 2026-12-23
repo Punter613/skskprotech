@@ -168,18 +168,34 @@ function validateTestDiagnosis(req, res, next) {
 
 // Deliberately process-local, conservative quotas. A public/large-scale beta
 // needs a durable distributed quota and abuse protection before opening access.
+// B11: an invalid quota setting (non-numeric, Infinity, zero or negative) must
+// never disable the limit. Number('abc') is NaN, Math.max(1, NaN) is NaN and
+// `count >= NaN` is always false, so the old parse silently removed the cap.
+const warnedQuotaSettings = new Set();
+function quotaNumber(raw, fallback, name) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const value = Number(raw);
+  if (Number.isFinite(value) && value >= 1) return Math.floor(value);
+  if (!warnedQuotaSettings.has(name)) {
+    warnedQuotaSettings.add(name);
+    console.warn(`[tester-quota] Ignoring invalid ${name}; using safe default ${fallback}.`);
+  }
+  return fallback;
+}
+
 function createTestDiagnosisQuota(options = {}) {
-  const dailyMax = Math.max(1, Number(options.dailyMax || process.env.SKSK_TEST_DIAGNOSE_DAILY_MAX || 50));
-  const perIpMax = Math.max(1, Number(options.perIpMax || process.env.SKSK_TEST_DIAGNOSE_PER_IP_MAX || 8));
-  const maxInFlight = Math.max(1, Number(options.maxInFlight || process.env.SKSK_TEST_DIAGNOSE_MAX_IN_FLIGHT || 3));
+  const dailyMax = quotaNumber(options.dailyMax ?? process.env.SKSK_TEST_DIAGNOSE_DAILY_MAX, 50, 'SKSK_TEST_DIAGNOSE_DAILY_MAX');
+  const perIpMax = quotaNumber(options.perIpMax ?? process.env.SKSK_TEST_DIAGNOSE_PER_IP_MAX, 8, 'SKSK_TEST_DIAGNOSE_PER_IP_MAX');
+  const maxInFlight = quotaNumber(options.maxInFlight ?? process.env.SKSK_TEST_DIAGNOSE_MAX_IN_FLIGHT, 3, 'SKSK_TEST_DIAGNOSE_MAX_IN_FLIGHT');
   // One running diagnosis per client address: a retry after a client timeout
   // or a double submit waits for the first provider call instead of starting
   // a second one. Configurable for testers behind one shared address.
-  const maxInFlightPerIp = Math.max(1, Number(options.maxInFlightPerIp || process.env.SKSK_TEST_DIAGNOSE_MAX_IN_FLIGHT_PER_IP || 1));
+  const maxInFlightPerIp = quotaNumber(options.maxInFlightPerIp ?? process.env.SKSK_TEST_DIAGNOSE_MAX_IN_FLIGHT_PER_IP, 1, 'SKSK_TEST_DIAGNOSE_MAX_IN_FLIGHT_PER_IP');
   const perIpInFlight = new Map();
   // Upper bound for a slot whose handler never ends, so a stuck request cannot
   // pin the guest lane forever. Normal release happens when the handler ends.
-  const maxHoldMs = Math.max(1000, Number(options.maxHoldMs || process.env.SKSK_TEST_DIAGNOSE_MAX_HOLD_MS || 15 * 60 * 1000));
+  // A NaN hold would fire setTimeout immediately and free every slot at once.
+  const maxHoldMs = Math.max(1000, quotaNumber(options.maxHoldMs ?? process.env.SKSK_TEST_DIAGNOSE_MAX_HOLD_MS, 15 * 60 * 1000, 'SKSK_TEST_DIAGNOSE_MAX_HOLD_MS'));
   let day = '';
   let total = 0;
   let inFlight = 0;
