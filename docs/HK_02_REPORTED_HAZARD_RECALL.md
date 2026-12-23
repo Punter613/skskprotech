@@ -118,3 +118,21 @@ steering wheel, including a "death wobble", is a `steeringShake` advisory,
 never a hold. The existing "no steering" hold no longer fires on denied
 complaints such as "no steering wheel shake" or "no steering issues". A bare
 "no steering" still holds.
+
+## SAF-002 residual ruling (PR-A, Dec 23 2026)
+
+A probe at fac5518 found six reports with no hold and no advisory. Brian ruled
+all six DO NOT DRIVE (Dec 23 2026), the hood latch and battery cables included:
+
+- "CO alarm in truck" (exhaustCabin)
+- "tire cords showing" / "steel belts showing" (tireStructure)
+- "parking brake does not hold" (new class parkingBrakeHold, own warning)
+- "wires melting under dash" (fire, matching the existing "wiring is melting")
+- "hood latch broken, hood pops up" (hoodObstruction)
+- "battery cables sparking" (electricalArcing; singular was already covered)
+
+Rows and negation, history and near-miss controls (serpentine or timing belt
+"showing", a parking brake that will not release, popping the hood to check
+oil, corroded or loose battery cables) are pinned in
+tests/reported.safety.residual.test.js. Known overlap, unchanged: "parking
+brake failed to hold" also matches the older sinkingBrake "brake failed" rule.

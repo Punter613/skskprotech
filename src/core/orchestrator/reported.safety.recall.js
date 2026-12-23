@@ -49,6 +49,17 @@ const rules = [
   ['sinkingBrake', /\bbrakes?\s+(?:(?:is|are|keep|keeps|started|start)\s+)?(?:to\s+)?(?:fade|fades|fading|faded)\b|\bbrake\s+fade\b|\bbrake\s+pedal\s+(?:is\s+|was\s+)?to\s+the\s+floor\b/gi],
   ['fire', /\bburning\s+smell\b.*\bsmoke\b|\bsmoke\b.*\bburning\s+smell\b|\bsmells?\s+(?:like\s+)?(?:something\s+)?burning\b.*\bsmoke\b|\bsmoke\b.*\bsmells?\s+(?:like\s+)?(?:something\s+)?burning\b/gi],
   ['electricalArcing', /\b(?:sparks?|arcing)\s+(?:(?:is|are|was|were|coming|shooting)\s+)*(?:from(?:\s+under)?|under)\s+(?:the |my )?(?:hood|dash(?:board)?|wiring|wiring harness|battery|fuse box)\b|\b(?:wiring(?: harness)?|battery cable|fuse box)\s+(?:(?:is|was|keeps?)\s+)?(?:sparking|arcing)\b/gi]
+  ,
+  // PR-A (owner ruling Brian, Dec 23 2026): six SAF-002 residuals are all
+  // DO NOT DRIVE: a CO alarm in the vehicle, tire cords or steel belts
+  // showing, a parking brake that does not hold, a broken hood latch or a
+  // hood that pops up, sparking battery cables and melting wires.
+  ['exhaustCabin', /\b(?:co|carbon\s+monoxide)\s+(?:detector|alarm|monitor)s?\s+(?:(?:is|was|keeps?)\s+)?(?:(?:going|goes|went)\s+off|beep(?:s|ing|ed)?|alarm(?:s|ing|ed)?|sound(?:s|ing|ed)?)\b|\b(?:co|carbon\s+monoxide)\s+(?:detector|alarm|monitor)s?\s+(?:(?:is|was)\s+)?(?:(?:going|goes|went)\s+off\s+)?(?:in|inside)\s+(?:the\s+|my\s+)?(?:car|truck|vehicle|cabin|suv|van)\b/gi],
+  ['tireStructure', /\b(?:(?:tire|tyre|steel)\s+)(?:cords?|belts?)\s+(?:(?:is|are|was|were)\s+)?(?:showing|exposed|visible|sticking\s+out|coming\s+through|poking\s+(?:out|through))\b|\b(?:cords?|(?:steel\s+)?belts?)\s+(?:(?:is|are|was|were)\s+)?(?:showing|exposed|visible|sticking\s+out|coming\s+through|poking\s+(?:out|through))\s+(?:on|in|through)\s+(?:the\s+|my\s+|a\s+|one\s+)?(?:(?:front|rear|left|right)\s+)*(?:tire|tyre|tread|sidewall)\b|\b(?:exposed|showing)\s+(?:steel\s+|tire\s+|tyre\s+)?(?:cords?|belts?)\s+(?:on|in)\s+(?:the\s+|my\s+|a\s+)?(?:(?:front|rear|left|right)\s+)*(?:tire|tyre|tread|sidewall)\b/gi],
+  ['parkingBrakeHold', /\b(?:parking|emergency|hand|e-?)\s*brake\s+(?:(?:does\s*n.?t|does\s+not|won.?t|will\s+not|wo\s*n.?t|did\s*n.?t|did\s+not|is\s*n.?t|is\s+not|no\s+longer|fails?\s+to|failed\s+to|can.?t|cannot)\s+(?:hold(?:ing)?)|not\s+holding)\b/gi],
+  ['hoodObstruction', /\bhood\s+latch\s+(?:(?:is|was|has)\s+)?(?:broken|broke|busted|failed|bad|gone|(?:won.?t|will\s+not|does\s*n.?t|does\s+not)\s+(?:latch|catch|hold|lock)|not\s+(?:latching|catching|holding|locking))\b|\bbroken\s+hood\s+latch\b|\bhood\s+(?:(?:keeps?|is|was)\s+)?(?:pops?|popping|popped|comes?|coming|came|flies|flying|lifts?|lifting)\s+(?:up|open)\b/gi],
+  ['electricalArcing', /\bbattery\s+(?:cables?|terminals?|posts?|clamps?|leads?)\s+(?:(?:is|are|was|were|keeps?|keep)\s+)?(?:sparking|arcing|spark(?:s|ed)?|arc(?:s|ed)?)\b|\b(?:sparking|arcing)\s+(?:at\s+|from\s+)?(?:the\s+)?battery\s+(?:cables?|terminals?|posts?)\b/gi],
+  ['fire', /\bwires?\s+(?:(?:is|are|was|were)\s+)?(?:melting|melted|smoking|burning)\b|\b(?:melting|melted|burning|smoking)\s+(?:wires?|wiring)\b/gi]
 ];
 
 // Warnings for genuinely new classes. Existing classes retain their
@@ -58,6 +69,7 @@ const newWarnings = Object.freeze({
   tireStructure: 'Reported possible structural tire failure: DO NOT DRIVE. If moving, stop as safely as possible without abrupt steering or braking. Arrange towing and professional tire inspection; do not road-test.',
   suspensionSeparation: 'Reported possible steering or suspension component separation: DO NOT DRIVE. If moving, stop as safely as possible. Arrange towing and professional inspection; do not road-test.',
   rollaway: 'Reported vehicle movement in Park or failure to hold Park: DO NOT DRIVE. Do not rely on Park alone to secure the vehicle. Keep people clear of its path and arrange professional towing and inspection; do not reproduce the fault.',
+  parkingBrakeHold: 'Reported parking brake that does not hold: DO NOT DRIVE. Do not rely on the parking brake to secure the vehicle. Park on level ground, keep people clear of its path and arrange professional towing and brake inspection; do not road-test.',
   hoodObstruction: 'Reported hood opening unexpectedly: DO NOT DRIVE. If moving, stop as safely as possible. Arrange towing and professional hood-latch inspection; do not road-test.',
   fuelOdor: 'Reported fuel odor: DO NOT DRIVE. Stop safely, switch off the engine, avoid ignition sources and get everyone out and away from the vehicle. If you see fuel, smoke or fire, or anyone feels unwell, call emergency services. Arrange towing and professional fuel-system inspection; do not restart to test.',
   electricalArcing: 'Reported electrical sparking or arcing: DO NOT DRIVE. Stop safely, switch off if safe, move occupants away and call emergency services if there is smoke, fire or immediate danger. Arrange towing and professional inspection when safe; do not restart.'

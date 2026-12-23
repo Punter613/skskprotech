@@ -9,27 +9,44 @@ const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/i;
 const DTC_PATTERN = /^[PCBU][0-3][0-9A-F]{3}$/i;
 const INPUT_KEYS = new Set(['vin', 'vehicle', 'symptoms', 'customerStates', 'mechanicNotices', 'obdCodes', 'mileage', 'rawObservations']);
 const VEHICLE_KEYS = new Set(['year', 'make', 'model', 'trim', 'engine', 'componentData']);
-// S2: mechanic-entered TAG measurements a guest may send. Only the numeric
+// S2: mechanic-entered TAG measurements a guest may send. Only the
 // measurements the mechanic form collects (and their canonical names); any
 // other component, field, or value type is rejected, not silently dropped.
 const GUEST_MEASUREMENT_FIELDS = Object.freeze({
   brakes: new Set(['padThickness', 'padThicknessMm', 'rotorRunout', 'rotorRunoutMm', 'brakeFluid', 'brakeFluidAgeMonths']),
   tires: new Set(['treadDepth', 'treadDepth32nds']),
   steering: new Set(['play', 'playInches']),
-  electrical: new Set(['batteryVoltage', 'batteryVoltageV', 'alternatorOutput', 'alternatorOutputV'])
+  electrical: new Set(['batteryVoltage', 'batteryVoltageV', 'alternatorOutput', 'alternatorOutputV']),
+  exhaust: new Set(['carbonMonoxide', 'carbonMonoxidePpm'])
+});
+// PR-A: mechanic-observed yes/no findings behind CRITICAL TAG rules. Only a
+// real boolean is accepted; strings such as "true" are rejected.
+const GUEST_OBSERVATION_FIELDS = Object.freeze({
+  steering: new Set(['leak']),
+  transmission: new Set(['slipDetected']),
+  exhaust: new Set(['leakBeforeCatalytic'])
 });
 const MAX_MEASUREMENT = 1000;
+
+function guestFieldValid(component, field, value) {
+  if (Object.hasOwn(GUEST_MEASUREMENT_FIELDS, component) && GUEST_MEASUREMENT_FIELDS[component].has(field)) {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_MEASUREMENT;
+  }
+  if (Object.hasOwn(GUEST_OBSERVATION_FIELDS, component) && GUEST_OBSERVATION_FIELDS[component].has(field)) {
+    return typeof value === 'boolean';
+  }
+  return false;
+}
 
 // Returns a validated copy, null when nothing was entered, or undefined when invalid.
 function guestComponentData(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const out = {};
   for (const [component, fields] of Object.entries(value)) {
-    const allowed = Object.hasOwn(GUEST_MEASUREMENT_FIELDS, component) ? GUEST_MEASUREMENT_FIELDS[component] : null;
-    if (!allowed || !fields || typeof fields !== 'object' || Array.isArray(fields)) return undefined;
+    if (!Object.hasOwn(GUEST_MEASUREMENT_FIELDS, component) && !Object.hasOwn(GUEST_OBSERVATION_FIELDS, component)) return undefined;
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return undefined;
     for (const [field, measurement] of Object.entries(fields)) {
-      if (!allowed.has(field) || typeof measurement !== 'number' || !Number.isFinite(measurement) ||
-          measurement < 0 || measurement > MAX_MEASUREMENT) return undefined;
+      if (!guestFieldValid(component, field, measurement)) return undefined;
       (out[component] || (out[component] = {}))[field] = measurement;
     }
   }

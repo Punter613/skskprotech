@@ -316,14 +316,43 @@ test('S2 guest: component measurements outside the mechanic form are rejected', 
       { brakes: { padThicknessMm: null } },
       { brakes: { notes: 1 } },
       { brakes: [] },
-      { steering: { leak: true } },
-      { transmission: { slipDetected: false } },
+      { steering: { leak: 'true' } },
+      { transmission: { slipDetected: 1 } },
+      { exhaust: { leakBeforeCatalytic: null } },
+      { exhaust: { carbonMonoxidePpm: true } },
+      { exhaust: { leak: true } },
+      { brakes: { padThicknessMm: true } },
       { __proto__: null, constructor: { prototype: 1 } }
     ]) {
       const res = await post({ vehicle: { ...base, componentData }, symptoms: ['Rough idle'] });
       assert.equal(res.status, 400, JSON.stringify(componentData));
       assert.equal((await res.json()).error, 'Invalid component measurements');
     }
+  });
+});
+
+test('PR-A guest: yes/no TAG findings and CO ppm reach the diagnosis and hold', async () => {
+  const { evaluateTag } = require('../src/core/orchestrator/tag.overlay');
+  const { tagDrivingDisposition } = require('../src/core/orchestrator/safety.authority');
+  let intake;
+  await withServer({ dailyMax: 20, perIpMax: 20, onIntake: (req, res) => { intake = req.body; res.json({ success: true }); } }, async ({ post }) => {
+    const base = { year: 2017, make: 'Kia', model: 'Sorento' };
+    for (const [componentData, rule] of [
+      [{ steering: { leak: true } }, 'steering.leak'],
+      [{ transmission: { slipDetected: true } }, 'transmission.slipDetected'],
+      [{ exhaust: { leakBeforeCatalytic: true } }, 'exhaust.leakBeforeCatalytic'],
+      [{ exhaust: { carbonMonoxidePpm: 150 } }, 'exhaust.carbonMonoxide']
+    ]) {
+      assert.equal((await post({ vehicle: { ...base, componentData }, symptoms: ['Rough idle'] })).status, 200, rule);
+      assert.deepEqual(intake.vehicle.componentData, componentData, rule);
+      const tag = await evaluateTag(intake.vehicle, 'Rough idle');
+      assert.ok(tag.overrides.some(o => `${o.component}.${o.metric}` === rule && o.severity === 'CRITICAL'), rule);
+      assert.equal(tagDrivingDisposition(tag), 'DO_NOT_DRIVE', rule);
+    }
+    // A finding recorded as absent is accepted and holds nothing.
+    const absent = { steering: { leak: false }, transmission: { slipDetected: false }, exhaust: { leakBeforeCatalytic: false, carbonMonoxidePpm: 5 } };
+    assert.equal((await post({ vehicle: { ...base, componentData: absent }, symptoms: ['Rough idle'] })).status, 200);
+    assert.equal(tagDrivingDisposition(await evaluateTag(intake.vehicle, 'Rough idle')), 'NOT_ASSESSED');
   });
 });
 

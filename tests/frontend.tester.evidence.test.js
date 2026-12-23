@@ -243,6 +243,19 @@ test('S2: entered measurements go to the diagnosis as vehicle.componentData; bla
   assert.equal(h.calls[1].body.vehicle.make, 'Kia');
 });
 
+test('PR-A: checked yes/no findings and CO ppm are sent; unchecked boxes are not', async () => {
+  const ok = url => url === '/api/test/safety-triage' ? triageMiss : {ok:true,json:async()=>({success:true,result:{primaryCause:'x',tagStatus:'CHECKED'}})};
+  let h = harness(ok, {symptoms:'rough idle', year:'2017', make:'Kia', model:'Sorento'});
+  await h.submit();
+  assert.equal('componentData' in h.calls[1].body.vehicle, false);
+  h = harness(ok, {symptoms:'rough idle', year:'2017', make:'Kia', model:'Sorento', mCoPpm:'150'});
+  for (const id of ['oSteeringLeak','oTransSlip','oExhaustPreCat']) h.get(id).checked = true;
+  await h.submit();
+  assert.deepEqual(h.calls[1].body.vehicle.componentData,
+    {steering:{leak:true}, transmission:{slipDetected:true}, exhaust:{carbonMonoxidePpm:150, leakBeforeCatalytic:true}});
+  assert.equal('componentData' in h.calls[0].body, false);
+});
+
 test('S2: measurements stay out of offline assistance and triage, and rule results render as text', async () => {
   let h = harness(url => {
     if (url === '/api/test/safety-triage') return triageMiss;
