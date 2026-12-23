@@ -63,3 +63,46 @@ test('B15: a placeholder model answer becomes an explicit insufficient-evidence 
     delete require.cache[routePath];
   }
 });
+
+test('B15: placeholder entries are dropped from a real diagnosis lists and probabilities', { concurrency: false }, async () => {
+  const answer = JSON.stringify({ urgency: 'soon', safetyRisk: false, primaryCause: 'Vacuum leak at intake manifold gasket',
+    secondaryCauses: ['N/A', 'Cracked PCV hose', 'Unknown'], codeExplanations: {},
+    probability: [{ cause: 'Vacuum leak at intake manifold gasket', likelihood: 60 }, { cause: 'TBD', likelihood: 25 }, { cause: 'Cracked PCV hose', likelihood: 15 }],
+    knownIssues: [], repairSteps: [], proTips: ['?'], recommendedTests: ['N/A', 'Smoke test the intake for leaks'], additionalChecks: ['none'], estimatedRepairTime: '1 hour', notes: '' });
+  const restores = [
+    stubModule('../src/services/ai/aiClient', { aiChat: async () => ({ choices: [{ message: { content: answer } }], _provider: 'test' }) }),
+    stubModule('../src/services/vehicle.warmup', { resolveVehicleProfile: async (vin, vehicle = {}) => vehicle, waitForVehicleWarmup: async () => ({ status: 'TEST_STUB' }) }),
+    stubModule('../src/services/vehicle.evidence', { collectVehicleEvidence: async () => ({ available: false, oem: { references: [] }, tsbs: { references: [] }, recalls: [], knownIssues: [], sources: [], errors: [] }), selectRelevantTsbs: () => [] })
+  ];
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  const quiet = [console.log, console.warn, console.error];
+  console.log = console.warn = console.error = () => {};
+  try {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/diagnose', require('../src/routes/diagnose'));
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise(r => server.once('listening', r));
+    try {
+      const res = await fetch(`http://127.0.0.1:${server.address().port}/api/diagnose`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ vehicle: { year: 2016, make: 'Chevrolet', model: 'Malibu' }, customerStates: ['Rough idle'], mechanicNotices: ['No parts replaced yet'] })
+      });
+      const { result } = await res.json();
+      assert.equal(res.status, 200);
+      assert.equal(result.diagnosticStatus, 'UNVERIFIED');
+      assert.equal(result.primaryCause, 'Vacuum leak at intake manifold gasket');
+      assert.deepEqual(result.secondaryCauses, ['Cracked PCV hose']);
+      assert.deepEqual(result.probability.map(p => p.cause), ['Vacuum leak at intake manifold gasket', 'Cracked PCV hose']);
+      assert.ok(result.recommendedTests.includes('Smoke test the intake for leaks'));
+      assert.equal(result.recommendedTests.includes('N/A'), false);
+      assert.equal((result.proTips || []).includes('?'), false);
+      assert.equal((result.additionalChecks || []).includes('none'), false);
+    } finally { await new Promise(r => server.close(r)); }
+  } finally {
+    [console.log, console.warn, console.error] = quiet;
+    restores.reverse().forEach(fn => fn());
+    delete require.cache[routePath];
+  }
+});

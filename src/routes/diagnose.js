@@ -29,7 +29,7 @@ const { resolveVehicleProfile, waitForVehicleWarmup } = require('../services/veh
 const { resolveVehicleIdentity, identityWarning } = require('../services/vehicle.identity');
 const { BoundedQuickAskRetriever } = require('../core/knowledge/quick.ask.bounded');
 const { buildDtcRetrievalIntent, applyQuickAskRetrievalGuards } = require('../core/knowledge/dtc.retrieval.intent');
-const { assertValidDiagnosticResult } = require('../core/evidence/diagnostic.candidate');
+const { assertValidDiagnosticResult, isValidDiagnosticCandidate } = require('../core/evidence/diagnostic.candidate');
 const { buildInsufficientEvidenceDiagnosis, INSUFFICIENT_EVIDENCE_CONFIDENCE } = require('../core/evidence/insufficient.evidence');
 
 function extractJSON(text) {
@@ -424,13 +424,15 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     for (const key of ['primaryCause', 'urgency', 'estimatedRepairTime', 'notes']) {
       if (typeof parsed[key] === 'string') finalResult[key] = parsed[key];
     }
+    // B15: placeholder entries ("N/A", "Unknown", "TBD") are dropped from every
+    // list; they are not causes, tests or steps.
     for (const key of ['secondaryCauses', 'repairSteps', 'proTips', 'recommendedTests', 'additionalChecks']) {
-      if (Array.isArray(parsed[key])) finalResult[key] = parsed[key].filter(value => typeof value === 'string');
+      if (Array.isArray(parsed[key])) finalResult[key] = parsed[key].filter(value => typeof value === 'string' && isValidDiagnosticCandidate(value));
     }
     if (typeof parsed.safetyRisk === 'boolean') finalResult.safetyRisk = parsed.safetyRisk;
     if (Array.isArray(parsed.probability)) {
       finalResult.probability = parsed.probability
-        .filter(value => value && typeof value.cause === 'string' && Number.isFinite(value.likelihood))
+        .filter(value => value && typeof value.cause === 'string' && Number.isFinite(value.likelihood) && isValidDiagnosticCandidate(value.cause))
         .map(({ cause, likelihood }) => ({ cause, likelihood }));
     }
     finalResult.repairAuthorized = false;
