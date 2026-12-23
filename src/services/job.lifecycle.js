@@ -484,7 +484,9 @@ async function createEstimateOnlyJob(input = {}, shopId = '') {
   }
 }
 
-async function findReturnVisits(priorJobId, shopId = '') {
+// S9: strict callers get PERSISTENCE_READ_FAILED on a failed lookup instead of
+// a memory-only list that can silently omit return visits (and their holds).
+async function findReturnVisits(priorJobId, shopId = '', { strict = false } = {}) {
   if (!priorJobId) return [];
   const ownerShopId = normalizeShopId(shopId);
   const seen = new Map();
@@ -522,6 +524,12 @@ async function findReturnVisits(priorJobId, shopId = '') {
         afterJobId = nextJobId;
       }
     } catch (err) {
+      if (strict) {
+        console.warn('[JobLifecycle] Return-visit lookup failed');
+        const readError = new Error('Return-visit storage is unavailable');
+        readError.code = 'PERSISTENCE_READ_FAILED';
+        throw readError;
+      }
       console.warn('[JobLifecycle] Return-visit lookup failed, memory results retained');
     }
   }
