@@ -258,3 +258,43 @@ test('S2: measurements stay out of offline assistance and triage, and rule resul
   await h.submit();
   assert.match(h.get('tagRules').children[0].textContent, /Measurement safety check unavailable/);
 });
+
+const advisory = {class:'grindingBrakes', message:'Grinding brakes reported: inspect pads and rotors before driving further.'};
+test('advisories show in their own panel from triage and diagnosis, deduplicated, as text, without a lock', async () => {
+  const h = harness(url => url === '/api/test/safety-triage'
+    ? {ok:true,json:async()=>({success:true,triggered:false,result:null,advisories:[advisory]})}
+    : {ok:true,json:async()=>({success:true,result:{primaryCause:'x',safetyAdvisories:[advisory,{class:'airbagLight',message:'<b>SRS</b> light on: have the airbag system scanned.'}]}})},
+    {symptoms:'brakes grinding, airbag light on', year:'2017', make:'Kia', model:'Sorento'});
+  await h.submit();
+  assert.equal(h.get('advisories').hidden, false);
+  assert.deepEqual(h.get('advisoryList').children.map(li => li.textContent), [advisory.message, '<b>SRS</b> light on: have the airbag system scanned.']);
+  assert.equal(h.get('safetyLockText').textContent, '', 'no lock');
+  assert.equal(h.get('result').style.display, 'block');
+  assert.equal(h.get('run').disabled, false);
+});
+
+test('triage advisories survive the offline fallback; none means the panel stays hidden', async () => {
+  let h = harness(url => {
+    if (url === '/api/test/safety-triage') return {ok:true,json:async()=>({success:true,triggered:false,result:null,advisories:[advisory]})};
+    if (url === '/api/test/diagnose') return {ok:false,status:503,json:async()=>({success:false,code:'PROVIDER_CAPACITY'})};
+    return {ok:true,json:async()=>({mode:'OFFLINE_LIMITED_ASSISTANCE',diagnosisGenerated:false,persisted:false,repairAuthorized:false,driveDisposition:'MONITOR',notice:'offline'})};
+  }, {symptoms:'brakes grinding', year:'2017', make:'Kia', model:'Sorento'});
+  await h.submit();
+  assert.equal(h.get('advisories').hidden, false);
+  assert.equal(h.get('advisoryList').children[0].textContent, advisory.message);
+  h = harness(url => url === '/api/test/safety-triage' ? triageMiss : {ok:true,json:async()=>({success:true,result:{primaryCause:'x'}})},
+    {symptoms:'rough idle', year:'2017', make:'Kia', model:'Sorento'});
+  await h.submit();
+  assert.equal(h.get('advisories').hidden, true);
+});
+
+test('a diagnose-side hold clears advisories already shown; the lock carries the instruction', async () => {
+  const h = harness(url => url === '/api/test/safety-triage'
+    ? {ok:true,json:async()=>({success:true,triggered:false,result:null,advisories:[advisory]})}
+    : {ok:true,json:async()=>({success:true,result:{driveDisposition:'DO_NOT_DRIVE',safetyTriage:'DETERMINISTIC',safetyWarning:warning,safetyAdvisories:[advisory]}})},
+    {symptoms:'brakes grinding', year:'2017', make:'Kia', model:'Sorento', mPadMm:'1'});
+  await h.submit();
+  assert.equal(h.get('safetyLock').hidden, false);
+  assert.equal(h.get('advisories').hidden, true);
+  assert.equal(h.get('advisoryList').children.length, 0);
+});
