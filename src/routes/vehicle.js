@@ -19,8 +19,9 @@ router.post('/decode', async (req, res) => {
       evidenceKey: warmup.key
     });
   } catch (error) {
-    console.error('[Vehicle Decode]', error.message);
-    return res.status(502).json({ success: false, error: 'VIN decode failed.', details: error.message });
+    console.error('[Vehicle Decode]', error?.code || error?.name || 'Error');
+    // B8: upstream decoder error text stays server-side.
+    return res.status(502).json({ success: false, error: 'VIN decode failed.' });
   }
 });
 
