@@ -634,15 +634,16 @@ test('single evidence HTTP: exact canonical replay preserves original timestamp,
 });
 
 test('single evidence HTTP: failed write does not append; committed lost response replays without another write', async () => {
+  // S9: storage failures answer 503 (try again), not 409; the replay contract is unchanged.
   await withVerifyHttp(async ({ctx, db, fetchJob}) => {
     const {jobId} = await prepareVerify(ctx);
     const before = copy(db.rows.get(jobId).payload);
     const send = () => fetchJob(jobId, RETRY_EVIDENCE, VERIFY_SHOP, 'tests');
     db.failNextWrite();
-    assert.equal((await send()).status, 409);
+    assert.equal((await send()).status, 503);
     assert.deepEqual(db.rows.get(jobId).payload, before);
     db.loseNextResponse();
-    assert.equal((await send()).status, 409);
+    assert.equal((await send()).status, 503);
     const committed = copy(db.rows.get(jobId).payload);
     assert.equal(committed.revision, before.revision + 1);
     assert.equal(committed.tests.length, before.tests.length + 1);
@@ -653,7 +654,7 @@ test('single evidence HTTP: failed write does not append; committed lost respons
     assert.equal(db.updates.length, writes);
     assert.deepEqual(db.rows.get(jobId).payload, committed);
     db.failNextRead();
-    assert.equal((await send()).status, 409);
+    assert.equal((await send()).status, 503);
     assert.equal(db.updates.length, writes);
   }, statefulSupabase(), false);
 });
@@ -790,11 +791,11 @@ test('S1: evidence and hold share a durable CAS; failed write and lost acknowled
     const evidence = {id:'new-safety-evidence',name:'Stationary brake inspection',result:'Brake pedal sinks to floor',evidenceRole:'CONFIRMS',confirmedFault:'Brake hydraulic fault'};
     const save = () => fetchJob(jobId, evidence, VERIFY_SHOP, 'tests');
     db.failNextWrite();
-    assert.equal((await save()).status,409);
+    assert.equal((await save()).status,503);
     assert.deepEqual(db.rows.get(jobId).payload,before);
     db.loseNextResponse();
     const lost = await save();
-    assert.equal(lost.status,409);
+    assert.equal(lost.status,503);
     assert.equal(lost.body.safetyDisposition,'DO_NOT_DRIVE');
     const committed = copy(db.rows.get(jobId).payload);
     assert.equal(committed.revision,before.revision+1);
