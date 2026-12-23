@@ -66,7 +66,10 @@ function isAllowedCitationUrl(value) {
   if (!raw) return false;
   try {
     const parsed = new URL(raw);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    // B17: outbound citations are https only, on the default port, with no
+    // embedded credentials; plain http or user@host forms are not citations.
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password || parsed.port) return false;
     return ALLOWED_HOST_SET.has(parsed.hostname.toLowerCase());
   } catch (_) {
     return false;
@@ -137,8 +140,12 @@ function isEnumId(value) {
   return typeof value === 'string' && ENUM_ID_PATTERN.test(value);
 }
 
+// B17: past this nesting depth the deep scrub fails closed: a nested object or
+// array (including a cycle) becomes null instead of passing through unsanitized.
+const MAX_SANITIZE_DEPTH = 40;
+
 function sanitizeValue(value, key, depth, inEnumContext = false) {
-  if (depth > 40) return value;
+  if (depth > MAX_SANITIZE_DEPTH && value && typeof value === 'object') return null;
   const enumContext = inEnumContext || (key != null && ENUM_ID_CONTEXT_KEYS.has(key));
   if (typeof value === 'string') {
     if (key && URL_FIELDS.has(key)) return allowedCitationUrl(value);
@@ -193,6 +200,7 @@ function citationSanitizerMiddleware(req, res, next) {
 
 module.exports = {
   ALLOWED_CITATION_HOSTS,
+  MAX_SANITIZE_DEPTH,
   NEUTRAL_SOURCE_IDS,
   ENUM_ID_CONTEXT_KEYS,
   isAllowedCitationUrl,
