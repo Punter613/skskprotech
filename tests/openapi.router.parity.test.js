@@ -386,8 +386,11 @@ test('security schemes match the credential headers the middleware reads', () =>
     assert.equal(schemes[name].type, 'http');
     assert.equal(schemes[name].scheme, 'bearer');
   }
+  // B14: the CORS policy moved to src/middleware/cors.policy.js, mounted by api/server.js.
   const server = fs.readFileSync(SERVER_FILE, 'utf8');
-  assert.match(server, /allowedHeaders: \[[^\]]*'X-SKSK-API-Key'/, 'CORS must allow the documented key header');
+  assert.match(server, /cors\.policy'\)\.createCorsMiddleware\(\)/);
+  const corsPolicy = fs.readFileSync(path.join(ROOT, 'src/middleware/cors.policy.js'), 'utf8');
+  assert.match(corsPolicy, /allowedHeaders: \[[^\]]*'X-SKSK-API-Key'/, 'CORS must allow the documented key header');
 });
 
 test('path templates declare every path parameter', () => {

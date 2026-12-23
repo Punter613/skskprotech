@@ -5,7 +5,6 @@ require('../src/startup/preview.database.guard').enforcePreviewDatabaseGuard();
 
 const express = require('express');
 const path = require('path');
-const cors = require('cors');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -13,47 +12,8 @@ const { requestTelemetry, errorTelemetry } = require('../src/middleware/observab
 app.use(requestTelemetry);
 
 // 1. GLOBAL ACCESS CONTROL & SECURITY HEADERS
-// Allow known SKSK browser clients while keeping environment-driven expansion easy.
-// CORS_ORIGINS accepts a comma-separated list. CORS_ORIGIN remains supported for
-// backward compatibility with the existing Render configuration.
-const defaultAllowedOrigins = [
-  'https://skskprotech.pages.dev',
-  'https://p613-backend.onrender.com',
-  'http://localhost:3000',
-  process.env.RENDER_EXTERNAL_URL
-].filter(Boolean);
-
-const configuredOrigins = [
-  ...(process.env.CORS_ORIGINS || '').split(','),
-  ...(process.env.CORS_ORIGIN || '').split(',')
-].map(origin => origin.trim()).filter(Boolean);
-
-const allowedOrigins = new Set([...defaultAllowedOrigins, ...configuredOrigins]);
-
-function isAllowedOrigin(origin) {
-  if (!origin) return true;
-  if (allowedOrigins.has(origin)) return true;
-  try {
-    const url = new URL(origin);
-    const isCloudflareClient = url.protocol === 'https:' &&
-      (url.hostname === 'skskprotech.pages.dev' || url.hostname.endsWith('.skskprotech.pages.dev'));
-    const isSkskRenderPreview = url.protocol === 'https:' &&
-      /^p613-backend-pr-\d+\.onrender\.com$/i.test(url.hostname);
-    return isCloudflareClient || isSkskRenderPreview;
-  } catch {
-    return false;
-  }
-}
-
-app.use(cors({
-  origin(origin, callback) {
-    if (isAllowedOrigin(origin)) return callback(null, true);
-    console.warn(`[CORS] Blocked origin: ${origin}`);
-    return callback(new Error('Origin not allowed by CORS'));
-  },
-  methods: ['GET', 'POST', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-SKSK-API-Key']
-}));
+// Origin policy lives in src/middleware/cors.policy.js; a blocked origin is a 403.
+app.use(require('../src/middleware/cors.policy').createCorsMiddleware());
 
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
