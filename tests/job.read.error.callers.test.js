@@ -58,8 +58,11 @@ const mounts = {
     const { estimateLifecycle } = require('../src/middleware/job.lifecycle.middleware');
     app.use('/api/estimateHeuristic', estimateLifecycle, require('../src/routes/estimate.authorized'));
   },
-  estimateRouteOnly: app => app.use('/api/estimateHeuristic', require('../src/routes/estimate.authorized'))
+  estimateRouteOnly: app => app.use('/api/estimateHeuristic', require('../src/routes/estimate.authorized')),
+  jobs: app => app.use('/api/jobs', require('../src/routes/jobs')),
+  finalInvoice: app => app.use('/api/jobs', require('../src/routes/final.work.invoice'))
 };
+const post = (url, body = {}) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
 const outageCases = [
   ['work order list', 'workOrders', base => fetch(`${base}/api/jobs/job-x/work-orders`)],
@@ -70,7 +73,14 @@ const outageCases = [
   ['estimate lifecycle', 'estimate', base => fetch(`${base}/api/estimateHeuristic`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: 'job-x' }) })],
   ['estimate authorization', 'estimateRouteOnly', base => fetch(`${base}/api/estimateHeuristic`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: 'job-x' }) })]
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: 'job-x' }) })],
+  ['unverified diagnosis', 'jobs', base => post(`${base}/api/jobs/job-x/unverified-diagnosis`)],
+  ['repair completed', 'jobs', base => post(`${base}/api/jobs/job-x/repair-completed`, { operationIds: ['op-1'] })],
+  ['outcome', 'jobs', base => post(`${base}/api/jobs/job-x/outcome`, { result: 'FIXED' })],
+  ['verified estimate handoff', 'estimateCenter', base => post(`${base}/api/jobs/estimate-center/job-x/from-verified-estimate`)],
+  ['quick estimate', 'estimateCenter', base => post(`${base}/api/jobs/estimate-center/job-x/quick`, { basis: 'DIAGNOSTIC_TIME' })],
+  ['present quick estimate', 'estimateCenter', base => post(`${base}/api/jobs/estimate-center/job-x/quick/est-1/1/present`)],
+  ['final invoice read', 'finalInvoice', base => fetch(`${base}/api/jobs/job-x/final-invoice`)]
 ];
 
 for (const [name, mount, call] of outageCases) {

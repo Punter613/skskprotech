@@ -18,6 +18,7 @@ const {
   deriveActiveOutcomeEvent
 } = require('../core/evidence/confirmed.repair.case');
 const { recordOutcomeEvent, getJobOutcomeEvents, outcomeRevision } = require('../services/job.outcome.events');
+const { isStorageUnavailable, sendStorageUnavailable } = require('./storage.unavailable');
 
 router.get('/:id', async (req, res) => {
   // Express 4 does not catch async rejections, and a swallowed DB read error
@@ -53,7 +54,7 @@ router.get('/:id', async (req, res) => {
 
 router.post('/:id/unverified-diagnosis', async (req, res) => {
   try {
-    let current = await getJob(req.params.id, req.shopId);
+    let current = await getJob(req.params.id, req.shopId, { strict: true });
     if (!current) return res.status(404).json({ success: false, error: 'Job not found' });
 
     const provenanceRefreshRequired = needsDtcProvenanceReassessment(current);
@@ -127,6 +128,7 @@ router.post('/:id/unverified-diagnosis', async (req, res) => {
       estimateReady: false
     });
   } catch (err) {
+    if (isStorageUnavailable(err)) return sendStorageUnavailable(res, err, { jobId: req.params.id });
     return res.status(409).json({
       success: false,
       error: err.message,
@@ -178,7 +180,7 @@ router.post('/:id/verify', async (req, res) => {
 
 router.post('/:id/repair-completed', async (req, res) => {
   try {
-    const job = await getJob(req.params.id, req.shopId);
+    const job = await getJob(req.params.id, req.shopId, { strict: true });
     if (!job) return res.status(404).json({ success: false, error: 'Job not found' });
 
     const { operationIds, completedBy, notes } = req.body || {};
@@ -193,13 +195,14 @@ router.post('/:id/repair-completed', async (req, res) => {
       event
     });
   } catch (err) {
+    if (isStorageUnavailable(err)) return sendStorageUnavailable(res, err, { jobId: req.params.id });
     return res.status(err.statusCode || 409).json({ success: false, error: err.message, jobId: req.params.id, ...(err.code ? { code: err.code } : {}) });
   }
 });
 
 router.post('/:id/outcome', async (req, res) => {
   try {
-    const job = await getJob(req.params.id, req.shopId);
+    const job = await getJob(req.params.id, req.shopId, { strict: true });
     if (!job) return res.status(404).json({ success: false, error: 'Job not found' });
 
     const events = await getJobOutcomeEvents(req.params.id, req.shopId);
@@ -250,6 +253,7 @@ router.post('/:id/outcome', async (req, res) => {
       ...(learningError ? { learningError } : {})
     });
   } catch (err) {
+    if (isStorageUnavailable(err)) return sendStorageUnavailable(res, err, { jobId: req.params.id });
     return res.status(err.statusCode || 409).json({ success: false, error: err.message, jobId: req.params.id, ...(err.code ? { code: err.code } : {}) });
   }
 });

@@ -233,7 +233,7 @@ async function createEstimateOnlyLifecycle(input = {}, shopId = '') {
 }
 
 async function createQuickEstimate(jobId, input = {}, shopId = '') {
-  const job = await getJob(jobId, shopId);
+  const job = await getJob(jobId, shopId, { strict: true }); // S9: outage throws, not null
   if (!job) return null;
   if (normalizeBasis(input.basis) === 'VERIFIED_REPAIR') {
     throw new Error('Use the canonical verified estimate handoff for VERIFIED_REPAIR.');
@@ -316,7 +316,7 @@ function buildVerifiedHandoffDocument(job, snapshot, options = {}) {
 }
 
 async function handoffVerifiedEstimate(jobId, shopId = '') {
-  const job = await getJob(jobId, shopId);
+  const job = await getJob(jobId, shopId, { strict: true }); // S9: outage throws, not null
   if (!job) return null;
   if (!job.estimate || !job.verifiedCase) throw new Error('Verified repair estimate is required before customer authorization handoff');
 
@@ -483,7 +483,7 @@ async function reviseQuickEstimate(jobId, estimateId, input = {}, shopId = '') {
 }
 
 async function presentQuickEstimate(jobId, estimateId, revision, shopId = '') {
-  const job = await getJob(jobId, shopId);
+  const job = await getJob(jobId, shopId, { strict: true }); // S9: outage throws, not null
   if (!job) return null;
   const target = findEstimateRevision(job, estimateId, revision);
   if (!target) throw new Error('Quick estimate revision not found');
