@@ -468,8 +468,10 @@ async function createWorkOrder(jobId, input = {}, shopId = '') {
   return withWorkOrderMutationLock(jobId, () => createWorkOrderUnlocked(jobId, input, shopId));
 }
 
+// S9: reads use strict so a storage outage throws PERSISTENCE_READ_FAILED
+// (503 at the route) instead of reading as a missing lifecycle (404).
 async function getWorkOrder(jobId, workOrderId, shopId = '') {
-  const job = await getJob(jobId, shopId);
+  const job = await getJob(jobId, shopId, { strict: true });
   if (!job) return null;
   const order = workOrders(job).find(item => item.workOrderId === workOrderId) || null;
   if (order) assertScopeIntegrity(order);
@@ -477,7 +479,7 @@ async function getWorkOrder(jobId, workOrderId, shopId = '') {
 }
 
 async function listWorkOrders(jobId, shopId = '') {
-  const job = await getJob(jobId, shopId);
+  const job = await getJob(jobId, shopId, { strict: true });
   if (!job) return null;
   const orders = workOrders(job);
   orders.forEach(assertScopeIntegrity);
@@ -486,7 +488,7 @@ async function listWorkOrders(jobId, shopId = '') {
 
 async function updateWorkItemState(jobId, workOrderId, workItemId, input = {}, shopId = '') {
   return withWorkOrderMutationLock(jobId, async () => {
-    const job = await getJob(jobId, shopId);
+    const job = await getJob(jobId, shopId, { strict: true });
     if (!job) throw fail('Lifecycle number not found.', 'LIFECYCLE_NOT_FOUND', 404);
     const orders = workOrders(job);
     const orderIndex = orders.findIndex(item => item.workOrderId === workOrderId);

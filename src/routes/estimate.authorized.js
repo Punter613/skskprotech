@@ -16,7 +16,7 @@ router.post('/', async (req, res, next) => {
       });
     }
 
-    const job = await getJob(jobId, req.shopId);
+    const job = await getJob(jobId, req.shopId, { strict: true });
     if (!job) {
       return res.status(404).json({ success: false, error: 'Job not found', jobId });
     }
@@ -51,6 +51,10 @@ router.post('/', async (req, res, next) => {
     };
     return next();
   } catch (err) {
+    // S9: storage outage is 503, never a 409 authorization verdict.
+    if (['PERSISTENCE_READ_FAILED', 'PERSISTENCE_UNAVAILABLE'].includes(err?.code)) {
+      return res.status(503).json({ success: false, error: 'Job storage is temporarily unavailable. Try again shortly.', code: err.code });
+    }
     return res.status(409).json({ success: false, error: err.message || 'Estimate authorization failed' });
   }
 });

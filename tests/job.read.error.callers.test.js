@@ -1,0 +1,100 @@
+'use strict';
+
+// S9 follow-up to #377: other job reads must report a storage outage as 503,
+// not 404 "not found" or a 409 conflict, while true misses stay 404.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const express = require('express');
+
+const SRC = path.join(__dirname, '..', 'src') + path.sep;
+const dbPath = require.resolve('../src/db');
+
+function fakeSupabase(state) {
+  return {
+    from() {
+      const q = {
+        select() { return q; }, eq() { return q; }, gt() { return q; }, order() { return q; }, limit() { return q; },
+        async maybeSingle() {
+          if (state.fail) return { data: null, error: { message: 'simulated read outage' } };
+          return { data: state.row || null, error: null };
+        },
+        then(resolve) { return resolve({ data: [], error: null }); }
+      };
+      return q;
+    }
+  };
+}
+
+async function withApp(state, mount, fn) {
+  const saved = new Map(Object.entries(require.cache).filter(([k]) => k.startsWith(SRC)));
+  for (const key of saved.keys()) delete require.cache[key];
+  const realDb = require(dbPath);
+  require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true,
+    exports: { ...realDb, supabase: fakeSupabase(state), persistenceRequired: () => true, assertPersistenceConfigured: () => {} } };
+  global.__jobs = {};
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { req.shopId = 'shop-a'; next(); });
+  mount(app);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(r => server.once('listening', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const warn = console.warn, error = console.error;
+  console.warn = () => {}; console.error = () => {};
+  try { await fn(base); } finally {
+    console.warn = warn; console.error = error;
+    await new Promise(r => server.close(r));
+    for (const key of Object.keys(require.cache)) if (key.startsWith(SRC)) delete require.cache[key];
+    for (const [key, value] of saved) require.cache[key] = value;
+    global.__jobs = {};
+  }
+}
+
+const mounts = {
+  workOrders: app => app.use('/api/jobs/:id/work-orders', require('../src/routes/work.order')),
+  estimateCenter: app => app.use('/api/jobs/estimate-center', require('../src/routes/customer.estimate.center')),
+  estimate: app => {
+    const { estimateLifecycle } = require('../src/middleware/job.lifecycle.middleware');
+    app.use('/api/estimateHeuristic', estimateLifecycle, require('../src/routes/estimate.authorized'));
+  },
+  estimateRouteOnly: app => app.use('/api/estimateHeuristic', require('../src/routes/estimate.authorized'))
+};
+
+const outageCases = [
+  ['work order list', 'workOrders', base => fetch(`${base}/api/jobs/job-x/work-orders`)],
+  ['work order read', 'workOrders', base => fetch(`${base}/api/jobs/job-x/work-orders/wo-1`)],
+  ['work item state', 'workOrders', base => fetch(`${base}/api/jobs/job-x/work-orders/wo-1/items/wi-1/state`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state: 'IN_PROGRESS' }) })],
+  ['estimate center', 'estimateCenter', base => fetch(`${base}/api/jobs/estimate-center/job-x`)],
+  ['estimate lifecycle', 'estimate', base => fetch(`${base}/api/estimateHeuristic`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: 'job-x' }) })],
+  ['estimate authorization', 'estimateRouteOnly', base => fetch(`${base}/api/estimateHeuristic`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: 'job-x' }) })]
+];
+
+for (const [name, mount, call] of outageCases) {
+  test(`S9: ${name} answers 503 on a storage read outage`, async () => {
+    await withApp({ fail: true }, mounts[mount], async base => {
+      const res = await call(base);
+      assert.equal(res.status, 503, name);
+      const body = await res.json();
+      assert.equal(body.success, false);
+      assert.match(body.error, /storage/i);
+    });
+  });
+
+  test(`S9: ${name} still answers 404 for a job that does not exist`, async () => {
+    await withApp({ fail: false, row: null }, mounts[mount], async base => {
+      const res = await call(base);
+      assert.equal(res.status, 404, name);
+    });
+  });
+}
+
+test('S9: another shop\'s job still reads as 404 on the estimate center', async () => {
+  const payload = { jobId: 'job-x', shopId: 'shop-b', status: 'VERIFIED', revision: 1 };
+  await withApp({ fail: false, row: { payload } }, mounts.estimateCenter, async base => {
+    assert.equal((await fetch(`${base}/api/jobs/estimate-center/job-x`)).status, 404);
+  });
+});

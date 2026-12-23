@@ -283,7 +283,8 @@ async function estimateLifecycle(req, res, next) {
   if (!jobId) return next();
 
   try {
-    const job = await getJob(jobId, req.shopId);
+    // S9: a failed storage read is a 503 (forwardLifecycleError), not 404.
+    const job = await getJob(jobId, req.shopId, { strict: true });
     if (!job) return res.status(404).json({ success: false, error: 'Job not found', jobId });
     if (job.status !== 'VERIFIED') {
       return res.status(409).json({

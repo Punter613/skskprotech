@@ -10,7 +10,13 @@ const {
   updateWorkItemState
 } = require('../services/work.order');
 
+const STORAGE_UNAVAILABLE = ['PERSISTENCE_READ_FAILED', 'PERSISTENCE_WRITE_FAILED', 'PERSISTENCE_UNAVAILABLE'];
+
 function fail(res, error, extra = {}) {
+  // S9: storage failures are 503, not a 409 Work Order conflict.
+  if (STORAGE_UNAVAILABLE.includes(error?.code)) {
+    return res.status(503).json({ success: false, error: 'Job storage is temporarily unavailable. Try again shortly.', code: error.code, ...extra });
+  }
   return res.status(error.statusCode || 409).json({
     success: false,
     error: error.message || 'Work Order request failed',
@@ -73,7 +79,7 @@ router.get('/:workOrderId', async (req, res) => {
 
 router.post('/:workOrderId/items/:workItemId/state', async (req, res) => {
   try {
-    const job = await getJob(req.params.id, req.shopId);
+    const job = await getJob(req.params.id, req.shopId, { strict: true });
     if (!job) {
       return res.status(404).json({
         success: false,
