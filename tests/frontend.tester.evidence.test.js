@@ -98,14 +98,19 @@ test('tester never writes server data with innerHTML and the lock has no dismiss
   assert.match(html, /X-SKSK-API-Key/);
 });
 
-test('blank mileage is omitted, entered mileage is sent as a number', async () => {
+// B22 (Brian ruling Dec 23 2026): the page sends the entered text; the server
+// accepts commas and rounds tenths down, and rejects anything else.
+test('blank mileage is omitted, entered mileage is sent as entered text for the server to parse', async () => {
   const ok = url => url === '/api/test/safety-triage' ? triageMiss : {ok:true,json:async()=>({success:true,result:{primaryCause:'x'}})};
   let h = harness(ok, {symptoms:'rough idle', year:'2017', make:'Kia', model:'Sorento'});
   await h.submit();
   assert.equal('mileage' in h.calls[1].body, false);
   h = harness(ok, {symptoms:'rough idle', year:'2017', make:'Kia', model:'Sorento', mileage:'85000'});
   await h.submit();
-  assert.equal(h.calls[1].body.mileage, 85000);
+  assert.equal(h.calls[1].body.mileage, '85000');
+  h = harness(ok, {symptoms:'rough idle', year:'2017', make:'Kia', model:'Sorento', mileage:' 85,000 '});
+  await h.submit();
+  assert.equal(h.calls[1].body.mileage, '85,000');
 });
 
 test('every raw character and comma survives both safety preflight and diagnosis; model limits are disclosed', async () => {

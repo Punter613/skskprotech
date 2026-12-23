@@ -1,3 +1,4 @@
+const { parseMileage } = require('../core/mileage');
 const crypto = require('crypto');
 const { supabase, persistenceRequired, assertPersistenceConfigured } = require('../db');
 const {
@@ -67,11 +68,11 @@ function normalizeCustomer(input = {}) {
   };
 }
 
+// B22: one parser for every odometer entry (commas accepted, tenths rounded
+// down); unparseable stays unknown here because routes reject it up front.
 function odometer(value) {
-  if (typeof value !== 'number' && typeof value !== 'string') return null;
-  if (String(value).trim() === '') return null;
-  const miles = Number(value);
-  return Number.isSafeInteger(miles) && miles >= 0 ? miles : null;
+  const parsed = parseMileage(value);
+  return parsed.valid && parsed.miles !== undefined ? parsed.miles : null;
 }
 
 function normalizeVehicle(input = {}) {
