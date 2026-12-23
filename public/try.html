@@ -21,7 +21,8 @@
     .status.ok{background:#173026;color:#b7f5d2}.status.error{background:#42202a;color:#ffd2db}
     .result{display:none}.result h2{font-size:1.3rem;margin-top:0}.result h3{color:#ff7381;margin-bottom:4px}
     .result li{margin:7px 0;line-height:1.45}.pill{display:inline-block;border-radius:20px;padding:5px 10px;background:#393041;font-size:.75rem;font-weight:800}
-    .lock{background:#3a0b12;border:2px solid #ff3948}.lock h2{margin:0 0 8px;color:#ff5a68;font-size:1.5rem;letter-spacing:.04em}.lock p{margin:6px 0;line-height:1.5}
+    .lock{background:#3a0b12;border:2px solid #ff3948}
+    .advisory{background:#2e2410;border:2px solid #e0a526}.advisory h2{color:#ffd98a;margin-top:0}.lock h2{margin:0 0 8px;color:#ff5a68;font-size:1.5rem;letter-spacing:.04em}.lock p{margin:6px 0;line-height:1.5}
     a{color:#ff8592}footer{color:#898a9a;font-size:.85rem;line-height:1.6}
     @media(max-width:600px){.grid,.grid.three{grid-template-columns:1fr}.panel{padding:16px}}
   </style>
@@ -70,6 +71,13 @@
     <div id="status" class="status" role="status" aria-live="polite">Ready. Test keys have a limited daily request budget.</div>
     <p id="inputNotice" class="status" role="status" hidden></p>
   </form>
+  <!-- Non-hold safety advisories (#373): shown apart from the result and the lock.
+       Advisory only: never DO NOT DRIVE, never shown under a hold. -->
+  <section id="advisories" class="panel advisory" role="status" aria-live="polite" hidden>
+    <h2>Safety advisory — inspect before driving further</h2>
+    <ul id="advisoryList"></ul>
+    <p class="muted">This is not a DO NOT DRIVE hold. Have it checked before relying on the vehicle.</p>
+  </section>
   <!-- Guest safety lock: terminal for this page session, with no dismiss control. -->
   <section id="safetyLock" class="panel lock" role="alert" hidden>
     <h2>DO NOT DRIVE</h2>
@@ -150,8 +158,23 @@
   const API_LINE_MAX = 240;
   const modelLines = value => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const UNAVAILABLE = 'Diagnosis unavailable right now; safety guidance above stands.';
+  // Advisories from triage and from the diagnosis, deduplicated by class.
+  let shownAdvisories = new Map();
+  const clearAdvisories = () => { shownAdvisories = new Map(); $('advisoryList').replaceChildren(); $('advisories').hidden = true; };
+  const showAdvisories = items => {
+    if (safetyHeld || !Array.isArray(items)) return;
+    for (const item of items) {
+      const message = typeof item?.message === 'string' ? item.message.trim() : '';
+      const key = typeof item?.class === 'string' && item.class ? item.class : message;
+      if (message && !shownAdvisories.has(key)) shownAdvisories.set(key, message);
+    }
+    $('advisoryList').replaceChildren();
+    for (const message of shownAdvisories.values()) { const li = document.createElement('li'); li.textContent = message; $('advisoryList').append(li); }
+    $('advisories').hidden = shownAdvisories.size === 0;
+  };
   const lockSafety = (warning, note) => {
     safetyHeld = true;
+    clearAdvisories();
     displayedTraceId = '';
     $('run').disabled = true;
     $('result').style.display = 'none';
@@ -196,6 +219,7 @@
     $('inputNotice').textContent = dropped.length ? `Only the first ${API_LIST_MAX} lines of each field (240 characters per line) go to the model; ${dropped.join(' and ')} omitted from model intake. Full original text is submitted for safety triage. Commas stay within a line.` : '';
     $('feedbackForm').hidden = true;
     diagnosisInFlight = true;
+    clearAdvisories();
     $('run').disabled = true; $('result').style.display = 'none';
     $('status').className = 'status'; $('status').textContent = 'Diagnosing… this may take 10–40 seconds.';
     const start = performance.now();
@@ -207,6 +231,7 @@
         });
         const triage = await check.json();
         if (!check.ok || !triage.success || typeof triage.triggered !== 'boolean') throw new Error(triage.error || 'Safety check unavailable');
+        if (!triage.triggered) showAdvisories(triage.advisories);
         if (triage.triggered) {
           // A preflight lock is terminal. No diagnosis request or model prose.
           lockSafety(triage.result?.safetyWarning, UNAVAILABLE);
@@ -259,6 +284,7 @@
       showItems('excluded', records.filter(r => r?.verified !== true || r.source !== 'SCAN_TOOL').map(r => r.code + ' — excluded: not verified scan-tool evidence (' + r.source + ')'));
       showItems('admitted', records.filter(r => r?.verified === true && r.source === 'SCAN_TOOL').map(r => r.code));
       showItems('alternatives', result.secondaryCauses);
+      showAdvisories(result.safetyAdvisories);
       showItems('tagRules', tagRuleLines(result));
       $('notesOut').textContent = result.notes || 'Physical confirmation is required.';
       $('trace').textContent = `Elapsed ${(performance.now() - start).toFixed(0)} ms · Trace ${data.traceLog?.traceId || 'unknown'}`;
