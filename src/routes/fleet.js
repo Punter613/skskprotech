@@ -38,7 +38,9 @@ router.get('/roster', requireTenant, async (req, res) => {
     if (error) throw error;
     res.json({ ok: true, roster: data || [] });
   } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
+    // B8: no DB error text to clients.
+    console.error('[Fleet] request failed:', err?.code || err?.name || 'Error');
+    res.status(500).json({ ok: false, error: 'Fleet request failed' });
   }
 });
 
@@ -66,7 +68,9 @@ router.post('/add', requireTenant, async (req, res) => {
     if (error) throw error;
     res.json({ ok: true, vehicle: data });
   } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
+    // B8: no DB error text to clients.
+    console.error('[Fleet] request failed:', err?.code || err?.name || 'Error');
+    res.status(500).json({ ok: false, error: 'Fleet request failed' });
   }
 });
 
@@ -94,7 +98,7 @@ router.post('/bulk-estimate', requireTenant, async (req, res) => {
             .single();
 
           if (fetchError || !vehicle) {
-            throw new Error(`Asset profile missing from fleet log database.`);
+            throw Object.assign(new Error('Asset profile missing from fleet log database.'), { code: 'FLEET_ASSET_MISSING' });
           }
 
           const rawResult = await processSingleEstimate({ vehicle, notes });
@@ -114,7 +118,10 @@ router.post('/bulk-estimate', requireTenant, async (req, res) => {
             }
           };
         } catch (individualError) {
-          return { vin, status: 'Failed', error: individualError.message };
+          // B8: only the known missing-asset message is shown; provider/DB text stays server-side.
+          if (individualError?.code === 'FLEET_ASSET_MISSING') return { vin, status: 'Failed', error: individualError.message };
+          console.error('[Fleet] bulk estimate item failed:', individualError?.code || individualError?.name || 'Error');
+          return { vin, status: 'Failed', error: 'Estimate could not be generated for this vehicle.' };
         }
       })
     );
@@ -126,7 +133,8 @@ router.post('/bulk-estimate', requireTenant, async (req, res) => {
       results: batchResults
     });
   } catch (globalError) {
-    return res.status(500).json({ error: globalError.message });
+    console.error('[Fleet] bulk estimate failed:', globalError?.code || globalError?.name || 'Error');
+    return res.status(500).json({ error: 'Fleet request failed' });
   }
 });
 

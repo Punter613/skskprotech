@@ -12,6 +12,12 @@
 const express = require('express');
 const router = express.Router();
 
+// B8: internal/DB error text stays server-side; clients get a generic 500.
+function serverError(res, error) {
+  console.error('[Intelligence] request failed:', error?.code || error?.name || 'Error');
+  return res.status(500).json({ error: 'Intelligence request failed' });
+}
+
 // Tenant scope (SEC-02 / D-13). Every route reads and writes only the
 // authenticated caller's shop, taken from the principal requireApiAccess
 // bound server-side - never from the body, query, or a header. No shop on
@@ -61,7 +67,7 @@ router.post('/feedback', requireShop, async (req, res) => {
       return res.json({ status: 'SUCCESS', message: 'Feedback recorded (legacy log only)', repairKey, persisted: false });
     }
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return serverError(res, error);
   }
 });
 
@@ -78,7 +84,7 @@ router.post('/feedback/quick', requireShop, async (req, res) => {
     const stored = await feedbackLoop.recordQuickFeedback({ requestId, provider, model, verdict, metadata });
     return res.json({ status: 'SUCCESS', persisted: usingSupabase, feedback: stored });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return serverError(res, error);
   }
 });
 
@@ -89,7 +95,7 @@ router.get('/feedback/blindspots', requireShop, async (req, res) => {
     const blindspots = await feedbackLoop.getAIBlindspots(req.intelligenceShopId);
     return res.json({ status: 'SUCCESS', count: blindspots.length, blindspots });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return serverError(res, error);
   }
 });
 
@@ -100,7 +106,7 @@ router.get('/feedback/mechanic/:mechanicId', requireShop, async (req, res) => {
     const insights = await feedbackLoop.getMechanicInsights(req.params.mechanicId, req.intelligenceShopId);
     return res.json({ status: 'SUCCESS', insights });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return serverError(res, error);
   }
 });
 
@@ -113,7 +119,7 @@ router.get('/guard-catches', requireShop, async (req, res) => {
     const catches = await listPendingGuardCatches(req.intelligenceShopId, Number(req.query.limit) || 50);
     return res.json({ status: 'SUCCESS', count: catches.length, catches });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return serverError(res, error);
   }
 });
 
@@ -134,7 +140,7 @@ router.post('/guard-catches/:id/verify', requireShop, async (req, res) => {
   } catch (error) {
     // Another shop's catch is indistinguishable from a missing one (404, not 403).
     if (error?.code === 'GUARD_CATCH_NOT_FOUND') return res.status(404).json({ error: 'Guard catch not found' });
-    return res.status(500).json({ error: error.message });
+    return serverError(res, error);
   }
 });
 
