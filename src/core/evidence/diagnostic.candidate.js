@@ -1,5 +1,7 @@
 'use strict';
 
+const { isMeaningfulTestResult } = require('./test.evidence.roles');
+
 const INVALID_CANDIDATE_PATTERNS = Object.freeze([
   /^manual inspection required$/i,
   /^unable to determine(?:\s*[—-]\s*)?manual inspection required$/i
@@ -22,9 +24,29 @@ function candidateFromResult(result = {}) {
   return best?.cause || '';
 }
 
+// B15 (EVID-001): a placeholder answer ("Unknown", "N/A", "TBD", "?") is not a
+// diagnostic candidate. The same placeholder set used for mechanic test
+// results applies, plus cause-specific non-answers.
+const PLACEHOLDER_CANDIDATES = new Set([
+  'none', 'nothing', 'null', 'undefined', 'undetermined', 'not determined', 'indeterminate',
+  'unknown cause', 'unknown fault', 'unknown issue', 'cause unknown', 'no diagnosis', 'no cause',
+  'no candidate', 'not applicable', 'n a', 'cannot determine', 'unable to determine', 'insufficient information'
+]);
+
+function isPlaceholderCandidate(candidate) {
+  if (!isMeaningfulTestResult(candidate)) return true;
+  const normalized = candidate.toLowerCase()
+    .replace(/^[^\p{L}\p{N}]+/gu, '')
+    .replace(/[^\p{L}\p{N}]+$/gu, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+  return PLACEHOLDER_CANDIDATES.has(normalized);
+}
+
 function isValidDiagnosticCandidate(value) {
   const candidate = clean(value, 300);
   if (!candidate) return false;
+  if (isPlaceholderCandidate(candidate)) return false;
   return !INVALID_CANDIDATE_PATTERNS.some(pattern => pattern.test(candidate));
 }
 
