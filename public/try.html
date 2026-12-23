@@ -49,7 +49,7 @@
     <label for="vin">VIN (optional if year, make and model are entered)</label>
     <input id="vin" maxlength="17" spellcheck="false" placeholder="17-character VIN">
     <div class="grid">
-      <div><label for="mileage">Mileage</label><input id="mileage" type="number" min="0" max="2000000" placeholder="85000"></div>
+      <div><label for="mileage">Mileage</label><input id="mileage" type="text" inputmode="decimal" autocomplete="off" placeholder="85,000"></div>
       <div><label for="codes">OBD codes (comma-separated)</label><input id="codes" placeholder="P0300, P0171" spellcheck="false"></div>
     </div>
     <!-- S2: mechanic-measured values only. Blank fields are not sent; the server applies TAG measurement rules. -->
@@ -208,7 +208,8 @@
     };
     // Blank mileage is omitted, never sent as 0.
     const mileageRaw = String($('mileage').value || '').trim();
-    if (mileageRaw !== '') payload.mileage = Number(mileageRaw);
+    // B22: commas and tenths are parsed by the server (tenths rounded down).
+    if (mileageRaw !== '') payload.mileage = mileageRaw;
     // An empty VIN means the year/make/model path is in use.
     if (!payload.vin) delete payload.vin;
     const dropped = [];

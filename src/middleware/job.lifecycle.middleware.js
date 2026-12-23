@@ -1,3 +1,4 @@
+const { parseMileage } = require('../core/mileage');
 const {
   createJob,
   createInitialDiagnosisJob,
@@ -186,6 +187,10 @@ function validateDiagnoseInput(body) {
       return `vehicle.${field} must be a string`;
     }
   }
+  // B22: commas and tenths are accepted; anything else is an error, never a guess.
+  if (!parseMileage(body.mileage).valid || !parseMileage(vehicle.mileage).valid) {
+    return 'Invalid mileage';
+  }
   if (vehicle.year !== undefined && typeof vehicle.year !== 'string' && typeof vehicle.year !== 'number') {
     return 'vehicle.year must be a string or number';
   }
@@ -210,6 +215,16 @@ async function diagnosisLifecycle(req, res, next) {
   const validationError = validateDiagnoseInput(req.body);
   if (validationError) {
     return res.status(400).json({ success: false, error: validationError, code: 'INVALID_DIAGNOSIS_INPUT' });
+  }
+
+  // B22: every downstream reader (pipeline, evidence packet, job record) sees
+  // one whole-mile value, or no mileage at all when it is unknown.
+  const miles = parseMileage(req.body.mileage ?? req.body.vehicle?.mileage).miles;
+  req.body = { ...req.body };
+  if (miles === undefined) delete req.body.mileage; else req.body.mileage = miles;
+  if (req.body.vehicle && req.body.vehicle.mileage !== undefined) {
+    req.body.vehicle = { ...req.body.vehicle };
+    if (miles === undefined) delete req.body.vehicle.mileage; else req.body.vehicle.mileage = miles;
   }
 
   try {

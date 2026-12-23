@@ -342,10 +342,21 @@ test('B22 guest: blank or missing mileage stays unknown, never 0', async () => {
   });
 });
 
-test('B22 guest: fractional, coerced, or out-of-range mileage is rejected', async () => {
-  await withServer({}, async ({ post }) => {
+test('B22 guest (Brian ruling Dec 23 2026): commas accepted, tenths rounded down', async () => {
+  let intake;
+  await withServer({ dailyMax: 20, perIpMax: 20, onIntake: (req, res) => { intake = req.body; res.json({ success: true }); } }, async ({ post }) => {
     const vehicle = { year: 2017, make: 'Kia', model: 'Sorento' };
-    for (const mileage of [85000.5, '85000.5', -1, '-1', 2_000_001, true, false, '1e5', '0x10', 'abc', [], {}, '85,000']) {
+    for (const [sent, kept] of [['85,000', 85000], ['120 500', 120500], [85000.5, 85000], ['85000.9', 85000], ['1,999,999.9', 1999999]]) {
+      assert.equal((await post({ vehicle, symptoms: ['Rough idle'], mileage: sent })).status, 200, JSON.stringify(sent));
+      assert.equal(intake.mileage, kept, JSON.stringify(sent));
+    }
+  });
+});
+
+test('B22 guest: coerced, malformed, sub-tenth, or out-of-range mileage is rejected', async () => {
+  await withServer({ dailyMax: 30, perIpMax: 30 }, async ({ post }) => {
+    const vehicle = { year: 2017, make: 'Kia', model: 'Sorento' };
+    for (const mileage of [85000.55, '85000.55', '85000.', -1, '-1', 2_000_001, '2,000,001', true, false, '1e5', '0x10', 'abc', [], {}, '8,5000', '1,20,000']) {
       const res = await post({ vehicle, symptoms: ['Rough idle'], mileage });
       assert.equal(res.status, 400, JSON.stringify(mileage));
       assert.equal((await res.json()).error, 'Invalid mileage');

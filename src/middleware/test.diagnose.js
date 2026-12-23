@@ -1,4 +1,5 @@
 'use strict';
+const { parseMileage } = require('../core/mileage');
 
 // A test key is NOT a shop identity. This gate accepts only a small, synthetic
 // diagnostic intake and never grants the key access to jobs or commercial APIs.
@@ -137,19 +138,12 @@ function validateTestDiagnosis(req, res, next) {
   if (![...(observations.symptoms || []), ...(observations.customerStates || []), ...(observations.mechanicNotices || []), ...(body.obdCodes || [])].length) {
     return reject(res, 'Enter a symptom or an OBD code');
   }
-  // B22: blank or missing mileage is unknown and is omitted, never 0. An entered
-  // odometer is a whole number (digits only when sent as text); booleans,
-  // fractions, exponents, and other strings are rejected rather than coerced.
-  const blankMileage = body.mileage === undefined || body.mileage === null ||
-    (typeof body.mileage === 'string' && body.mileage.trim() === '');
-  let mileage;
-  if (!blankMileage) {
-    const text = typeof body.mileage === 'string' ? body.mileage.trim() : null;
-    if (text !== null && !/^\d{1,7}$/.test(text)) return reject(res, 'Invalid mileage');
-    if (text === null && typeof body.mileage !== 'number') return reject(res, 'Invalid mileage');
-    mileage = text !== null ? Number(text) : body.mileage;
-    if (!Number.isInteger(mileage) || mileage < 0 || mileage > 2_000_000) return reject(res, 'Invalid mileage');
-  }
+  // B22: blank or missing mileage is unknown and is omitted, never 0. Commas
+  // and tenths are accepted (tenths rounded down, Brian's ruling Dec 23 2026);
+  // booleans, exponents, hex and other strings are rejected rather than coerced.
+  const parsedMileage = parseMileage(body.mileage);
+  if (!parsedMileage.valid) return reject(res, 'Invalid mileage');
+  const mileage = parsedMileage.miles;
 
   req.body = {
     vin,
