@@ -27,7 +27,9 @@ async function resolveVehicle(vehicle = {}) {
     }
     return { vehicle: resolved, warning: null };
   } catch (error) {
-    return { vehicle: resolved, warning: `VIN decode unavailable; manual applicability is based on the entered vehicle fields. ${error.message}` };
+    // B8: upstream error text (hosts, stack hints) stays server-side.
+    console.warn('[QuickAsk] VIN decode unavailable');
+    return { vehicle: resolved, warning: 'VIN decode unavailable; manual applicability is based on the entered vehicle fields.' };
   }
 }
 
@@ -68,10 +70,13 @@ router.post('/', async (req, res) => {
     // Response boundary: cross-shop repair knowledge is shared, identity is not.
     return res.json(deidentifyQuickAskResult(result));
   } catch (error) {
-    const status = /requires vehicle\.make and vehicle\.model/.test(error.message) ? 400 : 500;
-    return res.status(status).json({
+    // B8: only the known input-validation message is returned; any other
+    // failure gets a generic 500 so internal/DB/provider detail never reaches clients.
+    const invalidInput = /requires vehicle\.make and vehicle\.model/.test(String(error?.message || ''));
+    if (!invalidInput) console.error('[QuickAsk] retrieval failed:', error?.code || error?.name || 'Error');
+    return res.status(invalidInput ? 400 : 500).json({
       status: 'ERROR',
-      error: error.message,
+      error: invalidInput ? error.message : 'Quick ask could not be completed',
       mode: 'RETRIEVAL_ONLY'
     });
   }
