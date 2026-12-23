@@ -1,6 +1,7 @@
 'use strict';
 
 const express = require('express');
+const { isStorageUnavailable, sendStorageUnavailable } = require('./storage.unavailable');
 const router = express.Router();
 const { getJob, createReturnVisitResult, findReturnVisits } = require('../services/job.lifecycle');
 const { hasPersistedSafetyHold } = require('../services/diagnostic.reassessment');
@@ -109,6 +110,7 @@ router.post('/:id/from-verified-estimate', async (req, res) => {
       estimate: result.estimate
     });
   } catch (err) {
+    if (isStorageUnavailable(err)) return sendStorageUnavailable(res, err, { lifecycleNumber: req.params.id });
     return fail(res, 409, err.message || 'Verified estimate handoff failed', { lifecycleNumber: req.params.id, ...(err.code === 'JOB_REVISION_CONFLICT' ? { code: err.code } : {}) });
   }
 });
@@ -119,6 +121,7 @@ router.post('/:id/quick', async (req, res) => {
     if (!estimate) return fail(res, 404, 'Lifecycle number not found', { lifecycleNumber: req.params.id });
     return res.status(201).json({ success: true, lifecycleNumber: req.params.id, estimate });
   } catch (err) {
+    if (isStorageUnavailable(err)) return sendStorageUnavailable(res, err, { lifecycleNumber: req.params.id });
     return fail(res, 409, err.message, { lifecycleNumber: req.params.id, ...(err.code === 'JOB_REVISION_CONFLICT' ? { code: err.code } : {}) });
   }
 });
@@ -139,6 +142,7 @@ router.post('/:id/quick/:estimateId/:revision/present', async (req, res) => {
     if (!estimate) return fail(res, 404, 'Lifecycle number not found', { lifecycleNumber: req.params.id });
     return res.json({ success: true, lifecycleNumber: req.params.id, estimate });
   } catch (err) {
+    if (isStorageUnavailable(err)) return sendStorageUnavailable(res, err, { lifecycleNumber: req.params.id });
     return fail(res, 409, err.message, { lifecycleNumber: req.params.id, ...(err.code === 'JOB_REVISION_CONFLICT' ? { code: err.code } : {}) });
   }
 });

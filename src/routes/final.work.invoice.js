@@ -4,7 +4,10 @@ const express = require('express');
 const router = express.Router();
 const { createFinalInvoice, getFinalInvoice } = require('../services/final.work.invoice');
 
+const { isStorageUnavailable, sendStorageUnavailable } = require('./storage.unavailable');
+
 function fail(res, error, lifecycleNumber) {
+  if (isStorageUnavailable(error)) return sendStorageUnavailable(res, error, { lifecycleNumber });
   const status = Number(error?.statusCode) || 409;
   return res.status(status).json({
     success: false,

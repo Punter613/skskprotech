@@ -427,7 +427,7 @@ async function createFinalInvoice(jobId, input = {}, shopId = '') {
 }
 
 async function getFinalInvoice(jobId, shopId = '') {
-  const job = await getJob(jobId, shopId);
+  const job = await getJob(jobId, shopId, { strict: true }); // S9: outage throws, not null
   if (!job) return null;
   if (!job.invoice || job.invoice.type !== FINAL_INVOICE_TYPE) return null;
   assertInvoiceIntegrity(job.invoice, jobId);
