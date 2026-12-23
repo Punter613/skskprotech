@@ -224,3 +224,37 @@ test('duplicate submit cannot race a pending critical safety response', async ()
   assert.equal(h.get('safetyLock').hidden, false);
   assert.equal(h.get('run').disabled, true);
 });
+
+test('S2: entered measurements go to the diagnosis as vehicle.componentData; blanks are not sent', async () => {
+  const ok = url => url === '/api/test/safety-triage' ? triageMiss : {ok:true,json:async()=>({success:true,result:{primaryCause:'x',tagStatus:'NO_MEASUREMENTS'}})};
+  let h = harness(ok, {symptoms:'squeal when braking', year:'2017', make:'Kia', model:'Sorento'});
+  await h.submit();
+  assert.equal('componentData' in h.calls[1].body.vehicle, false);
+  assert.equal(h.get('tagRules').children[0].textContent, 'No measurements entered.');
+  h = harness(ok, {symptoms:'squeal when braking', year:'2017', make:'Kia', model:'Sorento', mPadMm:'1.5', mTread32:' 4 ', mBatteryV:'12.6', mRotorMm:''});
+  await h.submit();
+  assert.deepEqual(h.calls[1].body.vehicle.componentData,
+    {brakes:{padThicknessMm:1.5}, tires:{treadDepth32nds:4}, electrical:{batteryVoltageV:12.6}});
+  assert.equal(h.calls[1].body.vehicle.make, 'Kia');
+});
+
+test('S2: measurements stay out of offline assistance and triage, and rule results render as text', async () => {
+  let h = harness(url => {
+    if (url === '/api/test/safety-triage') return triageMiss;
+    if (url === '/api/test/diagnose') return {ok:false,status:503,json:async()=>({success:false,code:'PROVIDER_CAPACITY'})};
+    return {ok:true,json:async()=>({mode:'OFFLINE_LIMITED_ASSISTANCE',diagnosisGenerated:false,persisted:false,repairAuthorized:false,driveDisposition:'MONITOR',notice:'offline'})};
+  }, {symptoms:'squeal', year:'2017', make:'Kia', model:'Sorento', mBrakeFluidMonths:'30'});
+  await h.submit();
+  assert.deepEqual(h.calls[1].body.vehicle.componentData, {brakes:{brakeFluidAgeMonths:30}});
+  assert.equal('componentData' in h.calls[0].body, false);
+  assert.equal('componentData' in h.calls[2].body.vehicle, false);
+  const result = {primaryCause:'x', tagStatus:'CHECKED', tagOverrides:[{component:'brakes',metric:'brakeFluid',detail:'brakes.brakeFluid: 30 > maximum 24months',requiredAction:'MANDATORY_FLUSH',severity:'HIGH'}]};
+  h = harness(url => url === '/api/test/safety-triage' ? triageMiss : {ok:true,json:async()=>({success:true,result})},
+    {symptoms:'squeal', year:'2017', make:'Kia', model:'Sorento', mBrakeFluidMonths:'30'});
+  await h.submit();
+  assert.equal(h.get('tagRules').children[0].textContent, 'brakes.brakeFluid: 30 > maximum 24months — flush (HIGH)');
+  h = harness(url => url === '/api/test/safety-triage' ? triageMiss : {ok:true,json:async()=>({success:true,result:{primaryCause:'x',tagStatus:'ERROR'}})},
+    {symptoms:'squeal', year:'2017', make:'Kia', model:'Sorento', mBrakeFluidMonths:'30'});
+  await h.submit();
+  assert.match(h.get('tagRules').children[0].textContent, /Measurement safety check unavailable/);
+});
