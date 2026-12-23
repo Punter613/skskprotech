@@ -60,8 +60,19 @@ async function groqFallback(payload, reason) {
   return response;
 }
 
+// S4: no usable provider is a bounded, typed condition, not a defect. Callers
+// map PROVIDER_NOT_CONFIGURED to 503 so clients can offer limited assistance.
+function providerNotConfigured() {
+  const error = new Error('No AI provider is configured');
+  error.code = 'PROVIDER_NOT_CONFIGURED';
+  return error;
+}
+
 async function routeProvider(payload) {
   const provider = getProvider();
+  const groqConfigured = Boolean(process.env.GROQ_API_KEY);
+  const geminiConfigured = gemini.isConfigured();
+  if (!groqConfigured && !geminiConfigured) throw providerNotConfigured();
 
   if (activeProvider === 'groq' && !process.env.GROQ_API_KEY && gemini.isConfigured()) {
     const reason = 'GROQ_NOT_CONFIGURED';
@@ -92,6 +103,7 @@ async function routeProvider(payload) {
 
 module.exports = {
   routeProvider,
+  providerNotConfigured,
   setProvider,
   isRetryableProviderError,
   fallbackReason
