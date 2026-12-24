@@ -50,7 +50,6 @@ test('S4: /api/diagnose with no provider answers 503 PROVIDER_CAPACITY (not_conf
     stubModule('../src/services/pipeline.engine', { runDiagnosticPipeline: () => ({ type: 'diagnostic_plan', steps: [], profile: null, vinBuildProfile: null, localSafetyTriggered: false, safetyNotes: '', matchedPatterns: [], assemblyData: null, confidence: { percentage: 30, rating: 'LOW' }, symptomTelemetry: { hasMismatchedSignals: false, categories: {}, overlappingClassesCount: 0 } }) }),
     stubModule('../src/knowledge/vehicle.risk.table', { getVehicleRiskProfile: () => null }),
     stubModule('../src/knowledge/failure.patterns', { findKnownPatterns: () => [] }),
-    stubModule('../src/knowledge/procedure.data', { getLocalProcedure: () => null })
   ];
   const routePath = require.resolve('../src/routes/diagnose');
   delete require.cache[routePath];

@@ -1,5 +1,7 @@
 # Repository Hygiene Audit — Round 2 — 2026-08-21
 
+> **Historical document (status note added 2026-12-24, PR-F).** This records the repository at the time named below. Several paths it names were since retired or removed (for example `main.orchestrator.js`, `/api/full-estimate`, the assembler chain and `src/brain/` scoring files). For the current state see `docs/CURRENT_PROJECT_STATE.md`, `README.md` and `ARCHITECTURE_ANALYSIS.md`.
+
 Branch: `hygiene/round2-dead-code-prune`
 Base: `main` @ `f5d1f101b33be05154782dcc7dcd51ae9d7009ce` (post-#113)
 

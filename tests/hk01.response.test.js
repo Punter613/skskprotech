@@ -50,7 +50,6 @@ function stubs(capture, { patternHit = null, providerError = null, providerDelay
     })}),
     stubModule('../src/knowledge/vehicle.risk.table', { getVehicleRiskProfile: () => null }),
     stubModule('../src/knowledge/failure.patterns', { findKnownPatterns: () => (patternHit ? [patternHit] : []) }),
-    stubModule('../src/knowledge/procedure.data', { getLocalProcedure: () => null })
   ];
 }
 

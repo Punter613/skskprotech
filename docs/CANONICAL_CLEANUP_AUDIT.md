@@ -1,5 +1,7 @@
 # SKSK ProTech Canonical Cleanup Audit
 
+> **Historical document (status note added 2026-12-24, PR-F).** This records the repository at the time named below. Several paths it names were since retired or removed (for example `main.orchestrator.js`, `/api/full-estimate`, the assembler chain and `src/brain/` scoring files). For the current state see `docs/CURRENT_PROJECT_STATE.md`, `README.md` and `ARCHITECTURE_ANALYSIS.md`.
+
 Branch: `cleanup/canonical-estimate-prune`
 
 ## Canonical runtime spine

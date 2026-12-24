@@ -31,9 +31,9 @@ test('unknown command forms and selection flags fail closed',()=>{
  }
 });
 test('live harnesses cannot be promoted accidentally and exclusions cannot go stale',()=>{
- const s=make();s['test:two']+=' && node --test stress.test.js';
- assert.ok(inventory(s,files).errors.includes('Unexpected or excluded test execution: stress.test.js'));
- assert.ok(inventory(make(),files.filter(f=>f!=='stress.test.js')).errors.includes('Stale exclusion: stress.test.js'));
+ const s=make();s['test:two']+=' && node --test tests/live.harness.test.js';
+ assert.ok(inventory(s,files).errors.includes('Unexpected or excluded test execution: tests/live.harness.test.js'));
+ assert.ok(inventory(make(),files.filter(f=>f!=='tests/testForemanPipeline.js')).errors.includes('Stale exclusion: tests/testForemanPipeline.js'));
 });
 test('unclassified files and bypassed canonical entrypoint fail',()=>{
  const s=make();s.test='node --test tests/a.test.js';s['test:ci']=s['test:ci'].replace(CHECK+' && ','');

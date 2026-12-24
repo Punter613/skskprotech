@@ -195,7 +195,6 @@ function routeStubs(capture) {
     }),
     stubModule('../src/knowledge/vehicle.risk.table', { getVehicleRiskProfile: () => null }),
     stubModule('../src/knowledge/failure.patterns', { findKnownPatterns: () => [] }),
-    stubModule('../src/knowledge/procedure.data', { getLocalProcedure: () => null })
   ];
 }
 

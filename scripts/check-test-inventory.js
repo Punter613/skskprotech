@@ -9,7 +9,6 @@ const { execFileSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '..');
 const CHECK = 'node scripts/check-test-inventory.js';
 const EXCLUDED = Object.freeze({
-  'stress.test.js': 'Legacy live localhost stress runner; not a deterministic assertion suite.',
   'scripts/stress-sksk-50.js': 'Opt-in isolated-server benchmark; never run against real data.',
   'scripts/smoke_test.sh': 'Live HTTP smoke harness; target and credentials must be reviewed separately.',
   'tests/testForemanPipeline.js': 'Live provider integration; requires GROQ_API_KEY.',

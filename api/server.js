@@ -86,7 +86,19 @@ app.use('/api/intelligence', ...protectAi, require('../src/routes/intelligence.r
 // 5. STATIC CORPORATE WEB PLATFORM ASSETS
 app.get('/fleet', (req, res) => res.sendFile(path.join(__dirname, '../public/fleet.html')));
 app.get(['/', '/lifecycle'], (req, res) => res.sendFile(path.join(__dirname, '../public/lifecycle.html')));
-app.use(express.static(path.join(__dirname, '../public')));
+// PR-F (Brian, 2026-12-24): legacy index.html discarded the job ID. Keep old
+// links working by sending them to the lifecycle front door; never serve it.
+// Match the decoded path (Dot, PR-F-01): express.static decodes %69ndex.html and
+// index%2ehtml, so a literal route alone was bypassable.
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  let decoded;
+  try { decoded = decodeURIComponent(req.path); } catch (_) { return next(); }
+  if (decoded.replace(/\/+$/, '').toLowerCase() === '/index.html') return res.redirect(301, '/lifecycle');
+  return next();
+});
+// index:false: a directory request never falls back to the legacy index.html.
+app.use(express.static(path.join(__dirname, '../public'), { index: false }));
 
 function evidenceRetrievalProfile() {
   return {
