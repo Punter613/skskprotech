@@ -77,7 +77,7 @@ test('resume lookup: own shop reads its job; another shop and anonymous callers 
     // DOT-FIN-01: the new held-TESTING billing lane must retain shop scope
     // through the production access middleware on both creation and replay.
     const { recordDiagnosis, getJob } = require('../src/services/job.lifecycle');
-    const held = await createJob({ customer: { name: 'Synthetic held shop alpha' } }, 'shop_alpha');
+    const held = await createJob({ customer: { name: 'Synthetic held shop alpha' }, vin: '1FTFW1ET1EFA00009' }, 'shop_alpha');
     await recordDiagnosis(held.jobId, {
       diagnosticStatus: 'SAFETY_TRIAGE_ONLY', diagnosisGenerated: false,
       driveDisposition: 'DO_NOT_DRIVE', safetyTriage: 'DETERMINISTIC',
@@ -123,6 +123,16 @@ test('resume lookup: own shop reads its job; another shop and anonymous callers 
     const heldBefore = await getJob(held.jobId, 'shop_alpha');
     assert.equal((await commercial(invoicePath, {}, 'resume-beta-key')).status, 404);
     assert.deepEqual(await getJob(held.jobId, 'shop_alpha'), heldBefore);
+    // Owner ruling Dec 23 2026: the final invoice is a release step, refused
+    // until an audited clearance of the DO NOT DRIVE hold.
+    assert.equal((await commercial(center)).body.finalInvoiceEligible, false);
+    const refused = await commercial(invoicePath, {});
+    assert.equal(refused.status, 409);
+    assert.equal(refused.body.code, 'SAFETY_HOLD_ACTIVE');
+    assert.deepEqual(await getJob(held.jobId, 'shop_alpha'), heldBefore);
+    assert.equal((await commercial('clearance-code', { code: 'alpha-clear-1', holder: 'Alpha manager' })).status, 201);
+    assert.equal((await commercial(held.jobId + '/safety-clearance', { code: 'alpha-clear-1',
+      evidence: { correctiveAction: 'Stationary inspection and brake repair', verifiedResult: 'Pedal firm, no leak at 1000 psi' } })).status, 201);
     assert.equal((await commercial(center)).body.finalInvoiceEligible, true);
     const billed = await commercial(invoicePath, {});
     assert.equal(billed.status, 201);

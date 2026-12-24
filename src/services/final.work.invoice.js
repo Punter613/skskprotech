@@ -385,6 +385,7 @@ function finalInvoiceJobStatus(job, completed) {
 // lock and revision-checked write.
 function finalInvoiceEligible(job) {
   if (!job || job.invoice) return false;
+  if (require('./hold.clearance').hasUnclearedHold(job)) return false;
   try {
     const { completed } = collectInvoiceableWork(job);
     finalInvoiceJobStatus(job, completed);
@@ -413,6 +414,9 @@ async function createFinalInvoice(jobId, input = {}, shopId = '') {
     const invoice = buildFinalInvoice(job, completed, input);
     const status = finalInvoiceJobStatus(job, completed);
     const updatedOrders = attachBillingMarkers(orders, invoice);
+    // Release step: refused while this job or this shop's VIN has an
+    // uncleared DO NOT DRIVE hold (owner ruling, Dec 23 2026).
+    await require('./hold.clearance').assertReleaseAllowed(job, shopId);
     const persisted = await patchJob(jobId, {
       status,
       invoice,

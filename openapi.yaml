@@ -1176,6 +1176,178 @@ paths:
           $ref: '#/components/responses/Conflict'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}/safety-clearance:
+    post:
+      tags:
+      - jobs
+      summary: Record an audited clearance of a DO NOT DRIVE safety hold
+      description: Appends a clearance record to the job's current hold. Requires the shop's clearance code, corrective evidence (the work done and the measured or observed result) and a valid 17-character VIN on the job. The hold, its trigger and earlier records are never edited. Any missing or unverifiable element refuses and DO NOT DRIVE stands. The code is never stored in plaintext, logged or returned. Repeated wrong codes lock clearance (423).
+      operationId: recordSafetyClearance
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - code
+              - evidence
+              properties:
+                code:
+                  type: string
+                  minLength: 6
+                  maxLength: 64
+                  format: password
+                evidence:
+                  type: object
+                  required:
+                  - correctiveAction
+                  - verifiedResult
+                  properties:
+                    correctiveAction:
+                      type: string
+                      minLength: 3
+                      maxLength: 2000
+                    verifiedResult:
+                      type: string
+                      minLength: 3
+                      maxLength: 2000
+                  additionalProperties: false
+              additionalProperties: true
+      responses:
+        '201':
+          description: Clearance recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  jobId:
+                    type: string
+                  safetyDisposition:
+                    type: string
+                    example: CLEARED
+                  clearance:
+                    type: object
+                    additionalProperties: true
+                required:
+                - success
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '423':
+          description: Clearance is locked after repeated wrong codes; DO NOT DRIVE stands.
+  /api/jobs/clearance-code:
+    post:
+      tags:
+      - jobs
+      summary: Set or change the shop's clearance code
+      description: The first code may be set by any authenticated user of the shop. Changing it requires the current code. There is no reset path. The code is stored only as a salted hash.
+      operationId: setClearanceCode
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - code
+              - holder
+              properties:
+                code:
+                  type: string
+                  minLength: 6
+                  maxLength: 64
+                  format: password
+                currentCode:
+                  type: string
+                  format: password
+                holder:
+                  type: string
+                  maxLength: 80
+              additionalProperties: true
+      responses:
+        '200':
+          description: Code changed
+        '201':
+          description: Code set
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '423':
+          description: Code change locked after repeated wrong codes.
+  /api/jobs/clearance-code/status:
+    get:
+      tags:
+      - jobs
+      summary: Whether the shop has a clearance code
+      description: Reports whether a code is set, who holds it, and whether clearance is locked. Never returns the code or its hash.
+      operationId: getClearanceCodeStatus
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      responses:
+        '200':
+          description: Code status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  codeSet:
+                    type: boolean
+                  holder:
+                    type: string
+                    nullable: true
+                  locked:
+                    type: boolean
+                required:
+                - success
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/jobs/{id}/outcome:
     post:
       tags:

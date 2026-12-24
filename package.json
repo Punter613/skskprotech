@@ -51,7 +51,7 @@
     "test:identity": "node --test tests/supabase.identity.test.js",
     "test:stripe-webhook": "node --test tests/stripe.webhook.failclosed.test.js tests/stripe.procurement.removed.test.js",
     "test:fleet-tenant": "node --test tests/fleet.tenant.identity.test.js tests/fleet.tenant.http.test.js tests/fleet.truth.boundary.test.js tests/fleet.truth.http.test.js",
-    "test:job-tenant": "node --test tests/job.shop.scope.empty.test.js tests/job.tenant.isolation.test.js tests/lifecycle.resume.http.test.js tests/job.get.read.error.test.js tests/job.read.error.callers.test.js",
+    "test:job-tenant": "node --test tests/job.shop.scope.empty.test.js tests/job.tenant.isolation.test.js tests/lifecycle.resume.http.test.js tests/hold.clearance.http.test.js tests/job.get.read.error.test.js tests/job.read.error.callers.test.js",
     "test:tenant-lifecycle": "node --test tests/tenant.lifecycle.behavior.test.js",
     "test:intelligence-tenant": "node --test tests/intelligence.shop.scope.test.js",
     "test:frontend-session": "node --test tests/frontend.supabase.session.inert.test.js",
