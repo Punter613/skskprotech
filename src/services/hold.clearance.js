@@ -252,6 +252,11 @@ async function safetyHoldStatus(job, shopId) {
 
 // Release steps (final invoice, repair completed, outcome confirmed).
 async function assertReleaseAllowed(job, shopId) {
+  // A release without a VIN could never be matched against a held vehicle,
+  // so it is refused (owner ruling, Dec 23 2026). Repair work stays open.
+  if (!normalizeVin(job?.vehicle?.vin)) {
+    throw fail('A valid 17-character VIN is required on this job before the vehicle can be released (final invoice, repair completed or outcome).', 'VIN_REQUIRED_FOR_RELEASE');
+  }
   if (hasUnclearedHold(job)) {
     throw Object.assign(fail('DO NOT DRIVE: this job has an uncleared safety hold. Record an audited clearance before releasing the vehicle.', 'SAFETY_HOLD_ACTIVE'), { safetyDisposition: 'DO_NOT_DRIVE' });
   }

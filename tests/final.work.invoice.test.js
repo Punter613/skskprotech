@@ -23,9 +23,11 @@ function resetJobs() {
   global.__jobs = {};
 }
 
-async function seedCommercialLifecycle(idSuffix = 'BASE') {
+async function seedCommercialLifecycle(idSuffix = 'BASE', vin = '1HGCV1F30JA000001') {
   const job = await createEstimateOnlyLifecycle({
     customer: { name: `Invoice Test ${idSuffix}` },
+    // Release steps need a valid VIN on the job (owner ruling, Dec 23 2026).
+    vin,
     vehicle: { year: 2018, make: 'Honda', model: 'Accord', mileage: 90000 },
     requestedService: 'Customer requested brake and alignment service'
   });
@@ -83,6 +85,17 @@ test('final invoice fails closed while authorized Work Order scope remains open'
   const persisted = await getJob(jobId);
   assert.equal(persisted.invoice, null);
   assert.notEqual(persisted.status, 'INVOICED');
+});
+
+test('owner ruling Dec 23 2026: no VIN, no final invoice; estimate, authorization and repair stay open', async () => {
+  resetJobs();
+  const { jobId, workOrder } = await seedCommercialLifecycle('NO-VIN', '');
+  assert.equal(workOrder.workItems.length, 2, 'authorization and Work Order are open without a VIN');
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-001', 'Front brake service completed and checked.');
+  await startAndComplete(jobId, workOrder.workOrderId, 'WOI-002', 'Alignment completed and checked.');
+  const before = await getJob(jobId);
+  await assert.rejects(createFinalInvoice(jobId, { requestId: 'final-no-vin' }), error => error?.code === 'VIN_REQUIRED_FOR_RELEASE');
+  assert.deepEqual(await getJob(jobId), before, 'a refused release writes nothing');
 });
 
 test('final invoice bills only completed authorized lines and preserves deferred/cancelled truth', async () => {
@@ -344,6 +357,7 @@ test('final invoice preserves authorized decimal and tax snapshots through compl
   resetJobs();
   const job = await createEstimateOnlyLifecycle({
     customer: { name: 'Decimal invoice fixture' },
+    vin: '1HGCV1F30JA000002',
     vehicle: { year: 2018, make: 'Honda', model: 'Accord' },
     requestedService: 'Synthetic work'
   });

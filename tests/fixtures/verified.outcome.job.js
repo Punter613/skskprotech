@@ -18,7 +18,8 @@ function verifiedJobPayload(jobId) {
   const job = {
     jobId,
     status: 'VERIFIED',
-    vehicle: { year: 2008, make: 'Kia', model: 'Sorento' },
+    // Release steps need a valid VIN on the job (owner ruling, Dec 23 2026).
+    vehicle: { year: 2008, make: 'Kia', model: 'Sorento', vin: 'KNDJC735785123456' },
     diagnosis: {
       result: { primaryCause: confirmedCause, probability: [{ cause: confirmedCause, likelihood: 80 }] },
       evidencePacket,

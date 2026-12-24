@@ -277,6 +277,7 @@ jobs:
           cat > /tmp/fi-job.json <<'JSON'
           {
             "customer": {"name": "FINAL INVOICE RUNTIME CANARY"},
+            "vin": "1HGCV1F30JA000001",
             "vehicle": {"year": 2018, "make": "Honda", "model": "Accord", "mileage": 90000},
             "requestedService": "Customer-requested brake and alignment service"
           }
