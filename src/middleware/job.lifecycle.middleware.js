@@ -187,6 +187,12 @@ function validateDiagnoseInput(body) {
       return `vehicle.${field} must be a string`;
     }
   }
+  // PR-B: one request names one vehicle. Two different VINs are refused rather
+  // than letting the job and its evidence packet bind to different vehicles.
+  const comparableVin = value => String(value || '').toUpperCase().replace(/[\s-]+/g, '');
+  if (comparableVin(body.vin) && comparableVin(vehicle.vin) && comparableVin(body.vin) !== comparableVin(vehicle.vin)) {
+    return 'vin and vehicle.vin name different vehicles';
+  }
   // B22: commas and tenths are accepted; anything else is an error, never a guess.
   if (!parseMileage(body.mileage).valid || !parseMileage(vehicle.mileage).valid) {
     return 'Invalid mileage';

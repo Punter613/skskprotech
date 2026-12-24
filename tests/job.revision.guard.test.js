@@ -1078,3 +1078,63 @@ test('B1 return visit: replay reports a lineage hold recorded after the child wa
     assert.deepEqual(db.rows.get(first.job.jobId).payload, child, 'replay does not mutate the child');
   } finally {ctx.restore();}
 });
+
+// ---- PR-B tenant/truth boundary ----
+
+test('PR-B: every save writes the server-resolved shop_id column; an unscoped job stays NULL, never a default shop', async () => {
+  const db = statefulSupabase();
+  const ctx = loadLifecycle(db);
+  try {
+    const scoped = await ctx.lifecycle.createJob({ ...intake, shopId: 'attacker_shop' }, 'shop_a');
+    assert.equal(db.rows.get(scoped.jobId).shop_id, 'shop_a');
+    await ctx.lifecycle.patchJob(scoped.jobId, { notes: ['edit'] }, 'shop_a');
+    assert.equal(db.rows.get(scoped.jobId).shop_id, 'shop_a');
+    assert.equal(db.updates.at(-1).row.shop_id, 'shop_a');
+    const unscoped = await ctx.lifecycle.createJob(intake, '');
+    assert.equal(db.rows.get(unscoped.jobId).shop_id, null);
+    const claimed = await ctx.lifecycle.createJob({ ...intake, shopId: 'shop_a' }, '');
+    assert.equal(db.rows.get(claimed.jobId).shop_id, null, 'caller input never assigns ownership');
+    assert.equal(claimed.shopId, '');
+  } finally { ctx.restore(); }
+});
+
+test('PR-B cache ordering: a failed database write never reaches the cache, even where durability is not required', async () => {
+  const db = statefulSupabase();
+  const ctx = loadLifecycle(db, false);
+  try {
+    const job = await ctx.lifecycle.createJob(intake, 'shop_a');
+    db.failNextWrite();
+    await assert.rejects(() => ctx.lifecycle.patchJob(job.jobId, { status: 'TESTING' }, 'shop_a'), err => err.code === 'PERSISTENCE_WRITE_FAILED');
+    const reread = await ctx.lifecycle.getJob(job.jobId, 'shop_a');
+    assert.equal(reread.status, 'DIAGNOSING');
+    assert.equal(reread.revision, 1);
+    assert.equal(db.rows.get(job.jobId).payload.status, 'DIAGNOSING');
+  } finally { ctx.restore(); }
+});
+
+test('PR-B VIN packet binding: a packet for another VIN never attaches; a VIN-less packet is stamped with the job VIN', async () => {
+  const ctx = loadLifecycle(null);
+  try {
+    const result = { primaryCause: 'Cylinder 1 ignition coil failure', probability: [{ cause: 'Cylinder 1 ignition coil failure', likelihood: 60 }] };
+    const job = await ctx.lifecycle.createJob({ ...intake, vin: '1FTFW1ET1EFA00001' }, 'shop_a');
+    await assert.rejects(
+      () => ctx.lifecycle.recordDiagnosis(job.jobId, result, null, 'shop_a', { evidencePacket: { schemaVersion: 2, vehicle: { vin: '1FTFW1ET1EFA00002' } } }),
+      err => err.code === 'EVIDENCE_PACKET_VIN_MISMATCH' && err.statusCode === 409
+    );
+    assert.equal((await ctx.lifecycle.getJob(job.jobId, 'shop_a')).diagnosis, null, 'nothing recorded on mismatch');
+
+    const noVinJob = await ctx.lifecycle.createJob(intake, 'shop_a');
+    await assert.rejects(
+      () => ctx.lifecycle.recordDiagnosis(noVinJob.jobId, result, null, 'shop_a', { evidencePacket: { schemaVersion: 2, vehicle: { vin: '1FTFW1ET1EFA00001' } } }),
+      err => err.code === 'EVIDENCE_PACKET_VIN_MISMATCH'
+    );
+
+    const sameForm = await ctx.lifecycle.recordDiagnosis(job.jobId, result, null, 'shop_a', { evidencePacket: { schemaVersion: 2, vehicle: { vin: '1ftfw-1et1e-fa00001' } } });
+    assert.equal(sameForm.diagnosis.evidencePacket.vehicle.vin, '1ftfw-1et1e-fa00001');
+
+    const other = await ctx.lifecycle.createJob({ ...intake, vin: '1FTFW1ET1EFA00003' }, 'shop_a');
+    const stamped = await ctx.lifecycle.recordDiagnosis(other.jobId, result, null, 'shop_a', { evidencePacket: { schemaVersion: 2, vehicle: { make: 'Ford' } } });
+    assert.equal(stamped.diagnosis.evidencePacket.vehicle.vin, '1FTFW1ET1EFA00003');
+    assert.equal(stamped.diagnosis.evidencePacket.vehicle.make, 'Ford');
+  } finally { ctx.restore(); }
+});

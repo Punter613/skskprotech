@@ -73,7 +73,7 @@ paths:
       tags:
       - health
       summary: Authenticated health details
-      description: 'Database, provider configuration and evidence-retrieval budgets. Shop credential required; `Cache-Control: no-store`.'
+      description: 'Database, provider configuration and evidence-retrieval budgets. Shop credential, or a read-only monitor key from SKSK_MONITOR_KEYS sent as X-SKSK-API-Key (accepted on this route only; refused on every shop route); `Cache-Control: no-store`.'
       operationId: getHealthDetails
       security:
       - ShopApiKey: []

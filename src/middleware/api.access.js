@@ -106,6 +106,32 @@ async function requireApiAccess(req, res, next) {
   return res.status(401).json({ success: false, error: 'Authentication required' });
 }
 
+// PR-B monitor-key scope: a monitor credential reads operational health only.
+// It is never a shop credential: requireApiAccess does not recognize it, so it
+// carries no job access, no write authority and no clearance capability.
+function configuredMonitorKeys() {
+  return String(process.env.SKSK_MONITOR_KEYS || '')
+    .split(',')
+    .map(value => value.trim())
+    .filter(Boolean);
+}
+
+function requireMonitorAccess(req, res, next) {
+  if (!authRequired()) return next(); // Isolated tests only; never production.
+  const monitorKeys = configuredMonitorKeys();
+  const credential = extractCredential(req);
+  if (credential && monitorKeys.some(key => safeEqual(credential, key))) {
+    const privileged = [...configuredKeys(), ...configuredTestKeys()];
+    if (monitorKeys.some(key => privileged.some(other => safeEqual(key, other)))) {
+      console.error('[Access] A monitor key is also configured as a shop or test key');
+      return res.status(503).json({ success: false, error: 'Monitor access is not configured' });
+    }
+    markPrincipal(req, 'monitor', 'monitor');
+    return next();
+  }
+  return requireApiAccess(req, res, next);
+}
+
 function requireTestAccess(req, res, next) {
   if (!authRequired()) {
     return res.status(503).json({ success: false, error: 'Authentication enforcement is not enabled' });
@@ -237,4 +263,4 @@ function createRateLimiter(options = {}) {
   return rateLimit;
 }
 
-module.exports = { requireApiAccess, requireTestAccess, createRateLimiter, authRequired, configuredKeys, configuredTestKeys, testKeysAllowed, extractCredential, markPrincipal };
+module.exports = { requireApiAccess, requireMonitorAccess, configuredMonitorKeys, requireTestAccess, createRateLimiter, authRequired, configuredKeys, configuredTestKeys, testKeysAllowed, extractCredential, markPrincipal };

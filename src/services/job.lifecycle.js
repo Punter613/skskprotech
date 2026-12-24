@@ -153,6 +153,11 @@ async function persist(job, shopId = '', { create = false, requireDurable = fals
 
   const row = {
     job_id: saved.jobId,
+    // PR-B: the server-resolved owner is written to the durable column on
+    // every save, never from user-editable input. An unscoped (auth-off,
+    // development) job stays NULL; it is never assigned a default shop.
+    // Deploy order: supabase/migrations/20260930040500 must be applied first.
+    shop_id: normalizeShopId(saved.shopId) || null,
     status: saved.status,
     customer_name: saved.customer.name || null,
     customer_phone: saved.customer.phone || null,
@@ -190,16 +195,15 @@ async function persist(job, shopId = '', { create = false, requireDurable = fals
       throw err;
     }
     console.error('[JobLifecycle] Supabase persist failed:', err.message || err);
-    if (requireDurable || persistenceRequired()) {
-      const persistenceError = new Error('Persistent job storage is unavailable');
-      persistenceError.code = 'PERSISTENCE_WRITE_FAILED';
-      persistenceError.cause = err;
-      throw persistenceError;
-    }
-    console.warn('[JobLifecycle] Development fallback retained in memory only');
-    memoryStore()[key] = clonePayload(saved);
-    job.revision = saved.revision;
-    return saved;
+    // PR-B cache ordering: the database commits first and the cache follows.
+    // A failed database write never leaves the cache claiming a state that
+    // was not stored, in any environment; the old development fallback that
+    // kept the unsaved job in memory is retired.
+    invalidateJobCache(saved.jobId, ownerShopId);
+    const persistenceError = new Error('Persistent job storage is unavailable');
+    persistenceError.code = 'PERSISTENCE_WRITE_FAILED';
+    persistenceError.cause = err;
+    throw persistenceError;
   }
 
   if (written !== 1) {
@@ -305,7 +309,8 @@ function invalidateJobCache(jobId, shopId = '') {
 
 function buildNewJob(input = {}, shopId = '') {
   const jobId = input.jobId || makeJobId();
-  const ownerShopId = normalizeShopId(shopId || input.shopId);
+  // PR-B: ownership comes only from the server-resolved caller, never input.
+  const ownerShopId = normalizeShopId(shopId);
   const createdAt = nowIso();
   const job = {
     jobId,
@@ -687,6 +692,27 @@ async function patchJob(jobId, patch = {}, shopId = '', { expectedRevision, requ
   return persist(updated, shopId, { requireDurable });
 }
 
+function comparableVin(value) {
+  return String(value || '').toUpperCase().replace(/[\s-]+/g, '');
+}
+
+// PR-B: an evidence packet binds to the job's VIN. A packet that names a VIN
+// must match the job's VIN exactly (case, spaces and dashes aside); a packet
+// for one vehicle never attaches to another job or vehicle. A packet with no
+// VIN is stamped with the job's VIN so the binding is recorded.
+function bindEvidencePacketVin(packet, job) {
+  if (!job) return packet;
+  const jobVin = comparableVin(job.vehicle?.vin);
+  const packetVin = comparableVin(packet?.vehicle?.vin);
+  if (packetVin && packetVin !== jobVin) {
+    throw Object.assign(new Error('Evidence packet VIN does not match this job\'s VIN. Nothing was recorded.'), {
+      code: 'EVIDENCE_PACKET_VIN_MISMATCH', statusCode: 409
+    });
+  }
+  if (!packetVin && jobVin) return { ...packet, vehicle: { ...(packet.vehicle || {}), vin: String(job.vehicle.vin).trim() } };
+  return packet;
+}
+
 // B7: an optional evidencePacket and sanitized intake are written in the SAME
 // revision-guarded write as the result, so a diagnosis result can never be
 // stored without the packet that VERIFY, reassessment and the knowledge core read.
@@ -702,10 +728,11 @@ async function recordDiagnosis(jobId, diagnosis, traceLog = null, shopId = '', o
   if (!isInsufficientEvidenceResult(result) && !isSafetyOnlyHoldResult(result)) {
     assertValidDiagnosticResult(result, 'Diagnosis persistence requires a valid diagnostic candidate');
   }
+  const boundPacket = evidencePacket ? bindEvidencePacketVin(evidencePacket, await getJob(jobId, shopId)) : evidencePacket;
   return patchJob(jobId, {
     status: 'TESTING',
     ...(intake ? { intake } : {}),
-    diagnosis: { result, traceLog, revision: 1, recordedAt: nowIso(), ...(evidencePacket ? { evidencePacket } : {}) }
+    diagnosis: { result, traceLog, revision: 1, recordedAt: nowIso(), ...(boundPacket ? { evidencePacket: boundPacket } : {}) }
   }, shopId, writeOptions);
 }
 

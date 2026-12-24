@@ -66,9 +66,9 @@ test('health HTTP boundary exposes only liveness and protects operational detail
   const fs = require('node:fs');
   const vm = require('node:vm');
   const express = require('express');
-  const { requireApiAccess, requireTestAccess } = require('../src/middleware/api.access');
+  const { requireApiAccess, requireMonitorAccess, requireTestAccess } = require('../src/middleware/api.access');
   const app = express();
-  const env = { NODE_ENV: 'production', SKSK_API_KEYS: 'synthetic-shop-key',
+  const env = { NODE_ENV: 'production', SKSK_API_KEYS: 'synthetic-shop-key', SKSK_MONITOR_KEYS: 'synthetic-monitor-key',
     SKSK_SHOP_KEY_BINDINGS: '{"synthetic-shop-key":"shop_test"}',
     SKSK_TEST_API_KEYS: 'synthetic-test-key', SKSK_ALLOW_TEST_KEYS: 'true',
     IS_PULL_REQUEST: 'true', RENDER_GIT_COMMIT: 'synthetic-head' };
@@ -80,7 +80,7 @@ test('health HTTP boundary exposes only liveness and protects operational detail
   const end = source.indexOf('// Render PR previews', start);
   let server;
   try {
-    vm.runInNewContext(source.slice(start, end), { app, requireApiAccess, requireTestAccess,
+    vm.runInNewContext(source.slice(start, end), { app, requireApiAccess, requireMonitorAccess, requireTestAccess,
       process: { env }, evidenceRetrievalProfile: () => ({ budget: 123 }),
       require: () => ({ persistenceRequired: () => true, probeDatabase: async () => {
         probes++; if (fail) throw new Error('synthetic failure');
@@ -105,6 +105,11 @@ test('health HTTP boundary exposes only liveness and protects operational detail
     assert.equal(detail.database.ok, true);
     assert.equal(detail.preview.commit, 'synthetic-head');
     assert.equal(probes, 1);
+    // PR-B: the narrow monitor credential reads health detail too.
+    const monitored = await get('/health/details', 'synthetic-monitor-key');
+    assert.equal(monitored.status, 200);
+    assert.equal((await monitored.json()).database.ok, true);
+    assert.equal(probes, 2);
     fail = true;
     assert.equal((await (await get('/health/details', 'synthetic-shop-key')).json()).ok, false);
     assert.deepEqual(await (await get('/health')).json(), { ok: true });
