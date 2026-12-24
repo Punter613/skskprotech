@@ -115,8 +115,17 @@ function makeFakeSupabase() {
         };
       }
       if (table === 'service_jobs') {
+        // VIN-bound hold lookup (release gate): one shop's jobs for one VIN.
+        const vinRows = (vin, shop) => [...serviceJobs.values()]
+          .filter(row => String(row.payload?.vehicle?.vin || '').toUpperCase() === String(vin).toUpperCase() && row.payload?.shopId === shop)
+          .map(row => ({ job_id: row.payload.jobId, payload: row.payload }));
         return {
           select: () => ({
+            ilike: (_col, vin) => ({
+              eq: (_c, shop) => ({
+                order: () => ({ limit: () => ({ data: vinRows(vin, shop), error: null }) })
+              })
+            }),
             eq: (_col, jobId) => ({
               maybeSingle: () => {
                 const job = serviceJobs.get(jobId);

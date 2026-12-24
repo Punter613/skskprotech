@@ -13,7 +13,7 @@ const { handoffVerifiedEstimate } = require('../src/services/customer.estimate.c
 function resetJobs(){ global.__jobs = {}; }
 
 async function seededVerifiedEstimate({ hours = 2, rate = 100, partsCost = 200, rustMultiplier = 1, overrides = {} } = {}){
-  const job = await createJob({ customer:{name:'Acceptance Customer'}, vehicle:{year:2008,make:'Kia',model:'Sorento'} });
+  const job = await createJob({ customer:{name:'Acceptance Customer'}, vehicle:{year:2008,make:'Kia',model:'Sorento'}, vin:'KNDJC733985000001' }); // release needs a VIN (owner ruling Dec 23 2026)
   const packet={schemaVersion:1,stage:'DIAGNOSE',vehicle:job.vehicle,observations:{customer:['clunk'],mechanic:[],completedWork:[]},dtcs:[],measurements:{trust:'TRUSTED_PRE_TAG_INPUT',values:{}},deterministic:{vehicleProfile:{rustMultiplier}},evidence:{oem:[],tsbs:[],sources:[],available:false},contradictions:[]};
   const verifiedCase=buildVerifiedCase({jobId:job.jobId,status:'VERIFIED',vehicle:job.vehicle,diagnosis:{result:{primaryCause:'Engine mount failure',probability:[]},evidencePacket:packet,revision:1},tests:[{id:'T1',name:'mount load test',result:'excessive movement',evidenceRole:'CONFIRMS',confirmedFault:'Engine mount failure'}],verification:{confirmed:true,confirmedCause:'Engine mount failure',conclusion:'Physical movement isolated to mount',evidenceTestIds:['T1'],diagnosisRevision:1,verifiedAt:new Date().toISOString()}});
   const repairResolution = buildVerifiedRepairResolution({

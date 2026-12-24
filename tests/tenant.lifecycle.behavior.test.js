@@ -52,7 +52,7 @@ test('outcome-event service rejects a foreign shop before event storage', async 
 
 
 test('successful in-memory outcome transition updates only the owning shop cache key', async () => {
-  const job = await lifecycle.createJob({ jobId: 'TENANT-JOB-5' }, 'shop-a');
+  const job = await lifecycle.createJob({ jobId: 'TENANT-JOB-5', vin: '1FTFW1ET1EFA00011' }, 'shop-a'); // release needs a VIN (owner ruling Dec 23 2026)
   await lifecycle.patchJob(job.jobId, { status: 'TESTING' }, 'shop-a');
   await lifecycle.patchJob(job.jobId, { status: 'VERIFIED' }, 'shop-a');
   const event = {
@@ -118,7 +118,7 @@ test('estimate-only lifecycle may finalize without manufacturing diagnostic stat
 
 test('outcome transitions advance revision and reject stale lifecycle patches', async () => {
   const shop = 'shop-revision';
-  const job = await lifecycle.createJob({jobId:'OUTCOME-REVISION'},shop);
+  const job = await lifecycle.createJob({jobId:'OUTCOME-REVISION',vin:'1FTFW1ET1EFA00012'},shop);
   await lifecycle.patchJob(job.jobId,{status:'TESTING'},shop);
   const verified = await lifecycle.patchJob(job.jobId,{status:'VERIFIED'},shop);
   await outcomes.recordOutcomeEvent({jobId:job.jobId,eventType:'REPAIR_COMPLETED',fingerprint:'completion'},shop,verified.revision);
@@ -134,7 +134,7 @@ test('outcome transitions advance revision and reject stale lifecycle patches', 
 
 test('same-revision memory outcome writers cannot both append, including corrections', async () => {
   const shop = 'shop-race';
-  const job = await lifecycle.createJob({ jobId: 'OUTCOME-RACE' }, shop);
+  const job = await lifecycle.createJob({ jobId: 'OUTCOME-RACE', vin: '1FTFW1ET1EFA00013' }, shop);
   await lifecycle.patchJob(job.jobId, { status: 'TESTING' }, shop);
   const verified = await lifecycle.patchJob(job.jobId, { status: 'VERIFIED' }, shop);
   await outcomes.recordOutcomeEvent({ jobId: job.jobId, eventType: 'REPAIR_COMPLETED', fingerprint: 'completion' }, shop, verified.revision);

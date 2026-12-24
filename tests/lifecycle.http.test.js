@@ -682,7 +682,16 @@ test('HTTP lifecycle: legacy partial VERIFIED cannot estimate before exact recov
 });
 
 
+// Owner ruling Dec 23 2026: release steps need a valid VIN on the job.
+const RELEASE_VIN = '1G1ZE5ST4GF123456';
+async function ensureReleaseVin(jobId) {
+  const { getJob, patchJob } = require('../src/services/job.lifecycle');
+  const job = await getJob(jobId);
+  if (job && job.vehicle?.vin !== RELEASE_VIN) await patchJob(jobId, { vehicle: { ...(job.vehicle || {}), vin: RELEASE_VIN } });
+}
+
 async function prepareInspectionInvoice(base, id, basis = 'CUSTOMER_REQUEST') {
+  await ensureReleaseVin(id);
   const center = '/api/jobs/estimate-center/' + id;
   const path = '/api/jobs/' + id;
   const input = {
@@ -1011,6 +1020,7 @@ async function prepareOverlappingAuthorization(base) {
     customer: { name: 'Synthetic authorization identity' }
   });
   assert.equal(created.status, 201);
+  await ensureReleaseVin(created.body.jobId);
   const path = '/api/jobs/' + created.body.jobId;
   const center = '/api/jobs/estimate-center/' + created.body.jobId;
   const quote = await post(base, center + '/quick', {

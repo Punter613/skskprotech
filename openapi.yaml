@@ -1116,7 +1116,7 @@ paths:
       tags:
       - jobs
       summary: Record repair completed
-      description: Appends a REPAIR_COMPLETED outcome event. completedBy is self-reported provenance, not authenticated identity.
+      description: Appends a REPAIR_COMPLETED outcome event. completedBy is self-reported provenance, not authenticated identity. A release step - refused (409) without a valid 17-character VIN on the job (VIN_REQUIRED_FOR_RELEASE) or while this job or its VIN in the shop has an uncleared DO NOT DRIVE hold (SAFETY_HOLD_ACTIVE, SAFETY_HOLD_ACTIVE_VIN).
       operationId: recordRepairCompleted
       security:
       - ShopApiKey: []

@@ -196,7 +196,7 @@ test('VIN required: a hold on a job with no valid VIN cannot be cleared', async 
       const held = await heldJob('shop_alpha', { vin });
       const res = await call('POST', `/${held.jobId}/safety-clearance`, 'clr-alpha-key', { code: CODE, evidence: EVIDENCE });
       assert.equal(res.body.code, 'VIN_REQUIRED', JSON.stringify(vin));
-      assert.equal(await releaseRefusal(held, 'shop_alpha'), 'SAFETY_HOLD_ACTIVE');
+      assert.equal(await releaseRefusal(held, 'shop_alpha'), 'VIN_REQUIRED_FOR_RELEASE');
     }
   });
 });
@@ -220,5 +220,20 @@ test('fail closed: a failed hold lookup never clears, and reassessment cannot cl
     const held = await heldJob('shop_alpha', { vin: '1FTFW1ET1EFA00003' });
     const reassessed = lockReassessmentSafety(held, { primaryCause: 'All good', driveDisposition: 'OK_TO_DRIVE', safetyRisk: false });
     assert.equal(hasPersistedSafetyHold(reassessed), true, 'reassessment cannot clear a hold');
+  });
+});
+
+test('release needs a VIN (owner ruling Dec 23 2026): no VIN or an invalid VIN cannot release even with no hold', async () => {
+  await withApp(async () => {
+    const { recordOutcomeEvent, outcomeRevision } = require('../src/services/job.outcome.events');
+    for (const vin of ['', '   ', 'NOT-A-VIN', '1FTFW1ET1EFA0000O', '1FTFW1ET1EFA0001']) {
+      const job = await openJob('shop_alpha', vin);
+      assert.equal(await releaseRefusal(job, 'shop_alpha'), 'VIN_REQUIRED_FOR_RELEASE', JSON.stringify(vin));
+      await assert.rejects(recordOutcomeEvent({ jobId: job.jobId, eventType: 'REPAIR_COMPLETED' }, 'shop_alpha', outcomeRevision(job)),
+        err => err.code === 'VIN_REQUIRED_FOR_RELEASE', JSON.stringify(vin));
+    }
+    for (const vin of ['1FTFW1ET1EFA00004', ' 1ftfw1et1efa00005 ', '1FTFW-1ET1E-FA00006']) {
+      assert.equal(await releaseRefusal(await openJob('shop_alpha', vin), 'shop_alpha'), null, vin);
+    }
   });
 });

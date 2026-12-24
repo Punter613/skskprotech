@@ -526,6 +526,8 @@ test('B1 estimate job: original creation key replays one lifecycle without alter
     const path = '/api/jobs/estimate-center/job';
     const original = {
       requestId: 'creation-retry-1', customer: { name: 'Synthetic estimate customer' },
+      // Release steps need a valid VIN on the job (owner ruling, Dec 23 2026).
+      vin: '1FMCU9GD0LUA00001',
       vehicle: { year: 2020, make: 'Ford', model: 'Escape', mileage: '12345' }, requestedService: '  Stationary inspection '
     };
     const first = await request(base, path, 'POST', original);
