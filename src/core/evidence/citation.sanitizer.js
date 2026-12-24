@@ -13,7 +13,8 @@
  *    build citations (knownIssues, evidence.oem / evidence.tsbs, quick-ask
  *    evidence lists);
  *  - sanitizeUserFacingPayload, a deep pass applied to every JSON response of
- *    /api/diagnose, /api/test/diagnose, /api/estimate and /api/quick-ask, which
+ *    /api/diagnose, /api/test/diagnose, /api/estimate, /api/quick-ask, /api/jobs
+ *    and /api/intelligence, which
  *    scrubs mirror URLs and branding from any string that slipped through
  *    (AI-echoed text, trace logs, warnings).
  *

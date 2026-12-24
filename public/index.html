@@ -1357,6 +1357,9 @@
                 const data = await readBody(res);
                 // Keep the original observation visible and durable across form reloads.
                 if (el.value !== currentValue) return; // Do not overwrite edits made during translation.
+                // Only a real translation is marked translated; an unchanged
+                // fallback leaves the field free to retry.
+                if (!res.ok || data?.status !== 'TRANSLATED') return;
                 el.value = raw;
                 el.dataset.aiTranslated = '1';
                 el.dataset.aiKeywords = JSON.stringify(Array.isArray(data.keywords) ? data.keywords : []);
