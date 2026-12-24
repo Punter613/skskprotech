@@ -1,0 +1,67 @@
+name: SEC-03 Ingestion Authentication
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  authenticate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Require trusted manual dispatch
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+
+      - name: Checkout exact commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify checked-out commit
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Read-only ingestion authentication
+        env:
+          NODE_ENV: production
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          if timeout --kill-after=5s 30s node >/dev/null 2>&1 <<'NODE'
+          const { verifyIngestionAuth } =
+            require('./scripts/ci/sec03-ingestion-auth');
+
+          (async () => {
+            const result = await verifyIngestionAuth(
+              process.env,
+              () => require('./src/db')
+            );
+            process.exit(result === 'PASS' ? 0 : 1);
+          })().catch(() => {
+            process.exit(1);
+          });
+          NODE
+          then
+            echo "INGESTION_AUTH=PASS"
+          else
+            echo "INGESTION_AUTH=FAIL"
+            exit 1
+          fi
