@@ -87,6 +87,9 @@ async function recordOutcomeEvent(event, shopId = '', expectedRevision) {
   if (supabase && (!/^[a-zA-Z0-9_-]{3,128}$/.test(shop) || shop !== shopId)) throw jobNotFound();
   const ownedJob = await getJob(event?.jobId, shop);
   if (!ownedJob) throw jobNotFound();
+  // Repair completed and outcome confirmed are release steps: refused while
+  // an uncleared DO NOT DRIVE hold stands on this job or its VIN in this shop.
+  await require('./hold.clearance').assertReleaseAllowed(ownedJob, shop);
   if (outcomeRevision(ownedJob) !== expectedRevision) {
     invalidateJobCache(event.jobId, shop);
     throw revisionConflict();

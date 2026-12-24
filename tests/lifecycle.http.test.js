@@ -738,11 +738,28 @@ async function prepareInspectionInvoice(base, id, basis = 'CUSTOMER_REQUEST') {
   return { path, center, state };
 }
 
-test('DOT-FIN-01: safety-only TESTING lifecycle can bill authorized completed independent work without changing diagnostic truth', async () => {
+// Stores a recorded clearance for the job's current hold directly. The
+// unscoped test server cannot use the audited route (no authenticated shop);
+// that route is pinned in tests/hold.clearance.http.test.js.
+async function recordTestClearance(jobId) {
+  const { getJob, patchJob } = require('../src/services/job.lifecycle');
+  const job = await getJob(jobId);
+  await patchJob(jobId, { safetyClearances: [{ clearanceId: 'test-clearance',
+    hold: { diagnosisRevision: Number(job.diagnosis.revision) || 0, recordedAt: String(job.diagnosis.recordedAt || '') },
+    vin: '1G1ZE5ST4GF123456', evidence: { correctiveAction: 'Replaced master cylinder', verifiedResult: 'Firm pedal held 60 s' },
+    clearedBy: { codeHolder: 'Shop manager', principalType: null, principalId: null }, clearedAt: new Date().toISOString() }] });
+}
+
+test('DOT-FIN-01: safety-only TESTING lifecycle bills authorized completed independent work only after audited clearance, without changing diagnostic truth', async () => {
   await withServer(async base => {
     const diagnosed = await post(base, '/api/diagnose', { ...fixture, customerStates: ['brake pedal sinks to floor'] });
     assert.equal(diagnosed.status, 200, JSON.stringify(diagnosed.body));
     assert.equal(diagnosed.body.result.diagnosticStatus, 'SAFETY_TRIAGE_ONLY');
+    {
+      const { getJob, patchJob } = require('../src/services/job.lifecycle');
+      const held = await getJob(diagnosed.body.jobId);
+      await patchJob(held.jobId, { vehicle: { ...held.vehicle, vin: '1G1ZE5ST4GF123456' } });
+    }
     const { path, center, state } = await prepareInspectionInvoice(base, diagnosed.body.jobId);
     const before = (await get(base, path)).body.job;
     assert.equal(before.status, 'TESTING');
@@ -750,6 +767,31 @@ test('DOT-FIN-01: safety-only TESTING lifecycle can bill authorized completed in
     const { patchJob } = require('../src/services/job.lifecycle');
     await assert.rejects(patchJob(before.jobId, { status: 'INVOICED', invoice: { type: 'FINAL_INVOICE', status: 'FINAL' } }), /Illegal job status transition/);
     assert.deepEqual((await get(base, path)).body.job, before);
+    // Owner ruling Dec 23 2026: the final invoice is a release step, refused
+    // while the DO NOT DRIVE hold is uncleared, with no mutation.
+    assert.equal((await get(base, center)).body.finalInvoiceEligible, false);
+    const refused = await post(base, path + '/final-invoice', {
+      requestId: 'stationary-final', verifiedCase: { stage: 'VERIFIED' }, status: 'INVOICED', driveDisposition: 'OK_TO_DRIVE'
+    });
+    assert.equal(refused.status, 409, JSON.stringify(refused.body));
+    assert.equal(refused.body.code, 'SAFETY_HOLD_ACTIVE');
+    assert.deepEqual((await get(base, path)).body.job, before);
+    // This unscoped test server has no authenticated shop, so the clearance
+    // route refuses (fail closed). The audited route itself is pinned in
+    // tests/hold.clearance.http.test.js; here a recorded clearance for this
+    // exact hold is stored directly so the billing math stays covered.
+    assert.equal((await post(base, path + '/safety-clearance', { code: 'shop-code-1',
+      evidence: { correctiveAction: 'Replaced master cylinder', verifiedResult: 'Firm pedal held 60 s' } })).body.code, 'SHOP_REQUIRED');
+    assert.deepEqual((await get(base, path)).body.job, before);
+    {
+      const { patchJob } = require('../src/services/job.lifecycle');
+      await patchJob(before.jobId, { safetyClearances: [{ clearanceId: 'test-clearance',
+        hold: { diagnosisRevision: Number(before.diagnosis.revision) || 0, recordedAt: String(before.diagnosis.recordedAt || '') },
+        vin: '1G1ZE5ST4GF123456', evidence: { correctiveAction: 'Replaced master cylinder', verifiedResult: 'Firm pedal held 60 s' },
+        clearedBy: { codeHolder: 'Shop manager', principalType: null, principalId: null }, clearedAt: new Date().toISOString() }] });
+    }
+    const cleared = (await get(base, path)).body.job;
+    assert.equal(cleared.revision, before.revision + 1);
     const ready = (await get(base, center)).body;
     const invoice = await post(base, path + '/final-invoice', {
       requestId: 'stationary-final', verifiedCase: { stage: 'VERIFIED' }, status: 'INVOICED', driveDisposition: 'OK_TO_DRIVE'
@@ -762,7 +804,8 @@ test('DOT-FIN-01: safety-only TESTING lifecycle can bill authorized completed in
     assert.equal(invoice.body.invoice.lineItems[0].sourceEstimateItemId, 'LI-001');
     assert.equal(invoice.body.invoice.lineItems[0].diagnosticTruth.physicallyVerified, false);
     const after = (await get(base, path)).body.job;
-    assert.equal(after.revision, before.revision + 1);
+    assert.equal(after.revision, cleared.revision + 1);
+    assert.deepEqual(after.safetyClearances, cleared.safetyClearances);
     assert.equal(after.status, 'TESTING');
     for (const key of ['diagnosis', 'unverifiedDiagnosis', 'tests', 'verification', 'verifiedCase', 'estimate', 'customerEstimateCenter']) {
       assert.deepEqual(after[key], before[key], key);
@@ -1053,6 +1096,7 @@ test('B1: Final Invoice refuses transplanted or inconsistent records without hid
     const diagnosed = await post(base, '/api/diagnose', { ...fixture, customerStates: ['brake pedal sinks to floor'] });
     const id = diagnosed.body.jobId;
     const { path, center } = await prepareInspectionInvoice(base, id);
+    await recordTestClearance(id);
     const final = await post(base, path + '/final-invoice', { requestId: 'integrity-original' });
     assert.equal(final.status, 201);
     const good = final.body.invoice;
@@ -1105,6 +1149,7 @@ test('B1 replay: same invoice key cannot acknowledge conflicting metadata; exact
   await withServer(async base => {
     const diagnosed = await post(base, '/api/diagnose', { ...fixture, customerStates: ['brake pedal sinks to floor'] });
     const { path, center } = await prepareInspectionInvoice(base, diagnosed.body.jobId);
+    await recordTestClearance(diagnosed.body.jobId);
     const original = { requestId: 'invoice-key-1', recordedBy: 'service desk', note: 'Stationary inspection invoice' };
     const invoicePath = path + '/final-invoice';
     const badInput = [

@@ -19,6 +19,7 @@ const {
 } = require('../core/evidence/confirmed.repair.case');
 const { recordOutcomeEvent, getJobOutcomeEvents, outcomeRevision } = require('../services/job.outcome.events');
 const { isStorageUnavailable, sendStorageUnavailable } = require('./storage.unavailable');
+const { safetyHoldStatus, clearSafetyHold, setClearanceCode, clearanceCodeStatus } = require('../services/hold.clearance');
 
 router.get('/:id', async (req, res) => {
   // Express 4 does not catch async rejections, and a swallowed DB read error
@@ -44,12 +45,57 @@ router.get('/:id', async (req, res) => {
   return res.json({
     success: true,
     status: job.status,
+    // Any job on a VIN with an uncleared hold reads DO NOT DRIVE.
+    safetyHold: await safetyHoldStatus(job, req.shopId),
     job,
     result: job.diagnosis?.result || job.result || null,
     unverifiedDiagnosis: job.unverifiedDiagnosis || null,
     estimate: job.estimate || null,
     invoice: job.invoice || null
   });
+});
+
+// Audited clearance (owner ruling, Dec 23 2026). The code is checked and
+// discarded; it is never stored in plaintext, logged or returned.
+function sendClearanceError(res, err, extra = {}) {
+  if (isStorageUnavailable(err)) return sendStorageUnavailable(res, err, extra);
+  const status = Number(err?.statusCode) || 500;
+  return res.status(status).json({
+    success: false,
+    error: status === 500 ? 'Safety clearance could not be recorded. DO NOT DRIVE stands.' : err.message,
+    ...(err?.code ? { code: err.code } : {}),
+    safetyDisposition: 'DO_NOT_DRIVE',
+    ...extra
+  });
+}
+
+router.get('/clearance-code/status', async (req, res) => {
+  try {
+    return res.json({ success: true, ...(await clearanceCodeStatus(req.shopId)) });
+  } catch (err) {
+    return sendClearanceError(res, err);
+  }
+});
+
+router.post('/clearance-code', async (req, res) => {
+  try {
+    const { code, currentCode, holder } = req.body || {};
+    const result = await setClearanceCode(req.shopId, { code, currentCode, holder });
+    return res.status(result.changed ? 200 : 201).json({ success: true, ...result });
+  } catch (err) {
+    const status = Number(err?.statusCode) || 500;
+    return res.status(status).json({ success: false, error: status === 500 ? 'Clearance code could not be saved.' : err.message, ...(err?.code ? { code: err.code } : {}) });
+  }
+});
+
+router.post('/:id/safety-clearance', async (req, res) => {
+  try {
+    const { code, evidence } = req.body || {};
+    const clearance = await clearSafetyHold(req.params.id, req.shopId, { code, evidence }, req.auth || null);
+    return res.status(201).json({ success: true, jobId: req.params.id, safetyDisposition: 'CLEARED', clearance });
+  } catch (err) {
+    return sendClearanceError(res, err, { jobId: req.params.id });
+  }
 });
 
 router.post('/:id/unverified-diagnosis', async (req, res) => {

@@ -5,6 +5,7 @@ const { isStorageUnavailable, sendStorageUnavailable } = require('./storage.unav
 const router = express.Router();
 const { getJob, createReturnVisitResult, findReturnVisits } = require('../services/job.lifecycle');
 const { hasPersistedSafetyHold } = require('../services/diagnostic.reassessment');
+const { safetyHoldStatus } = require('../services/hold.clearance');
 const { workOrderSummary, workOrders } = require('../services/work.order');
 const { finalInvoiceEligible } = require('../services/final.work.invoice');
 const {
@@ -92,6 +93,7 @@ router.get('/:id', async (req, res) => {
   return res.json({
     success: true,
     ...estimateCenterSummary(job),
+    safetyHold: await safetyHoldStatus(job, req.shopId),
     finalInvoiceEligible: finalInvoiceEligible(job),
     relationship: job.relationship || null,
     returnVisits: returnVisits.map(visit => ({
