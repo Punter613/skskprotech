@@ -24,19 +24,16 @@
 | Mount | Guards | Target |
 |---|---|---|
 | `POST /api/payments/webhook` | raw body | `src/routes/webhooks.js` (see §8 for its effective path) |
-| `/api/scrape` | API key | `src/routes/scrape.js` — fabricates its result (§9) |
-| `/api/parts` | API key | `src/routes/parts.js` — fabricates its result (§9) |
 | `/api/jobs` | API key | `src/routes/jobs.protected.js` — internally mounts the jobs router, work orders, final invoice, estimate center, atomic reassessment |
 | `/api/diagnose` | API key + AI rate limit + `diagnosisLifecycle` | `src/routes/diagnose.js` |
 | `/api/estimateHeuristic` | API key + `estimateLifecycle` | `src/routes/estimate.authorized.js` → delegates to `src/routes/estimate.js` |
 | `/api/translate` | API key + AI rate limit | `src/routes/translate.js` |
-| `/api/parts-lookup` | API key | `src/routes/partsLookup.js` — in practice returns empty lists (§9) |
 | `/api/fleet` | API key + server-bound tenant inside | `src/routes/fleet.js` |
 | `/api/vehicle` | API key | `src/routes/vehicle.js` |
 | `/api/quick-ask` | API key + AI rate limit | `src/routes/quick.ask.js` |
 | *(no prefix)* | — | `src/routes/oem.js` — mounts `/api/knowledge-builder` and `/api/oem-data/:vin/:procedure` from inside the router (§9) |
 | `/api/intelligence` | API key + AI rate limit | `src/routes/intelligence.routes.js` — records feedback; never promotes (§7) |
-| `/api/buyer` | API key | `src/routes/buyer.js` — broken on every valid request (§9) |
+| `/api/buyer`, `/api/parts/search`, `/api/scrape`, `/api/parts-lookup` | — | Retired (Nov 2026, #248–#252); return 404. Status corrected 2026-12-24 (PR-E). |
 | `/api/payments/procure-parts` | — | Retired (SEC-01); returns 404 |
 
 **Explicitly absent.** There is no `/api/full-estimate`, no generic `/api/estimate`, no `/api/invoice`, no `/api/auth` mount. The retired intelligence sub-lane (`/api/intelligence/analyze|estimate|predict|economic|batch`) is gone for the reason it was retired: it could run diagnose→estimate without persisted TEST→VERIFY. Only the feedback and guard-catch endpoints remain under `/api/intelligence`.
@@ -91,7 +88,7 @@ Fail-closed API authentication (`src/middleware/api.access.js`): a key must appe
 
 1. **DTC provenance resolution** (`src/core/evidence/dtc.provenance.js`) — only verified scan-tool codes are trusted; typed/unverified codes are excluded from reasoning and from explanations.
 2. **VIN profile resolution** (NHTSA vPIC via `src/services/vin.js`, plus stored evidence warmup).
-3. **`runDiagnosticPipeline`** (`src/services/pipeline.engine.js`) — a deterministic adapter. Be precise: its `localSafetyTriggered` output is a hardwired constant `false`, its safety notes are empty, and its confidence is a constant `{30, 'LOW'}`. The one thing it genuinely computes is the vehicle risk profile. Diagnose contains real code that would consume a local safety flag; that code can never fire, because the only supplier returns `false`. **There is no deterministic local-safety layer on this path.**
+3. **`runDiagnosticPipeline`** (`src/services/pipeline.engine.js`) — a deterministic adapter. Be precise: the old `localSafetyTriggered: false` stub was removed in #397 (status corrected 2026-12-24, PR-E); historically it was a hardwired constant `false`, its safety notes are empty, and its confidence is a constant `{30, 'LOW'}`. The one thing it genuinely computes is the vehicle risk profile. Diagnose contains real code that would consume a local safety flag; that code can never fire, because the only supplier returns `false`. **There is no deterministic local-safety layer on this path.**
 4. **TAG overlay pre-evaluation** (`src/core/orchestrator/tag.overlay.js`) — real: mechanic measurements are normalized (`src/core/measurement/measurement-normalizer.js`) and the overlay can override model urgency; it never invents a safety result and never lowers urgency.
 5. **Deterministic pattern short-circuit** — `findKnownPatterns` consults a hardcoded table of **13** patterns (`src/knowledge/failure.patterns.js`, likelihoods 45–96). On a hit the route returns immediately and never calls the AI: the pattern name becomes the primary cause, urgency is `immediate`, and the pattern's likelihood rides in the probability array. Mitigations: the result still enters the lifecycle as TESTING, and the VERIFY gate stands between it and any estimate. The defect is presentational: a table match on symptoms/codes is shown to the person holding the wrench as a named cause with an up-to-96 likelihood and no measurement behind it.
 6. **Vehicle evidence collection** — TSBs (NHTSA corpus, ranked by `src/brain/tsb.weight.engine.js` — the one live file in `src/brain/`), OEM references, stored manuals (`src/services/vehicle.evidence.js` and the lemon/manual machinery).
@@ -142,13 +139,13 @@ Live and load-bearing:
 Stated at proven scope, post-merge:
 
 - **Pattern-table presentation (§4 step 5).** A hardcoded match is presented with a named cause and up-to-96 likelihood before any measurement. Storage honesty (TESTING) holds; presentation honesty does not.
-- **Pipeline stub (§4 step 3).** `localSafetyTriggered` is a constant `false`. Readers of `diagnose.js` will reasonably believe a deterministic local-safety layer exists. It does not.
+- **Pipeline stub (§4 step 3).** Closed: the constant `localSafetyTriggered: false` stub was removed in #397. (Status corrected 2026-12-24, PR-E.)
 - **Lifecycle estimate lane input binding (§5, Lane 2).** Request data overrides the verified job's own data wherever non-empty.
 - **F-011 — evidence packet identity (§5).** The persisted packet is built from the request-body vehicle, not the VIN-resolved profile.
 - **F-003 — cache consistency.** `persist()` writes the process-local cache before the database upsert, and reads serve the cache first: the same process will read back an uncommitted diagnosis as if it happened, and a restart exposes the older durable state. PR #221 fixed the response-side lie; the ordering underneath remains.
 - **F-001 — database tenancy.** The lifecycle never writes the `shop_id` column, and reads filter by `job_id` alone with a JavaScript ownership check that is vacuous when no shop is supplied. Frozen census from the campaign: the production database has **no `shop_id` column at all**, and 939 of 967 jobs carry no ownership in any field. An ownership reconciliation policy is adopted (no backfill without legitimacy evidence; disagreements quarantine; unresolved jobs block ownership-sensitive operations); **no migration is authorized yet.** The end-state requirement is recorded: ownership enforced in database predicates, missing shop context fails closed.
-- **Fabricated results on mounted routes (MEDIUM).** `POST /api/parts/search` returns hard-coded keyword prices with invented availability strings ("In Stock (Local Store)", "Low Inventory (2 left)") as `success:true`. `POST /api/scrape` marks a job done after a timer with a hard-coded $97.50 estimate regardless of input; no scraper runs. Neither persists diagnostic truth — the only reason these are not critical. `src/routes/partsLookup.js` calls retailer endpoints that in practice fail or return nothing and caches the empty results; the route almost never returns data.
-- **Buyer route (MEDIUM).** `src/routes/buyer.js` requires the `SKSKOrchestrator` **class** and calls `.process()` on it. The class has no static `process`; every request that passes the route's own validation throws a TypeError and returns 500. The route has never successfully served a request in this form.
+- **Fabricated results on mounted routes.** Closed: `/api/parts/search`, `/api/scrape` and `/api/parts-lookup` were retired (#248–#252) and return 404. (Status corrected 2026-12-24, PR-E.)
+- **Buyer route.** Closed: retired (#248–#252); `/api/buyer/evaluate` returns 404 on main and on the live Pages proxy (checked 2026-12-24). The earlier 500 no longer reproduces. (Status corrected 2026-12-24, PR-E.)
 - **OEM route (MEDIUM).** `GET /api/oem-data/:vin/:procedure` builds a shell command by string interpolation — including the raw `procedure` route parameter — and runs it via `child_process.exec()`, behind only the generic clean-input middleware. It persists nothing and fails to `{found:false}`, but the construction is unsafe as written. The router is also mounted with no prefix; its internal `/api/...` paths are the only thing preventing shadowing.
 - **Error surface (LOW).** The error handler returns `err.message` to clients in both its dev and non-dev branches.
 
@@ -157,19 +154,19 @@ Stated at proven scope, post-merge:
 
 The shipped frontend is static HTML + vanilla JS under `public/`. There is no React or TypeScript frontend in the running system (`src/components/RepairGuide.jsx`, `src/api/*.ts`, `src/types/api.d.ts` have no build step and no consumer — §11).
 
-- **`public/index.html`** (served at `/`, branded "AI LIVE") is the front door, and it cannot complete the lifecycle it starts. The string `jobId` appears nowhere in the file: its diagnose handler renders the result and discards the job the server created, and its estimate handler posts to `/api/estimateHeuristic` with no jobId, which the authorized lane answers with 409 `DIAGNOSIS_REQUIRED` — every time, by construction. Its one honest control is the invoice button, which refuses to fake an invoice and redirects to `/lifecycle` with an explanation.
-- **`public/lifecycle.html`** (served at `/lifecycle`) is the actual lifecycle product: jobId-aware, drives `/api/jobs/*` and the estimate center, loads the lifecycle JS modules and the atomic-evidence UI.
+- **`public/index.html`** is legacy, no longer served at `/` (the backend route and Pages `_redirects` send `/` to `lifecycle.html`). It still ships and is reachable directly at `/index.html` on the backend host, where the string `jobId` appears nowhere: its estimate handler posts to `/api/estimateHeuristic` with no jobId and gets 409 `DIAGNOSIS_REQUIRED` by construction. Retiring it is a PR-F decision. (Status corrected 2026-12-24, PR-E.)
+- **`public/lifecycle.html`** (served at `/` and `/lifecycle`) is the actual lifecycle product: jobId-aware, drives `/api/jobs/*` and the estimate center, loads the lifecycle JS modules and the atomic-evidence UI.
 - **`public/fleet.html`**, **`public/estimate-center.html`**, **`public/knowledge-builder.html`** are live pages backed by their routes. Shared auth/session bridge in `public/js/sksk-auth.js` / `sksk-session.js`; PWA shell via `public/sw.js` and `manifest.json`.
 
-A newcomer who starts at `/` meets the broken estimator first and the working product one undiscoverable URL later. That is a known product defect (§9's list is server-side; this one is the face).
+A newcomer who starts at `/` now lands on the lifecycle product. (Status corrected 2026-12-24, PR-E.)
 
 ## 11. Dormant and museum inventory
 
 Classes from the underlying analysis: **DORMANT** = wired only to broken/unreachable callers. **MUSEUM** = referenced only by dead code, docs, or nothing. Every verdict rests on an importer search.
 
 **Dormant — the orchestrator generation.**
-- `src/core/orchestrator/main.orchestrator.js` (`SKSKOrchestrator`, ~16 KB) — imported by exactly one route, the broken buyer route (§9).
-- `src/core/orchestrator/deterministic.orchestrator.js` — referenced by the orchestrator cluster and tests; no working request path.
+- `src/core/orchestrator/main.orchestrator.js` (`SKSKOrchestrator`, ~16 KB) — no route consumer since the Buyer route was retired. (Status corrected 2026-12-24, PR-E.)
+- `src/core/orchestrator/deterministic.orchestrator.js` — live: called by `tag.overlay.js` on every diagnose. Not dormant. (Status corrected 2026-12-24, PR-E.)
 - `src/core/economic/economic.engine.js` — 13.6 KB of cost-of-failure modeling; imported by the orchestrator cluster only. Its one test proves a usage-metric edge case, not the engine.
 - `src/core/evidence/evidence.verifier.js` — no spine consumer; called legacy-style by intelligence routes for non-fatal feedback recording.
 - The specialist-router layer under `src/services/ai/` beyond the `aiClient` entry and provider routing that diagnose actually traverses. (The provider internals were not read line-by-line in the underlying pass; the Groq↔Gemini fallback behavior itself is proven by the provider test files.)

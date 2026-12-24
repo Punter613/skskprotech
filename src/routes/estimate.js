@@ -199,8 +199,10 @@ router.post('/', async (req, res) => {
       });
     }
 
+    // PR-E: SKSK never invents a labor rate. An omitted rate is checked after
+    // the supplied prices validate, and refuses the estimate before any AI call.
     const rawLaborRate = req.body?.laborRate;
-    const laborRateNum = normalizeFlatPrice(rawLaborRate, 65, 'laborRate');
+    const laborRateNum = rawLaborRate === undefined ? undefined : normalizeFlatPrice(rawLaborRate, undefined, 'laborRate');
     const partsCostNum = normalizeFlatPrice(req.body?.partsCost, 0, 'partsCost');
     // Inputs, operation binding and known combined totals can be checked
     // deterministically before leaving the local verified-case boundary.
@@ -210,13 +212,21 @@ router.post('/', async (req, res) => {
     const rawRustMultiplier = Number(packet.deterministic?.vehicleProfile?.rustMultiplier);
     const hasVerifiedRustMultiplier = Number.isFinite(rawRustMultiplier) && rawRustMultiplier >= 1;
     const rustBeltMultiplier = hasVerifiedRustMultiplier ? rawRustMultiplier : 1;
+    if (laborRateNum === undefined) {
+      return res.status(400).json({
+        success: false,
+        code: 'LABOR_RATE_REQUIRED',
+        error: 'Enter the shop labor rate. Labor is not priced until the shop sets a rate.',
+        traceId
+      });
+    }
     if (mechanicHours !== undefined) {
       calculateEstimateTotals({
         estimatedHours: mechanicHours, laborRate: laborRateNum,
         partsCost: preflightPartsTotal, rustMultiplier: rustBeltMultiplier
       });
     }
-    const laborRateSource = rawLaborRate === undefined ? 'SYSTEM_DEFAULT' : 'MECHANIC_INPUT';
+    const laborRateSource = 'MECHANIC_INPUT';
     const customer = req.body?.customer || {};
 
     const vehicle = verifiedCase.vehicle || packet.vehicle || {};
