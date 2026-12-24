@@ -1,0 +1,38 @@
+name: SEC-03 Ingestion Project Classification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Require trusted manual dispatch
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+
+      - name: Checkout exact commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Classify configured ingestion project
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const { classifyProject } = require('./scripts/ci/sec03-project-classification');
+          const result = classifyProject(process.env.SUPABASE_URL);
+          console.log('INGESTION_PROJECT=' + result);
+          if (result === 'other') process.exitCode = 1;
+          NODE
