@@ -19,20 +19,29 @@ const LABOR_REALITY_TABLE = {
   }
 };
 
+// Labor money in integer cents: hours in tenths times the rate in cents,
+// rounded half up once to whole cents. No float multiply of dollars.
+function laborCostFromCents(hoursTenths, rate) {
+  const rateCents = Math.round(Number(rate) * 100);
+  if (!Number.isSafeInteger(hoursTenths) || hoursTenths < 0 || !Number.isSafeInteger(rateCents) || rateCents < 0) return 0;
+  const cents = (BigInt(hoursTenths) * BigInt(rateCents) + 5n) / 10n;
+  return Number(cents) / 100;
+}
+
 function calculateJobLabor(failureKey, shopRate = 65, isRustBelt = false) {
   const job = LABOR_REALITY_TABLE[failureKey];
   if (!job) {
     return {
       hours: 1.5,
       rate: shopRate,
-      cost: 1.5 * shopRate,
+      cost: laborCostFromCents(15, shopRate),
       metadata: { sourceTier: SOURCE_TIERS.HEURISTIC, lastUpdated: '2026-06' }
     };
   }
 
   let calculatedHours = job.baseHours;
   if (isRustBelt) {
-    calculatedHours = parseFloat((job.baseHours * job.rustBeltFactor).toFixed(1));
+    calculatedHours = Math.round(job.baseHours * job.rustBeltFactor * 10) / 10;
   }
 
   return {
@@ -40,10 +49,10 @@ function calculateJobLabor(failureKey, shopRate = 65, isRustBelt = false) {
     realWorldHours: calculatedHours,
     avgShopExecutionTime: job.avgShopTime,
     worstCaseNightmareDuration: job.worstCaseNightmare,
-    laborCost: parseFloat((calculatedHours * shopRate).toFixed(2)),
+    laborCost: laborCostFromCents(Math.round(calculatedHours * 10), shopRate),
     label: job.operationLabel,
     metadata: job.metadata
   };
 }
 
-module.exports = { calculateJobLabor };
+module.exports = { calculateJobLabor, laborCostFromCents };

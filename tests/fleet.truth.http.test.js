@@ -74,7 +74,7 @@ test('bulk-estimate returns unverified AI forecast without modifying fleet row',
   }
 });
 
-test('Stripe checkout webhook acknowledges verified event without modifying vehicle rows', async () => {
+test('Stripe checkout webhook records the verified event without modifying vehicle rows', async () => {
   const stripePath = require.resolve('stripe');
   const dbPath = require.resolve('../src/db');
   const webhookPath = require.resolve('../src/routes/webhooks');
@@ -94,7 +94,7 @@ test('Stripe checkout webhook acknowledges verified event without modifying vehi
             assert.ok(Buffer.isBuffer(raw));
             assert.equal(signature, 'test-signed');
             assert.equal(secret, 'test-webhook-secret');
-            return { type: 'checkout.session.completed', data: { object: {
+            return { id: 'evt_test', type: 'checkout.session.completed', data: { object: {
               metadata: { tenant_id: 'shop_a', procurement_manifest: '[{"part":"brakes"}]' }
             } } };
           } };
@@ -103,15 +103,21 @@ test('Stripe checkout webhook acknowledges verified event without modifying vehi
     };
     process.env.STRIPE_WEBHOOK_SECRET = 'test-webhook-secret';
     process.env.STRIPE_SECRET_KEY = 'sk_test_fixture_only';
-    db.supabase = { from() { mutations++; throw new Error('Payment attempted fleet mutation'); } };
+    const recorded = [];
+    db.supabase = { from(table) {
+      if (table === 'stripe_events') return { async insert(row) { recorded.push(row); return { error: null }; } };
+      mutations++; throw new Error('Payment attempted fleet mutation');
+    } };
     delete require.cache[webhookPath];
     const webhook = require(webhookPath);
     const app = express();
-    app.use('/api/payments', webhook);
+    app.use('/api/payments/webhook', webhook);
     const result = await post(app, '/api/payments/webhook', { id: 'evt_test' }, { 'stripe-signature': 'test-signed' });
     assert.equal(result.status, 200);
     assert.equal(result.data.received, true);
     assert.equal(mutations, 0);
+    assert.equal(recorded.length, 1);
+    assert.equal(recorded[0].event_id, 'evt_test');
   } finally {
     db.supabase = originalDb;
     if (originalStripeKey === undefined) delete process.env.STRIPE_SECRET_KEY;

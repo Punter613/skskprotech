@@ -3423,12 +3423,12 @@ paths:
           $ref: '#/components/responses/ServerError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
-  /api/payments/webhook/webhook:
+  /api/payments/webhook:
     post:
       tags:
       - payments
       summary: Stripe webhook
-      description: Stripe event receiver. Public, authenticated by the Stripe-Signature header against STRIPE_WEBHOOK_SECRET; 503 when Stripe is not configured. The doubled /webhook/webhook path is what the server mounts today (router mounted at /api/payments/webhook, route /webhook). Payment never changes vehicle, job or fleet state.
+      description: Stripe event receiver, single path. Public, authenticated by the Stripe-Signature header against STRIPE_WEBHOOK_SECRET; 503 when Stripe is not configured or the event cannot be recorded (Stripe retries). Each verified event is appended once to stripe_events, deduplicated on event.id; a repeat delivery returns 200 with duplicate true. Record-only payment evidence; payment never changes vehicle, job, safety, fleet, estimate or invoice state.
       operationId: receiveStripeWebhook
       security: []
       parameters:
@@ -3457,8 +3457,13 @@ paths:
                   received:
                     type: boolean
                     example: true
+                  duplicate:
+                    type: boolean
+                    description: True when this event.id was already recorded.
+                    example: false
                 required:
                 - received
+                - duplicate
                 additionalProperties: true
         '400':
           $ref: '#/components/responses/BadRequest'

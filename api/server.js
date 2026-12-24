@@ -23,13 +23,11 @@ app.use((req, res, next) => {
   next();
 });
 
-// 2. 🚨 STRIPE WEBHOOK CONTROLLER CORE (MOUNTED FIRST FOR RAW PAYLOAD RETENTION)
-try {
-  const webhookRouter = require('../src/routes/webhooks');
-  app.use('/api/payments/webhook', express.raw({ type: 'application/json' }), webhookRouter);
-} catch (err) {
-  console.warn('[Server Warn] Webhook path resolution deferred:', err.message);
-}
+// 2. STRIPE WEBHOOK (MOUNTED BEFORE JSON PARSING FOR RAW PAYLOAD RETENTION)
+// Single path: POST /api/payments/webhook. A load failure stops boot instead of
+// silently dropping the route, which would leave Stripe with 404s.
+const webhookRouter = require('../src/routes/webhooks');
+app.use('/api/payments/webhook', express.raw({ type: 'application/json' }), webhookRouter);
 
 // 3. APPLICATION INBOUND DATA BODY PARSERS
 app.use(express.json({ limit: '2mb' }));
