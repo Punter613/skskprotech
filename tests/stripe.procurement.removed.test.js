@@ -92,12 +92,20 @@ for (const configured of [false, true]) {
       const body = JSON.stringify({ id: 'evt_test', type: 'checkout.session.completed' });
       const timestamp = Math.floor(Date.now() / 1000);
       const sign = secret => 't=' + timestamp + ',v1=' + crypto.createHmac('sha256', secret).update(timestamp + '.' + body).digest('hex');
-      const endpoint = '/api/payments/webhook/webhook';
+      // Single webhook path on the real server mount (PR-C). The retired
+      // doubled path is not routed.
+      const endpoint = '/api/payments/webhook';
       const invalid = await post(endpoint, body, { 'stripe-signature': sign('wrong') });
       assert.equal(invalid.status, configured ? 400 : 503);
       const valid = await post(endpoint, body, { 'stripe-signature': sign('whsec_synthetic') });
-      assert.equal(valid.status, configured ? 200 : 503);
-      if (configured) assert.deepEqual(await valid.json(), { received: true });
+      // No evidence store in this harness: a verified event is refused (503)
+      // so Stripe retries rather than being acknowledged unrecorded.
+      assert.equal(valid.status, 503);
+      assert.deepEqual(await valid.json(), configured
+        ? { error: 'Payment evidence unavailable' }
+        : { error: 'Stripe webhook not configured' });
+      const retired = await post('/api/payments/webhook/webhook', body, { 'stripe-signature': sign('whsec_synthetic') });
+      assert.equal(retired.status, 404);
     });
   });
 }

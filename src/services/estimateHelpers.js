@@ -21,11 +21,6 @@ function clampNumber(val, min = 0, max = Infinity) {
   return Math.max(min, Math.min(max, num));
 }
 
-function toFloat2(val) {
-  const num = Number(val);
-  return isNaN(num) ? 0.00 : parseFloat(num.toFixed(2));
-}
-
 function extractJSON(text) {
   if (!text) return null;
   try {
@@ -49,6 +44,5 @@ module.exports = {
   normalizeText,
   uniqueStrings,
   clampNumber,
-  toFloat2,
   extractJSON
 };

@@ -9,7 +9,7 @@ const express = require('express');
 const webhookSource = fs.readFileSync(path.join(__dirname, '../src/routes/webhooks.js'), 'utf8');
 const serverSource = fs.readFileSync(path.join(__dirname, '../api/server.js'), 'utf8');
 const webhookRouter = require('../src/routes/webhooks');
-const endpoint = '/api/payments/webhook/webhook';
+const endpoint = '/api/payments/webhook';
 
 function signature(body, secret) {
   const timestamp = Math.floor(Date.now() / 1000);
@@ -64,7 +64,11 @@ test('missing either Stripe credential fails closed without stopping the HTTP se
   }
 });
 
-test('configured webhook rejects invalid signature and acknowledges valid signature without writes', async () => {
+test('configured webhook rejects invalid signature and records a valid event once in stripe_events only', async () => {
+  const db = require('../src/db');
+  const priorDb = db.supabase;
+  const inserts = [];
+  db.supabase = { from(table) { return { async insert(row) { inserts.push({ table, row }); return { error: null }; } }; } };
   const priorKey = process.env.STRIPE_SECRET_KEY;
   const priorSecret = process.env.STRIPE_WEBHOOK_SECRET;
   const body = JSON.stringify({ id: 'evt_test', object: 'event', type: 'checkout.session.completed', data: { object: { id: 'cs_test' } } });
@@ -77,9 +81,13 @@ test('configured webhook rejects invalid signature and acknowledges valid signat
       assert.deepEqual(await invalid.json(), { error: 'Invalid webhook signature' });
       const valid = await post(body, signature(body, 'whsec_test'));
       assert.equal(valid.status, 200);
-      assert.deepEqual(await valid.json(), { received: true });
+      assert.deepEqual(await valid.json(), { received: true, duplicate: false });
+      assert.equal(inserts.length, 1);
+      assert.equal(inserts[0].table, 'stripe_events');
+      assert.equal(inserts[0].row.event_id, 'evt_test');
     });
   } finally {
+    db.supabase = priorDb;
     if (priorKey === undefined) delete process.env.STRIPE_SECRET_KEY;
     else process.env.STRIPE_SECRET_KEY = priorKey;
     if (priorSecret === undefined) delete process.env.STRIPE_WEBHOOK_SECRET;
@@ -94,5 +102,10 @@ test('source tripwire: no mock credentials, side-effect writes, or raw-body moun
   assert.match(webhookSource, /stripe\.webhooks\.constructEvent\(req\.body, sig, webhookSecret\)/);
   assert.match(serverSource, /app\.use\('\/api\/payments\/webhook', express\.raw\(\{ type: 'application\/json' \}\), webhookRouter\)/);
   assert.ok(serverSource.indexOf("app.use('/api/payments/webhook'") < serverSource.indexOf('app.use(express.json('));
-  assert.match(webhookSource, /router\.post\('\/webhook'/);
+  // Single path, and a load failure stops boot instead of dropping the route.
+  assert.match(webhookSource, /router\.post\('\/', /);
+  assert.doesNotMatch(webhookSource, /router\.post\('\/webhook'/);
+  const mount = serverSource.slice(serverSource.indexOf('// 2. STRIPE WEBHOOK'), serverSource.indexOf('// 3. APPLICATION'));
+  assert.doesNotMatch(mount, /\btry\b|\bcatch\b/);
+  assert.match(mount, /^const webhookRouter = require\('\.\.\/src\/routes\/webhooks'\);$/m);
 });
