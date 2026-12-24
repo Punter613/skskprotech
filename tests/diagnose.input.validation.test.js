@@ -146,3 +146,16 @@ test('keyed provider failure recovers existing DIAG_FAILED job without another d
     assert.deepEqual(Object.values(global.__jobs)[0],before);
   },(req,res)=>{calls++;return res.status(503).json({success:false,error:'Unavailable'});});
 });
+
+test('PR-B: two different VINs in one request are refused before any job exists; the same VIN in two forms is accepted', async () => {
+  await withServer(async base => {
+    const post = body => fetch(`${base}/api/diagnose`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const refused = await post({ vin: '1FTFW1ET1EFA00001', vehicle: { vin: '1FTFW1ET1EFA00002' }, symptoms: ['rough idle'] });
+    assert.equal(refused.status, 400);
+    assert.match((await refused.json()).error, /different vehicles/);
+    assert.equal(jobCount(), 0);
+    const same = await post({ vin: '1ftfw1et1efa00001', vehicle: { vin: '1FTFW-1ET1E-FA00001' }, symptoms: ['rough idle'] });
+    assert.equal(same.status, 200);
+    assert.equal(jobCount(), 1);
+  });
+});

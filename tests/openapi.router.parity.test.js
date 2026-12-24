@@ -194,6 +194,9 @@ function previewBlockRange(source) {
 function accessFromArgs(args) {
   const tokens = args.join(' ');
   if (/\brequireApiAccess\b|\.\.\.protectAi\b/.test(tokens)) return 'shop';
+  // PR-B: requireMonitorAccess accepts a shop credential or the narrow
+  // read-only monitor key (health detail only), so it documents as shop.
+  if (/\brequireMonitorAccess\b/.test(tokens)) return 'shop';
   if (/\brequireGuestDiagnosisKey\b/.test(tokens)) return 'guest';
   if (/\brequireTestAccess\b/.test(tokens)) return 'test';
   return null;

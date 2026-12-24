@@ -43,7 +43,7 @@ const jobsRouter = require('../src/routes/jobs.protected');
 const fleetRouter = require('../src/routes/fleet');
 const vehicleRouter = require('../src/routes/vehicle');
 const quickAskRouter = require('../src/routes/quick.ask');
-const { requireApiAccess, requireTestAccess, createRateLimiter } = require('../src/middleware/api.access');
+const { requireApiAccess, requireMonitorAccess, requireTestAccess, createRateLimiter } = require('../src/middleware/api.access');
 const { requireGuestDiagnosisKey, validateTestDiagnosis, createTestDiagnosisQuota } = require('../src/middleware/test.diagnose');
 const aiRateLimit = createRateLimiter();
 const protectAi = [requireApiAccess, aiRateLimit];
@@ -109,7 +109,7 @@ function evidenceRetrievalProfile() {
 // 6. HEALTH & SYSTEM MONITORING TELEMETRY
 app.get('/health/auth-test', requireTestAccess, (req, res) => res.json({ ok: true, principal: req.auth?.type || null }));
 app.get('/health', (req, res) => res.json({ ok: true }));
-app.get('/health/details', requireApiAccess, (req, res, next) => {
+app.get('/health/details', requireMonitorAccess, (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
   if (!req.auth) return res.status(401).json({ ok: false });
   next();
