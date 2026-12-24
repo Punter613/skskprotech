@@ -22,7 +22,6 @@ const EXCLUDED_ROUTES = Object.freeze({
   'GET /': 'Static lifecycle.html page',
   'GET /lifecycle': 'Static lifecycle.html page',
   'GET /fleet': 'Static fleet.html page',
-  'GET /index.html': 'Legacy page redirect (301 to /lifecycle), PR-F',
   // Preview-only smoke lanes: registered only when IS_PULL_REQUEST === 'true'
   // (Render PR previews). Production never mounts them.
   'GET /health/preview-evidence': 'PR-preview-only runtime smoke route',

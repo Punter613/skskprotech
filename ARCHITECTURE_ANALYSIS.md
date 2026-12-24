@@ -154,7 +154,7 @@ Stated at proven scope, post-merge:
 
 The shipped frontend is static HTML + vanilla JS under `public/`. There is no React or TypeScript frontend in the running system (`src/components/RepairGuide.jsx`, `src/api/*.ts`, `src/types/api.d.ts` have no build step and no consumer — §11).
 
-- **`public/index.html`** is legacy, no longer served at `/` (the backend route and Pages `_redirects` send `/` to `lifecycle.html`). It still ships and is reachable directly at `/index.html` on the backend host, where the string `jobId` appears nowhere: its estimate handler posts to `/api/estimateHeuristic` with no jobId and gets 409 `DIAGNOSIS_REQUIRED` by construction. Retiring it is a PR-F decision. (Status corrected 2026-12-24, PR-E.)
+- **`public/index.html`** is legacy, no longer served at `/` (the backend route and Pages `_redirects` send `/` to `lifecycle.html`). It still ships and is reachable directly at `/index.html` on the backend host, where the string `jobId` appears nowhere: its estimate handler posts to `/api/estimateHeuristic` with no jobId and gets 409 `DIAGNOSIS_REQUIRED` by construction. PR-F (2026-12-24) redirects `/index.html`, including percent-encoded forms, to `/lifecycle` on the backend, and Pages gets a 404 page so unknown paths no longer fall back to it. The file itself stays until its browser protections move to `lifecycle.html`.
 - **`public/lifecycle.html`** (served at `/` and `/lifecycle`) is the actual lifecycle product: jobId-aware, drives `/api/jobs/*` and the estimate center, loads the lifecycle JS modules and the atomic-evidence UI.
 - **`public/fleet.html`**, **`public/estimate-center.html`**, **`public/knowledge-builder.html`** are live pages backed by their routes. Shared auth/session bridge in `public/js/sksk-auth.js` / `sksk-session.js`; PWA shell via `public/sw.js` and `manifest.json`.
 
@@ -179,7 +179,7 @@ Classes from the underlying analysis: **DORMANT** = wired only to broken/unreach
 - `.boneyard/` and root `stress.test.js`.
 - Dead exports `buildSystemPrompt` / `buildUserMessage` in `src/services/groq.js` (no caller; carried a $65 default and an upsell prompt).
 
-Remaining out-of-tree candidates (`tools/lemon_scraper/` with its nested workflows, legacy `public/index.html`, remote branches) are separate owner decisions.
+Remaining candidates are separate owner decisions: `tools/lemon_scraper/` (Hammer's lane), retiring legacy `public/index.html` and `public/js/diag-estimate-lifecycle.js` once their protections live on `lifecycle.html`, the root `manifest.json` duplicate, root `tsconfig.json`, the `npm run dev` nodemon shortcut, and remote branches (owner-approved list only).
 
 ## 12. Tests and CI
 

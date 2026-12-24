@@ -44,5 +44,6 @@
 - Integration logic is in `src/services/lemon.js`.
 
 ## Knowledge Injection
-- Add new repair protocols to `src/knowledge/repair.intelligence.library.js` or `src/knowledge/procedure.data.js`.
-- Logic for matching procedures is in `src/services/procedure_lookup.js`.
+- Do not seed repair protocols, torque values, likelihoods or heuristics into source files. The old hand-written knowledge files (`repair.intelligence.library.js`, `procedure.data.js`) and `procedure_lookup.js` were removed in PR-F (2026-12-24) because nothing on the live path used them. Do not recreate them.
+- Vehicle knowledge enters only as evidence, under `KNOWLEDGE_CONSTITUTION.md`: the NHTSA TSB corpus, confirmed repair outcomes recorded through the job lifecycle, and the common-vehicle knowledge builder (`src/services/common.vehicle.knowledge.builder.js`; see `docs/common-vehicle-knowledge-builder.md`).
+- Owner-verified repair cases come from Brian's own work, in his words. Never promote unverified data to verified.

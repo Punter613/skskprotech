@@ -247,7 +247,7 @@ Known-broken live surfaces, stated plainly
 
 • Retired in Nov 2026 (#248–#252): the Buyer, parts search, scrape and parts-lookup routes. On main and on the live Pages proxy they return 404 (checked 2026-12-24); the earlier Buyer 500 no longer reproduces. (Status corrected 2026-12-24, PR-E.)
 
-• `/` serves `public/lifecycle.html`, the working lifecycle product, on both the backend and the Pages site. The legacy `public/index.html` is no longer the front door, but it still ships and is reachable directly on the backend host at `/index.html`, where it still discards the job ID, so its Estimate button cannot succeed. Retiring it is a PR-F decision. (Status corrected 2026-12-24, PR-E.)
+• `/` serves `public/lifecycle.html`, the working lifecycle product, on both the backend and the Pages site. The legacy `public/index.html` is no longer the front door, but it still ships and is reachable directly on the backend host at `/index.html`, where it still discards the job ID, so its Estimate button cannot succeed. PR-F (2026-12-24) redirects `/index.html`, including percent-encoded forms, to `/lifecycle` on the backend, and Pages gets a 404 page so unknown paths no longer fall back to it. The file itself stays until its browser protections move to `lifecycle.html`.
 
 The full as-built map — every mount, every subsystem, what is live, dormant, museum, or hazardous — is in ARCHITECTURE_ANALYSIS.md.
 

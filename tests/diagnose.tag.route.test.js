@@ -197,6 +197,32 @@ test('SAF-003: high-only or absent TAG evidence does not establish a critical ho
   assert.equal(noEvidence.status,503);assert.equal(noEvidence.body.code,'PROVIDER_CAPACITY');
 });
 
+test('PR-F: a brake-fluid service date normalizes to a HIGH advisory on the live lane, never a hold or AI bypass',async()=>{
+  // Replaces the retired main.orchestrator integration case on the real diagnose lane.
+  const out=await post(base({componentData:{brakes:{brakeFluidServiceDate:'2020-01-01'}}}));
+  assert.equal(out.status,200);
+  assert.notEqual(out.body.result.driveDisposition,'DO_NOT_DRIVE');
+  assert.equal(out.body.result.safetyRisk,false);
+  assert.equal(out.body.result.tagStatus,'CHECKED');
+  const fluid=out.body.result.tagOverrides.find(o=>o.metric==='brakeFluid');
+  assert.ok(fluid,'derived brake-fluid age must reach TAG');
+  assert.equal(fluid.severity,'HIGH');
+  assert.ok(Number(fluid.value)>24);
+  assert.equal(out.capture.calls,1,'HIGH-only evidence is advisory; the model still runs');
+});
+
+test('PR-F: a measured zero pad thickness stays numeric and holds on the live lane, even when the provider fails',async()=>{
+  // Replaces the retired main.orchestrator zero-pad case on the real diagnose lane.
+  for (const opts of [{}, {providerError:Object.assign(new Error('quota'),{status:429})}]) {
+    const out=await post(base({componentData:{brakes:{padThicknessMm:0}}}),opts);
+    assertHold(out);
+    const pad=out.body.result.tagOverrides.find(o=>o.metric==='padThickness');
+    assert.ok(pad,'zero pad thickness must reach TAG as data');
+    assert.equal(pad.value,0);
+    assert.equal(pad.severity,'CRITICAL');
+  }
+});
+
 test('SAF-003: authority accepts only checked critical TAG and strict local boolean',()=>{
   const {hasDeterministicSafetyHold}=require('../src/core/orchestrator/safety.authority');
   assert.equal(hasDeterministicSafetyHold({localSafetyTriggered:'true',safetyRisk:true}),false);

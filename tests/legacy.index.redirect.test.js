@@ -39,9 +39,17 @@ test('PR-F: the real server redirects legacy /index.html to /lifecycle and never
       check();
     });
     const base = 'http://127.0.0.1:' + port;
-    const legacy = await fetch(base + '/index.html', { redirect: 'manual' });
-    assert.equal(legacy.status, 301);
-    assert.equal(legacy.headers.get('location'), '/lifecycle');
+    // Literal, percent-encoded and trailing-slash forms (Dot, PR-F-01) never
+    // serve the legacy page or its diag-estimate-lifecycle.js handler.
+    for (const legacyPath of ['/index.html', '/%69ndex.html', '/index%2ehtml', '/INDEX.HTML', '/%69ndex%2Ehtml', '/index.html/', '/index.html?job=1']) {
+      const legacy = await fetch(base + legacyPath, { redirect: 'manual' });
+      const body = await legacy.text();
+      assert.doesNotMatch(body, /diag-estimate-lifecycle/, legacyPath);
+      assert.ok([301, 404].includes(legacy.status), legacyPath + ' -> ' + legacy.status);
+      if (legacy.status === 301) assert.equal(legacy.headers.get('location'), '/lifecycle', legacyPath);
+    }
+    const literal = await fetch(base + '/index.html', { redirect: 'manual' });
+    assert.equal(literal.status, 301);
     const front = await fetch(base + '/lifecycle');
     assert.equal(front.status, 200);
     assert.match(await front.text(), /id="jobBadge"/);
@@ -49,6 +57,12 @@ test('PR-F: the real server redirects legacy /index.html to /lifecycle and never
     child.kill('SIGKILL');
     await closed;
   }
+});
+
+test('PR-F: Pages has a 404 page, so unknown paths stop falling back to the legacy index.html', () => {
+  const page = fs.readFileSync(path.join(root, 'public/404.html'), 'utf8');
+  assert.match(page, /href="\/lifecycle"/);
+  assert.doesNotMatch(page, /<script/i);
 });
 
 test('PR-F: the Pages redirect sends /index.html to /lifecycle before any other rule', () => {
