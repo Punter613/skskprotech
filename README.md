@@ -194,9 +194,9 @@ What runs today:
 
 What does NOT run, whatever older documents say:
 
-• There is no "Deterministic Orchestrator" evaluating safety rules around the AI. That cluster exists in the tree but is dormant — its only route consumer is the broken Buyer route.
+• The deterministic TAG rules do run on live diagnose, through `src/core/orchestrator/tag.overlay.js` → `deterministic.orchestrator.js`. The older `SKSKOrchestrator` class (`main.orchestrator.js`) has no route consumer since the Buyer route was retired. (Status corrected 2026-12-24, PR-E.)
 
-• The diagnose pipeline's local-safety output is a hardwired constant (`localSafetyTriggered: false`). The code that would consume a local safety flag exists; the flag is never set. Nobody should rely on a deterministic local-safety layer that does not exist.
+• The dead `localSafetyTriggered: false` stub was removed from the pipeline (#397). Deterministic safety holds come from the TAG overlay and the reported-safety rules, not from that adapter. (Status corrected 2026-12-24, PR-E.)
 
 • A hardcoded table of 13 known failure patterns can answer a diagnose request without a model call. The result is stored as TESTING and cannot pass VERIFY without a real confirming test — but the response presents the pattern's likelihood (as high as 96) before any measurement exists. The gate holds; the presentation runs ahead of the evidence, and that is a known defect, not a feature.
 
@@ -237,7 +237,7 @@ The fleet and commerce boundary (as of the latest merges)
 
 Dormant and museum code (present in the tree, not on any working request path)
 
-• The orchestrator cluster and the economic engine — dormant. Their only route consumer is the Buyer route, which is broken.
+• `main.orchestrator.js` and the economic engine — dormant, with no route consumer since the Buyer route was retired. (Status corrected 2026-12-24, PR-E.)
 
 • Most of `src/brain/` — dead, except `tsb.weight.engine.js`, which is live in the NHTSA corpus ranking and covered by `verify:brain`.
 
@@ -245,11 +245,9 @@ Dormant and museum code (present in the tree, not on any working request path)
 
 Known-broken live surfaces, stated plainly
 
-• The Buyer route returns 500 on every valid request.
+• Retired in Nov 2026 (#248–#252): the Buyer, parts search, scrape and parts-lookup routes. On main and on the live Pages proxy they return 404 (checked 2026-12-24); the earlier Buyer 500 no longer reproduces. (Status corrected 2026-12-24, PR-E.)
 
-• The parts search route returns hard-coded heuristic prices and invented availability as if they were live stock data. The scrape route returns a hard-coded result. Neither persists anything; both are slated for removal or a real provider, per LEGACY.md discipline.
-
-• The homepage (`public/index.html`) starts a diagnosis and then discards the job ID, so its own Estimate button fails by construction. The working lifecycle product is `public/lifecycle.html`. The homepage's invoice button, to its credit, refuses to fake an invoice and sends the user to the lifecycle page.
+• `/` serves `public/lifecycle.html`, the working lifecycle product, on both the backend and the Pages site. The legacy `public/index.html` is no longer the front door, but it still ships and is reachable directly on the backend host at `/index.html`, where it still discards the job ID, so its Estimate button cannot succeed. Retiring it is a PR-F decision. (Status corrected 2026-12-24, PR-E.)
 
 The full as-built map — every mount, every subsystem, what is live, dormant, museum, or hazardous — is in ARCHITECTURE_ANALYSIS.md.
 

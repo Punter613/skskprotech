@@ -96,8 +96,14 @@ function normalizeWorkItem(item = {}, index = 0, defaults = {}) {
   if (!description) throw new Error(`Work item ${index + 1} requires a description`);
 
   const label = field => `Work item ${index + 1} ${field}`;
-  const laborRate = quoteAmount(item.laborRate, label('laborRate'), defaults.laborRate);
   const laborHours = quoteAmount(item.laborHours, label('laborHours'));
+  // PR-E: no invented labor rate and no silent $0 labor. Hours with no shop
+  // rate (on the line or the estimate) cannot be priced, so no total is made.
+  const rateInput = item.laborRate !== undefined ? item.laborRate : defaults.laborRate;
+  if (rateInput === undefined && laborHours > 0) {
+    throw new Error(`${label('laborRate')} is required: labor is not priced until the shop sets a rate`);
+  }
+  const laborRate = quoteAmount(rateInput, label('laborRate'));
   const partsCost = quoteAmount(item.partsCost, label('partsCost'));
   const shopSupplies = quoteAmount(item.shopSupplies, label('shopSupplies'));
   const taxRate = quoteAmount(item.taxRate, label('taxRate'), defaults.taxRate, 100);
@@ -159,7 +165,7 @@ function statusFromDecisions(items = [], fallback = 'PRESENTED') {
 }
 
 function buildQuickEstimate(job, input = {}, options = {}) {
-  const laborRate = quoteAmount(input.laborRate, 'laborRate');
+  const laborRate = input.laborRate === undefined ? undefined : quoteAmount(input.laborRate, 'laborRate');
   const taxRate = quoteAmount(input.taxRate, 'taxRate', 0, 100);
   const rawItems = Array.isArray(input.workItems) ? input.workItems : [];
   if (!rawItems.length) throw new Error('Quick estimate requires at least one work item');

@@ -937,7 +937,7 @@
                 </div>
                 <div class="field">
                     <label>Labor Rate ($/hr)</label>
-                    <input id="laborRate" type="number" value="65" min="0">
+                    <input id="laborRate" type="number" value="" placeholder="Shop rate" min="0">
                 </div>
             </div>
 
@@ -973,7 +973,7 @@
                 </div>
                 <div class="field">
                     <label>Parts Cost ($)</label>
-                    <input id="partsCost" type="number" value="80" min="0">
+                    <input id="partsCost" type="number" value="" placeholder="0.00" min="0">
                 </div>
             </div>
 
@@ -1652,7 +1652,7 @@
                     customerStates: splitLines(document.getElementById('customerStates').value),
                     mechanicNotices: splitLines(document.getElementById('mechanicNotices').value),
                     keywords,
-                    laborRate: Number(document.getElementById('laborRate').value || 0),
+                    laborRate: document.getElementById('laborRate').value.trim() === '' ? undefined : Number(document.getElementById('laborRate').value),
                     partsCost: Number(document.getElementById('partsCost').value || 0),
                     vin: document.getElementById('vin').value.trim()
                 };
@@ -1860,8 +1860,8 @@
                 'invoiceCustomer', 'invoiceNumber', 'invoiceNotes'
             ].forEach(id => resetField(id));
 
-            resetField('laborRate', '65');
-            resetField('partsCost', '80');
+            resetField('laborRate', '');
+            resetField('partsCost', '');
             resetField('invoiceTotal', '200');
 
             clearResultCard('estimateResult');

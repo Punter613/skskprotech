@@ -202,7 +202,7 @@ router.post('/', async (req, res) => {
     }
   };
   try {
-    const { vin = '', mileage = req.body.vehicle?.mileage, symptoms = [], customerStates = [], mechanicNotices = [], notes = [], keywords = [], vehicle = {}, laborRate = 65, axleCode = '' } = req.body;
+    const { vin = '', mileage = req.body.vehicle?.mileage, symptoms = [], customerStates = [], mechanicNotices = [], notes = [], keywords = [], vehicle = {}, laborRate, axleCode = '' } = req.body;
     const normalizedDtcEvidence = resolveRequestDtcEvidence(req.body || {});
     const targetCodes = trustedDtcCodes(normalizedDtcEvidence);
     const dtcProvenance = summarizeDtcProvenance(normalizedDtcEvidence);

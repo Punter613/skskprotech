@@ -302,7 +302,8 @@ test('Estimate ignores tampered request vehicle and repair text in favor of VERI
         repairScope: [{ cause: 'Replace transmission' }],
         verifiedDiagnosis: { confirmedCause: 'Replace transmission' },
         laborHours: 1,
-        partsCost: 10
+        partsCost: 10,
+        laborRate: 65
       })
     });
     const body = await response.json();
@@ -339,18 +340,31 @@ test('Estimate fails closed when a part line names an unverified operation', asy
   });
 });
 
-test('Estimate marks omitted labor rate as system default', async () => {
+test('PR-E: an omitted labor rate is refused, never defaulted, before any provider call or write', async () => {
   const verifiedCase = makeVerifiedCase();
   await withServer(async base => {
+    lastAiPrompt = '';
+    const writes = estimateWrites;
     const response = await fetch(`${base}/estimate`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ verifiedCase, laborHours: 1, partsCost: 10 })
     });
     const body = await response.json();
-    assert.equal(response.status, 200);
-    assert.equal(body.estimate.repairResolution.labor.hourlyRate, 65);
-    assert.equal(body.estimate.repairResolution.labor.rateSource, 'SYSTEM_DEFAULT');
+    assert.equal(response.status, 400);
+    assert.equal(body.code, 'LABOR_RATE_REQUIRED');
+    assert.equal(body.estimate, undefined);
+    assert.equal(lastAiPrompt, '');
+    assert.equal(estimateWrites, writes);
+    const priced = await fetch(`${base}/estimate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ verifiedCase, laborHours: 1, partsCost: 10, laborRate: 95 })
+    });
+    const pricedBody = await priced.json();
+    assert.equal(priced.status, 200);
+    assert.equal(pricedBody.estimate.repairResolution.labor.hourlyRate, 95);
+    assert.equal(pricedBody.estimate.repairResolution.labor.rateSource, 'MECHANIC_INPUT');
   });
 });
 

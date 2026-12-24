@@ -213,6 +213,8 @@ async function selectCenter(h, id, disposition = 'NO_RECORDED_HOLD') {
   const pending=h.load(id);
   h.requests.at(-1).respond(loadedCenter(id,disposition));
   await pending;
+  // PR-E: the builder never invents a rate; the shop enters its own.
+  if(!h.get('laborRate').value)h.get('laborRate').value='65';
 }
 test('changing lifecycle resets revision draft and rejects stale card actions during and after lookup', async()=>{
   const h=estimateCenterHarness(), oldCard=h.makeCard();
@@ -235,7 +237,7 @@ test('changing lifecycle resets revision draft and rejects stale card actions du
   assert.equal(hidden,true,'prior builder hidden while selecting another lifecycle');
   assert.equal(h.run('revising'),null,'old revision cannot leak into another customer job');
   assert.equal(h.get('estimateTitle').value,'Preliminary customer estimate');
-  assert.equal(Number(h.get('laborRate').value),65);
+  assert.equal(h.get('laborRate').value,'','reset never invents a labor rate');
   assert.equal(after,before,'stale card cannot submit its old document id against B');
   assert.equal(h.run('current.lifecycleNumber'),'B');
 });

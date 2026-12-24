@@ -28,13 +28,16 @@ function laborCostFromCents(hoursTenths, rate) {
   return Number(cents) / 100;
 }
 
-function calculateJobLabor(failureKey, shopRate = 65, isRustBelt = false) {
+function calculateJobLabor(failureKey, shopRate, isRustBelt = false) {
+  // PR-E: no invented shop rate. Without one, hours are returned and cost is null.
+  const priced = typeof shopRate === 'number' && Number.isFinite(shopRate) && shopRate >= 0;
   const job = LABOR_REALITY_TABLE[failureKey];
   if (!job) {
     return {
       hours: 1.5,
-      rate: shopRate,
-      cost: laborCostFromCents(15, shopRate),
+      rate: priced ? shopRate : null,
+      cost: priced ? laborCostFromCents(15, shopRate) : null,
+      laborPriced: priced,
       metadata: { sourceTier: SOURCE_TIERS.HEURISTIC, lastUpdated: '2026-06' }
     };
   }
@@ -49,7 +52,8 @@ function calculateJobLabor(failureKey, shopRate = 65, isRustBelt = false) {
     realWorldHours: calculatedHours,
     avgShopExecutionTime: job.avgShopTime,
     worstCaseNightmareDuration: job.worstCaseNightmare,
-    laborCost: laborCostFromCents(Math.round(calculatedHours * 10), shopRate),
+    laborCost: priced ? laborCostFromCents(Math.round(calculatedHours * 10), shopRate) : null,
+    laborPriced: priced,
     label: job.operationLabel,
     metadata: job.metadata
   };

@@ -230,7 +230,7 @@ test('Estimate strips unsupported torque variants from technician advice', async
   torqueAdvice = ['44 ft-lbs', '89 in-lbs', '22 foot-pounds', '70 ft-lb', '12 lb-ft', '13 lb-in', '14 N·m', '15 newton-metres', '16–18 inch-pounds', '19.5 ft lbs'];
   try {
     await withServer(async base => {
-      const { status, body } = await post(base, { verifiedCase: makeVerifiedCase({ customerTorque: ['44 ft-lbs'] }) });
+      const { status, body } = await post(base, { verifiedCase: makeVerifiedCase({ customerTorque: ['44 ft-lbs'] }) , laborRate: 65 });
       assert.equal(status, 200);
       const estimate = body.estimate;
       for (const value of torqueAdvice) assert.ok(!JSON.stringify(estimate).includes(value), value);
@@ -245,7 +245,7 @@ test('Estimate preserves evidence-matched torque units without confusing inch an
   torqueAdvice = ['44 ft-lbs', '44 in-lbs', '89 inch-pounds', '89 ft-lbs', '22 foot-pounds', '30–35 N·m', '30 N·m', 'Inspect 12 bolts and 5 mm clearance'];
   try {
     await withServer(async base => {
-      const { status, body } = await post(base, { verifiedCase: makeVerifiedCase({ torqueFacts: { specs: '44 lb-ft; 89 lb-in; 22 ft-lb; 30-35 Nm' } }) });
+      const { status, body } = await post(base, { verifiedCase: makeVerifiedCase({ torqueFacts: { specs: '44 lb-ft; 89 lb-in; 22 ft-lb; 30-35 Nm' } }) , laborRate: 65 });
       assert.equal(status, 200);
       assert.deepEqual(body.estimate.additionalChecks, ['44 ft-lbs', 'factory specification', '89 inch-pounds', 'factory specification', '22 foot-pounds', '30–35 N·m', 'factory specification', 'Inspect 12 bolts and 5 mm clearance']);
       assert.equal(body.estimate.evidence.unsupportedTorqueSpecsRemoved, 8);
