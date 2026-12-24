@@ -12,6 +12,12 @@ const {
   testConfirmsFault
 } = require('../services/job.lifecycle');
 const { assertValidDiagnosticResult } = require('../core/evidence/diagnostic.candidate');
+const { citationSanitizerMiddleware } = require('../core/evidence/citation.sanitizer');
+
+// B17: every job read and write response passes the same citation sanitizer as
+// diagnose, estimate and quick-ask, so a legacy row or a client-submitted packet
+// can never surface an unlicensed mirror URL or branding.
+router.use(citationSanitizerMiddleware);
 
 function clean(value) {
   return String(value ?? '').replace(/\s+/g, ' ').trim();

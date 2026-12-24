@@ -11,6 +11,10 @@
  */
 const express = require('express');
 const router = express.Router();
+const { citationSanitizerMiddleware } = require('../core/evidence/citation.sanitizer');
+
+// B17: same citation sanitizer as diagnose, estimate, quick-ask and jobs.
+router.use(citationSanitizerMiddleware);
 
 // B8: internal/DB error text stays server-side; clients get a generic 500.
 function serverError(res, error) {

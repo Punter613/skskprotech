@@ -2668,7 +2668,7 @@ paths:
       tags:
       - evidence
       summary: Translate customer wording
-      description: Turns customer wording into neutral technician wording plus retrieval keywords. Never diagnoses. Returns the input unchanged when no provider is configured. AI rate limited.
+      description: Turns customer wording into neutral technician wording plus retrieval keywords (at most 12, each at most 60 characters). Customer-language normalization, never diagnostic evidence. status TRANSLATED only for a real translation; ORIGINAL_UNCHANGED (reason not_configured or unparseable_output) returns the input with no keywords. Text over 2000 characters is 400. AI rate limited.
       operationId: translateCustomerLanguage
       security:
       - ShopApiKey: []
@@ -2697,11 +2697,34 @@ paths:
                     type: string
                   keywords:
                     type: array
+                    maxItems: 12
                     items:
                       type: string
+                      maxLength: 60
+                  status:
+                    type: string
+                    enum:
+                    - TRANSLATED
+                    - ORIGINAL_UNCHANGED
+                  reason:
+                    type: string
+                    enum:
+                    - not_configured
+                    - unparseable_output
+                  classification:
+                    type: string
+                    enum:
+                    - CUSTOMER_LANGUAGE_NORMALIZATION
+                  diagnosticEvidence:
+                    type: boolean
+                    enum:
+                    - false
                 required:
                 - translated
                 - keywords
+                - status
+                - classification
+                - diagnosticEvidence
                 additionalProperties: true
         '400':
           $ref: '#/components/responses/BadRequest'
