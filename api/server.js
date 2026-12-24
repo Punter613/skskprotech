@@ -86,6 +86,9 @@ app.use('/api/intelligence', ...protectAi, require('../src/routes/intelligence.r
 // 5. STATIC CORPORATE WEB PLATFORM ASSETS
 app.get('/fleet', (req, res) => res.sendFile(path.join(__dirname, '../public/fleet.html')));
 app.get(['/', '/lifecycle'], (req, res) => res.sendFile(path.join(__dirname, '../public/lifecycle.html')));
+// PR-F (Brian, 2026-12-24): legacy index.html discarded the job ID. Keep old
+// links working by sending them to the lifecycle front door; never serve it.
+app.get('/index.html', (req, res) => res.redirect(301, '/lifecycle'));
 app.use(express.static(path.join(__dirname, '../public')));
 
 function evidenceRetrievalProfile() {

@@ -97,7 +97,6 @@ function stubs(capture) {
     }),
     stubModule('../src/knowledge/vehicle.risk.table', { getVehicleRiskProfile: capture.riskLookup || (() => null) }),
     stubModule('../src/knowledge/failure.patterns', { findKnownPatterns: capture.patternLookup || (() => []) }),
-    stubModule('../src/knowledge/procedure.data', { getLocalProcedure: () => null })
   ];
 }
 

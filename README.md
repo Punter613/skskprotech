@@ -194,7 +194,7 @@ What runs today:
 
 What does NOT run, whatever older documents say:
 
-• The deterministic TAG rules do run on live diagnose, through `src/core/orchestrator/tag.overlay.js` → `deterministic.orchestrator.js`. The older `SKSKOrchestrator` class (`main.orchestrator.js`) has no route consumer since the Buyer route was retired. (Status corrected 2026-12-24, PR-E.)
+• The deterministic TAG rules do run on live diagnose, through `src/core/orchestrator/tag.overlay.js` → `deterministic.orchestrator.js`. The older `SKSKOrchestrator` class was removed in PR-F (2026-12-24). (Status corrected 2026-12-24, PR-E.)
 
 • The dead `localSafetyTriggered: false` stub was removed from the pipeline (#397). Deterministic safety holds come from the TAG overlay and the reported-safety rules, not from that adapter. (Status corrected 2026-12-24, PR-E.)
 
@@ -237,11 +237,11 @@ The fleet and commerce boundary (as of the latest merges)
 
 Dormant and museum code (present in the tree, not on any working request path)
 
-• `main.orchestrator.js` and the economic engine — dormant, with no route consumer since the Buyer route was retired. (Status corrected 2026-12-24, PR-E.)
+• The economic engine and the labor matrix — dormant by choice: tested logic with no route consumer yet, kept for future wiring. `main.orchestrator.js` was removed in PR-F (2026-12-24); the live orchestrator is `deterministic.orchestrator.js`.
 
-• Most of `src/brain/` — dead, except `tsb.weight.engine.js`, which is live in the NHTSA corpus ranking and covered by `verify:brain`.
+• `src/brain/` now holds only the live `tsb.weight.engine.js` (NHTSA corpus ranking, covered by `verify:brain`); the dead brain files were removed in PR-F.
 
-• The assembler chain and the knowledge files only it consumed, a React/TypeScript frontend layer that nothing builds or loads, and archived one-off scripts. Git preserves all of it; none of it is the product.
+• The assembler chain, its dead knowledge files, the unbuilt React/TypeScript layer, `.boneyard/` and root `stress.test.js` were removed in PR-F (2026-12-24). Git preserves them.
 
 Known-broken live surfaces, stated plainly
 

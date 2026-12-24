@@ -409,7 +409,6 @@ test('/api/diagnose knownIssues and evidence contain no lemon host or branding',
     }),
     stubModule('../src/knowledge/vehicle.risk.table', { getVehicleRiskProfile: () => null }),
     stubModule('../src/knowledge/failure.patterns', { findKnownPatterns: () => [] }),
-    stubModule('../src/knowledge/procedure.data', { getLocalProcedure: () => null })
   ];
   const routePath = require.resolve('../src/routes/diagnose');
   delete require.cache[routePath];

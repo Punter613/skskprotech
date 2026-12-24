@@ -164,21 +164,22 @@ A newcomer who starts at `/` now lands on the lifecycle product. (Status correct
 
 Classes from the underlying analysis: **DORMANT** = wired only to broken/unreachable callers. **MUSEUM** = referenced only by dead code, docs, or nothing. Every verdict rests on an importer search.
 
-**Dormant — the orchestrator generation.**
-- `src/core/orchestrator/main.orchestrator.js` (`SKSKOrchestrator`, ~16 KB) — no route consumer since the Buyer route was retired. (Status corrected 2026-12-24, PR-E.)
-- `src/core/orchestrator/deterministic.orchestrator.js` — live: called by `tag.overlay.js` on every diagnose. Not dormant. (Status corrected 2026-12-24, PR-E.)
-- `src/core/economic/economic.engine.js` — 13.6 KB of cost-of-failure modeling; imported by the orchestrator cluster only. Its one test proves a usage-metric edge case, not the engine.
+**Dormant — kept deliberately (PR-F, 2026-12-24).** Tested logic with no route consumer yet, kept for future wiring:
+- `src/core/economic/economic.engine.js` — cost-of-failure modeling (float projections, never billed). Covered by `economic.engine.usage-metric.test.js`.
+- `src/knowledge/labor.matrix.js` and `src/knowledge/constants.js` — labor hours table with integer-cent pricing (#401) and unpriced labor when no shop rate is given (#403). Constants are their only copy.
 - `src/core/evidence/evidence.verifier.js` — no spine consumer; called legacy-style by intelligence routes for non-fatal feedback recording.
-- The specialist-router layer under `src/services/ai/` beyond the `aiClient` entry and provider routing that diagnose actually traverses. (The provider internals were not read line-by-line in the underlying pass; the Groq↔Gemini fallback behavior itself is proven by the provider test files.)
 
-**Museum.**
-- `src/brain/`: `failure.scorer.js`, `grounding.guard.js`, `symptom.matcher.js`, `symptom.mapping.js`, `tsb.weight.engine.placeholder.js` — referenced only by each other and docs. **Exception: `src/brain/tsb.weight.engine.js` is LIVE** (NHTSA corpus ranking, covered by `verify:brain`). Diagnose's grounding is done by prompt rules plus the candidate/stage guards, not by `grounding.guard.js`.
-- `src/core/assembler/` (labor, parts, protocol assemblers) and the knowledge files only they consume: `src/knowledge/labor.matrix.js`, `parts.accuracy.js`, `repair.intelligence.library.js`, `vin.telemetry.js`, `constants.js` — a complete dead chain.
-- `src/services/procedure_lookup.js` (zero callers; diagnose uses `procedure.data.js` directly), `src/services/translateSymptom.js` (no route caller).
-- `src/components/RepairGuide.jsx`, `src/api/client.ts`, `src/api/formHandler.ts`, `src/types/api.d.ts` — a React/TS layer nothing builds or loads.
-- `.boneyard/` (11 executable one-off patch scripts plus debris) and root `stress.test.js` / `stresstest.js` — all persist despite LEGACY.md's rule ("preserve history in Git rather than keeping executable museum pieces") and despite MASTER_PLAN.md's own delete list naming them.
+**Live, for the record.** `src/core/orchestrator/deterministic.orchestrator.js` runs on every diagnose via `tag.overlay.js`. `src/services/groq.js` is the live Groq client behind `src/services/ai/providers/groq.js`.
 
-None of the museum is dangerous. All of it is weight, and it is the material the retired documents described as the product. The deletion schedule with per-item reference evidence lives in the deep analysis of November 16, 2026; deletions are the owner's decision, item by item.
+**Removed in PR-F (2026-12-24).** Reachability traced from `api/server.js`; none was loaded at runtime. Git keeps the history.
+- `src/core/orchestrator/main.orchestrator.js` (`SKSKOrchestrator`) and `src/services/ai/ai.specialist.router.js`, with the tests that only exercised them (`orchestrator.canUseAI`, `measurement.tag.integration`, `specialist.router.provider`). One orchestrator remains: the live deterministic one.
+- `src/brain/`: `failure.scorer.js`, `grounding.guard.js`, `symptom.matcher.js`, `symptom.mapping.js`, `tsb.weight.engine.placeholder.js`. `src/brain/tsb.weight.engine.js` stays (live).
+- `src/core/assembler/` (labor, parts, protocol) and `src/knowledge/parts.accuracy.js`, `procedure.data.js`, `repair.intelligence.library.js`, `vin.telemetry.js`.
+- `src/services/procedure_lookup.js`, `src/middleware/clean.input.js`, `src/api/client.ts`, `src/api/formHandler.ts`, `src/types/api.d.ts`.
+- `.boneyard/` and root `stress.test.js`.
+- Dead exports `buildSystemPrompt` / `buildUserMessage` in `src/services/groq.js` (no caller; carried a $65 default and an upsell prompt).
+
+Remaining out-of-tree candidates (`tools/lemon_scraper/` with its nested workflows, legacy `public/index.html`, remote branches) are separate owner decisions.
 
 ## 12. Tests and CI
 

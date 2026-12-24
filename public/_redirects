@@ -1,5 +1,7 @@
 # SKSK ProTech public frontend now enters through the verified lifecycle UI.
-# Keep the legacy index.html available directly during rollout.
+# Legacy index.html discarded the job ID (Brian, 2026-12-24): send old links
+# to the lifecycle front door.
+/index.html /lifecycle 301
 / /lifecycle.html 200
 /estimate-center /estimate-center.html 200
 /knowledge-builder /knowledge-builder.html 200
