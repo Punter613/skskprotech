@@ -126,12 +126,38 @@ function makeFakeSupabase() {
                 order: () => ({ limit: () => ({ data: vinRows(vin, shop), error: null }) })
               })
             }),
-            eq: (_col, jobId) => ({
-              maybeSingle: () => {
-                const job = serviceJobs.get(jobId);
-                return { data: job ? { payload: job.payload } : null, error: null };
+            eq: (col, value) => {
+              if (col === 'job_id') {
+                return {
+                  maybeSingle: () => {
+                    const job = serviceJobs.get(value);
+                    return { data: job ? { payload: job.payload } : null, error: null };
+                  }
+                };
               }
-            })
+              // Stride H1 vehicle-identity hold lookup: one shop's jobs, narrowed
+              // by identifier or vehicle year, paged by job_id.
+              const read = (row, path) => {
+                if (path === 'payload->>shopId') return row.payload?.shopId;
+                if (path === 'payload->vehicle->>identifier') return row.payload?.vehicle?.identifier;
+                if (path === 'vehicle_year') return Number(row.payload?.vehicle?.year) || null;
+                throw new Error('unexpected filter ' + path);
+              };
+              const filters = [[col, value]];
+              const chain = {
+                eq: (c, v) => { filters.push([c, v]); return chain; },
+                gt: () => chain,
+                order: () => ({
+                  limit: () => ({
+                    data: [...serviceJobs.values()]
+                      .filter(row => filters.every(([c, v]) => read(row, c) === v))
+                      .map(row => ({ job_id: row.payload.jobId, payload: row.payload })),
+                    error: null
+                  })
+                })
+              };
+              return chain;
+            }
           })
         };
       }

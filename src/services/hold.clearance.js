@@ -13,6 +13,7 @@ const crypto = require('crypto');
 const { supabase } = require('../db');
 const { getJob, patchJob, invalidateJobCache } = require('./job.lifecycle');
 const { hasPersistedSafetyHold } = require('./diagnostic.reassessment');
+const { normalizeVehicleIdentifier } = require('./vehicle.identifier');
 
 const CODE_TABLE = 'shop_clearance_codes';
 const CODE_MIN = 6;
@@ -233,6 +234,102 @@ async function findVinHolds(vin, shopId, { excludeJobId } = {}) {
   return [...found.values()];
 }
 
+// ---------- no-VIN hold binding (Brian's ruling, Dec 26 2026, Stride H1) ----------
+// A held job is bound to its vehicle within the shop by, in order:
+//   1. VIN (findVinHolds above), when the held job has one;
+//   2. the shop vehicle identifier (plate or unit number), as a secondary
+//      match whenever the two jobs do not carry two different VINs;
+//   3. backstop: a held job with neither a VIN nor an identifier binds to
+//      every job in the shop with the same year, make and model (and engine
+//      when both name one). Over-blocking beats under-blocking; adding a VIN
+//      or identifier to the held job narrows it.
+// Shop-scoped, fail closed. Holds on unbindable jobs (no VIN, no identifier,
+// no year/make/model) stay on that job only.
+
+function identityText(value) {
+  return String(value ?? '').toUpperCase().replace(/[^A-Z0-9]+/g, '');
+}
+
+function ymm(vehicle) {
+  const year = identityText(vehicle?.year);
+  const make = identityText(vehicle?.make);
+  const model = identityText(vehicle?.model);
+  return year && make && model ? { year, make, model, engine: identityText(vehicle?.engine) } : null;
+}
+
+function differentVins(a, b) {
+  const va = normalizeVin(a?.vehicle?.vin);
+  const vb = normalizeVin(b?.vehicle?.vin);
+  return !!(va && vb && va !== vb);
+}
+
+// How a held job binds to `job`, or null when it does not.
+function identityBinding(held, job) {
+  if (!held || !job || held.jobId === job.jobId || differentVins(held, job)) return null;
+  const heldId = normalizeVehicleIdentifier(held.vehicle?.identifier);
+  const jobId = normalizeVehicleIdentifier(job.vehicle?.identifier);
+  if (heldId && jobId && heldId === jobId) return 'SAME_VEHICLE_IDENTIFIER';
+  if (normalizeVin(held.vehicle?.vin) || heldId) return null;
+  const h = ymm(held.vehicle);
+  const j = ymm(job.vehicle);
+  if (!h || !j || h.year !== j.year || h.make !== j.make || h.model !== j.model) return null;
+  if (h.engine && j.engine && h.engine !== j.engine) return null;
+  return 'NO_VIN_HOLD_MATCH';
+}
+
+async function scanShopJobs(shop, narrow, consider) {
+  if (!supabase) {
+    try {
+      memoryJobs().forEach(consider);
+    } catch (err) {
+      throw storageFail(err);
+    }
+    return;
+  }
+  try {
+    const pageSize = 100;
+    let after = null;
+    for (;;) {
+      let query = narrow(supabase.from('service_jobs').select('job_id,payload').eq('payload->>shopId', shop));
+      if (after !== null) query = query.gt('job_id', after);
+      const { data, error } = await query.order('job_id', { ascending: true }).limit(pageSize);
+      if (error) throw error;
+      if (!data?.length) break;
+      for (const row of data) consider(row?.payload);
+      const next = data[data.length - 1].job_id;
+      if (!next || next === after) throw new Error('Vehicle hold pagination did not advance');
+      after = next;
+      if (data.length < pageSize) break;
+    }
+  } catch (err) {
+    throw storageFail(err);
+  }
+}
+
+// Uncleared holds on other jobs in this shop bound to this job's vehicle by
+// identifier or by the no-VIN backstop. Throws (fail closed) on storage failure.
+async function findIdentityHolds(job, shopId) {
+  const shop = String(shopId || '').trim();
+  if (!job || !shop) return [];
+  const found = new Map();
+  const consider = candidate => {
+    if (!candidate || String(candidate.shopId || '').trim() !== shop) return;
+    const binding = identityBinding(candidate, job);
+    if (binding && hasUnclearedHold(candidate)) found.set(candidate.jobId, { job: candidate, binding });
+    else found.delete(candidate?.jobId);
+  };
+  const identifier = normalizeVehicleIdentifier(job.vehicle?.identifier);
+  if (identifier) {
+    await scanShopJobs(shop, q => q.eq('payload->vehicle->>identifier', identifier), consider);
+  }
+  const target = ymm(job.vehicle);
+  const year = Number(job.vehicle?.year);
+  if (target) {
+    await scanShopJobs(shop, q => (Number.isInteger(year) && year > 0 ? q.eq('vehicle_year', year) : q), consider);
+  }
+  return [...found.values()];
+}
+
 // DO NOT DRIVE for this job, from its own hold or another uncleared hold on
 // the same VIN in this shop. A failed lookup reads as held.
 async function safetyHoldStatus(job, shopId) {
@@ -244,7 +341,19 @@ async function safetyHoldStatus(job, shopId) {
     return { safetyDisposition: 'DO_NOT_DRIVE', holdSource: 'LOOKUP_FAILED', heldJobIds: [] };
   }
   if (others.length) return { safetyDisposition: 'DO_NOT_DRIVE', holdSource: 'SAME_VIN', heldJobIds: others.map(j => j.jobId) };
-  const cleared = activeClearance(job);
+  let bound;
+  try {
+    bound = await findIdentityHolds(job, shopId);
+  } catch {
+    return { safetyDisposition: 'DO_NOT_DRIVE', holdSource: 'LOOKUP_FAILED', heldJobIds: [] };
+  }
+  if (bound.length) {
+    const holdSource = bound.some(b => b.binding === 'SAME_VEHICLE_IDENTIFIER') ? 'SAME_VEHICLE_IDENTIFIER' : 'NO_VIN_HOLD_MATCH';
+    return { safetyDisposition: 'DO_NOT_DRIVE', holdSource, heldJobIds: bound.map(b => b.job.jobId) };
+  }
+  // Stride H1: a clearance carries forward when later evidence raised no new hold.
+  const records = Array.isArray(job?.safetyClearances) ? job.safetyClearances : [];
+  const cleared = activeClearance(job) || (!hasPersistedSafetyHold(job?.diagnosis?.result) && records[records.length - 1]) || null;
   return cleared
     ? { safetyDisposition: 'CLEARED', holdSource: 'THIS_JOB', clearanceId: cleared.clearanceId, heldJobIds: [] }
     : { safetyDisposition: 'NO_RECORDED_HOLD', holdSource: null, heldJobIds: [] };
@@ -264,6 +373,12 @@ async function assertReleaseAllowed(job, shopId) {
   if (others.length) {
     throw Object.assign(fail('DO NOT DRIVE: another job on this VIN has an uncleared safety hold. Clear that hold with an audited clearance before releasing the vehicle.', 'SAFETY_HOLD_ACTIVE_VIN'), {
       safetyDisposition: 'DO_NOT_DRIVE', heldJobIds: others.map(j => j.jobId)
+    });
+  }
+  const bound = await findIdentityHolds(job, shopId);
+  if (bound.length) {
+    throw Object.assign(fail('DO NOT DRIVE: another job on this vehicle (matched by plate/unit number, or by year, make and model where the held job has no VIN) has an uncleared safety hold. Clear that hold with an audited clearance, or add the VIN or plate/unit number to the held job, before releasing the vehicle.', 'SAFETY_HOLD_ACTIVE_VEHICLE'), {
+      safetyDisposition: 'DO_NOT_DRIVE', heldJobIds: bound.map(b => b.job.jobId)
     });
   }
 }
@@ -337,6 +452,8 @@ async function clearSafetyHold(jobId, shopId, { code, evidence } = {}, principal
 }
 
 module.exports = {
+  findIdentityHolds,
+  identityBinding,
   normalizeVin,
   setClearanceCode,
   verifyClearanceCode,

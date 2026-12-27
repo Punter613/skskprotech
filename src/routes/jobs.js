@@ -281,7 +281,8 @@ router.post('/:id/outcome', async (req, res) => {
         await feedbackLoop.recordConfirmedOutcome({
           confirmedRepairCase,
           aiRecommendation: job.diagnosis?.result || null,
-          vehicle: job.vehicle,
+          // Stride H1: the shop vehicle identifier never enters the learning corpus.
+          vehicle: require('../services/vehicle.identifier').vehicleWithoutIdentifier(job.vehicle),
           mechanicId: recordedBy || null,
           shopId: req.shopId
         });

@@ -189,10 +189,48 @@ function hasPersistedSafetyHold(result) {
   return result?.driveDisposition === 'DO_NOT_DRIVE' || result?.safetyTriage === 'DETERMINISTIC';
 }
 
+// Stride H1 (Brian's ruling, Dec 26 2026): the audited clearance of the job's
+// current hold, when there is one. Bound to the exact hold revision.
+function clearedCurrentHold(job) {
+  if (!hasPersistedSafetyHold(job?.diagnosis?.result)) return null;
+  const records = Array.isArray(job?.safetyClearances) ? job.safetyClearances : [];
+  const last = records[records.length - 1];
+  const revision = Number(job.diagnosis.revision) || 0;
+  const recordedAt = String(job.diagnosis.recordedAt || '');
+  return last && last.hold?.diagnosisRevision === revision && last.hold?.recordedAt === recordedAt &&
+    Number.isFinite(Date.parse(last.clearedAt || '')) ? last : null;
+}
+
+// The clearance that still scopes this job's evidence: the one that cleared
+// the current hold, or the latest one when no hold has formed since.
+function clearanceInForce(job) {
+  const current = clearedCurrentHold(job);
+  if (current) return current;
+  if (hasPersistedSafetyHold(job?.diagnosis?.result)) return null;
+  const records = Array.isArray(job?.safetyClearances) ? job.safetyClearances : [];
+  const last = records[records.length - 1];
+  return last && Number.isFinite(Date.parse(last.clearedAt || '')) ? last : null;
+}
+
 function lockReassessmentSafety(job, candidate, previous = job.diagnosis?.result || {}) {
-  const intake = job.intake || {};
+  // After an audited clearance of the current hold, only evidence recorded
+  // after that clearance can re-hold. The cleared hold and the intake
+  // symptoms that raised it are not re-run as if fresh; a real hazard in new
+  // evidence still re-holds. Evidence with no readable time counts as new.
+  const cleared = previous === job.diagnosis?.result ? clearanceInForce(job) : null;
+  let intake = job.intake || {};
+  let tests = job.tests || [];
+  if (cleared) {
+    const clearedMs = Date.parse(cleared.clearedAt);
+    tests = tests.filter(t => {
+      const at = Date.parse(t?.recordedAt || '');
+      return !Number.isFinite(at) || at > clearedMs;
+    });
+    intake = {};
+    previous = {};
+  }
   const observations = ['symptoms','customerStates','mechanicNotices','notes'].flatMap(k => Array.isArray(intake[k]) ? intake[k] : [])
-    .concat((job.tests || []).flatMap(t => [t?.result, t?.notes].filter(Boolean)));
+    .concat(tests.flatMap(t => [t?.result, t?.notes].filter(Boolean)));
   const detected = detectCriticalSafety(observations);
   if (!detected.triggered && !hasPersistedSafetyHold(previous)) return candidate;
   const critical = criticalSafetyResult(detected, summarizeDtcProvenance(jobDtcEvidence(job)));
@@ -389,6 +427,7 @@ module.exports = {
   reassessDiagnosis,
   sanitizeReassessment,
   lockReassessmentSafety,
+  clearedCurrentHold,
   hasPersistedSafetyHold,
   buildReassessmentRevisionPatch,
   symptomRequiresVehicleMotion,
