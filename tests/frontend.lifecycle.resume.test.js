@@ -681,3 +681,60 @@ test('diagnosis intention is never written to browser storage', async () => {
   await pending;
   assert.deepEqual(h.writes, []);
 });
+
+ // #208: presentation of the original response stays separate from eligibility.
+const guidanceProv=(verifiedCount,excludedCount)=>({policy:'VERIFIED_SCAN_TOOL_ONLY',verifiedCount,excludedCount});
+const guidanceCases=[
+ {name:'no-code candidate',source:'MANUAL_ENTRY',codes:'',generated:true,cause:'Intake leak hypothesis',status:'UNVERIFIED',prov:guidanceProv(0,0),basis:/No verified scan-tool DTC/,title:/Hypothesis only/},
+ {name:'manual candidate',source:'MANUAL_ENTRY',codes:'P0171',generated:true,cause:'Intake leak hypothesis',status:'UNVERIFIED',prov:guidanceProv(0,1),basis:/1 entered DTC was excluded.*No verified scan-tool DTC/,title:/Hypothesis only/},
+ {name:'manual insufficient',source:'MANUAL_ENTRY',codes:'P0171',generated:false,cause:'',status:'INSUFFICIENT_EVIDENCE',prov:guidanceProv(0,1),basis:/1 entered DTC was excluded.*No verified scan-tool DTC/,title:/No diagnostic cause established/},
+ {name:'no-code insufficient',source:'MANUAL_ENTRY',codes:'',generated:false,cause:'',status:'INSUFFICIENT_EVIDENCE',prov:guidanceProv(0,0),basis:/No verified scan-tool DTC/,title:/No diagnostic cause established/},
+ {name:'verified candidate',source:'SCAN_TOOL',codes:'P0171',generated:true,cause:'Intake leak hypothesis',status:'UNVERIFIED',prov:guidanceProv(1,0),basis:/1 verified scan-tool DTC was admitted.*not confirmation/,title:/Hypothesis only/},
+ {name:'manual literal non-answer',source:'MANUAL_ENTRY',codes:'P0171',generated:true,cause:'Insufficient diagnostic data',status:'UNVERIFIED',prov:guidanceProv(0,1),basis:/excluded.*No verified scan-tool DTC/,title:/No diagnostic cause established/}
+];
+for(const c of guidanceCases)test('issue #208: fresh '+c.name+' shows honest guidance in TEST without changing evidence or repair authority',async()=>{
+  const h=harness();h.get('make').value='Chevrolet';h.get('make').listeners.input();h.get('model').value='Malibu';h.get('model').listeners.input();
+  h.get('codes').value=c.codes;h.get('dtcSource').value=c.source;
+  const pending=h.run("$('diag').onclick()");
+  assert.equal(h.requests.length,1);
+  const sent=h.requests[0].body.dtcEvidence;
+  assert.deepEqual(sent,c.codes?[{code:c.codes,source:c.source,verified:c.source==='SCAN_TOOL'}]:[]);
+  const r={diagnosisGenerated:c.generated,primaryCause:c.cause,diagnosticStatus:c.status,repairAuthorized:false,dtcProvenance:c.prov,recommendedTests:['Record observations']};
+  h.requests[0].respond({success:true,jobId:'fixture-guidance',result:r});await pending;
+  assert.equal(h.get('diagnosticGuidance').hidden,false);
+  assert.match(h.get('diagnosticGuidanceTitle').textContent,c.title);
+  assert.match(h.get('diagnosticGuidanceBasis').textContent,c.basis);
+  assert.match(h.get('diagnosticGuidanceNext').textContent,/suggested tests.*No repair is authorized/);
+  if(c.source!=='SCAN_TOOL')assert.match(h.get('diagnosticGuidanceNext').textContent,/scan tool.*freeze-frame/);
+  assert.equal(h.get('contextTruth').textContent,'UNVERIFIED');
+  assert.equal(h.get('verify').disabled,true);
+  for(const id of ['verifyCard','estimateCard','invoiceCard'])assert.equal(h.get(id).hidden,true,id);
+  assert.equal(h.run('lastDiagnosis.primaryCause'),c.cause,'presentation must not rewrite response truth');
+  assert.equal(h.run('lastDiagnosis.diagnosticStatus'),c.status);
+  assert.equal(h.run('lastDiagnosis.diagnosisGenerated'),c.generated);
+  assert.equal(h.run('lastDiagnosis.repairAuthorized'),false);
+  assert.equal(h.requests.length,1,'guidance is not a new request or evidence submission');
+});
+test('issue #208: persisted result renders original response guidance and Clear / New Job clears it',async()=>{
+  const h=harness(),job=testingJob({tests:[],diagnosis:{revision:1,result:{primaryCause:'',diagnosticStatus:'INSUFFICIENT_EVIDENCE',diagnosisGenerated:false,repairAuthorized:false,dtcProvenance:guidanceProv(0,1),recommendedTests:['Scan and record codes']}}});
+  const resume=h.resume(job.jobId);h.requests[0].respond(envelope(job));await resume;
+  assert.match(h.get('diagnosticGuidanceTitle').textContent,/Original diagnosis: No diagnostic cause established/);
+  assert.match(h.get('diagnosticGuidanceBasis').textContent,/excluded/);
+  assert.equal(h.get('verify').disabled,true);
+  h.get('newJob').onclick();h.get('newJob').onclick();
+  assert.equal(h.get('diagnosticGuidance').hidden,true);assert.equal(h.get('diagnosticGuidanceBasis').textContent,'');
+});
+test('issue #208: source-less historical data does not assert DTC provenance; identity change clears stale guidance',async()=>{
+  const h=harness(),job=testingJob({tests:[]});
+  const resume=h.resume(job.jobId);h.requests[0].respond(envelope(job));await resume;
+  assert.match(h.get('diagnosticGuidanceBasis').textContent,/DTC provenance is unavailable/);
+  h.get('make').value='Honda';h.get('make').listeners.input();
+  assert.equal(h.get('diagnosticGuidance').hidden,true);assert.equal(h.get('diagnosticGuidanceTitle').textContent,'');
+});
+test('issue #208: new guidance never replaces a safety hold or stationary-only restriction',async()=>{
+  const h=harness(),job=testingJob({tests:[],diagnosis:{revision:1,result:{primaryCause:'',diagnosticStatus:'SAFETY_TRIAGE_ONLY',diagnosisGenerated:false,repairAuthorized:false,driveDisposition:'DO_NOT_DRIVE',safetyTriage:'DETERMINISTIC',safetyWarning:'Brake failure reported.',dtcProvenance:guidanceProv(0,1)}}});
+  const resume=h.resume(job.jobId);h.requests[0].respond(envelope(job));await resume;
+  assert.equal(h.get('safetyLock').hidden,false);assert.match(h.get('safetyLockText').textContent,/Brake failure/);
+  assert.equal(h.get('diagnosticGuidance').hidden,true);assert.equal(h.get('diagnosticGuidanceNext').textContent,'');
+  assert.equal(h.get('estimateCard').hidden,true);
+});
