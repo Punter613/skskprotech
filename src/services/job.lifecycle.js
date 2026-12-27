@@ -1,3 +1,4 @@
+const { normalizeVehicleIdentifier } = require('./vehicle.identifier');
 const { parseMileage } = require('../core/mileage');
 const crypto = require('crypto');
 const { supabase, persistenceRequired, assertPersistenceConfigured } = require('../db');
@@ -84,6 +85,8 @@ function normalizeVehicle(input = {}) {
     trim: vehicle.trim || input.trim || '',
     engine: vehicle.engine || input.engine || '',
     vin: input.vin || vehicle.vin || '',
+    // Stride H1: shop plate or unit number; invalid input never persists.
+    identifier: normalizeVehicleIdentifier(vehicle.identifier),
     mileage: odometer(input.mileage) ?? odometer(vehicle.mileage)
   };
 }

@@ -1,3 +1,4 @@
+const { parseVehicleIdentifier } = require('../services/vehicle.identifier');
 const { parseMileage } = require('../core/mileage');
 const {
   createJob,
@@ -186,6 +187,10 @@ function validateDiagnoseInput(body) {
     if (vehicle[field] !== undefined && typeof vehicle[field] !== 'string') {
       return `vehicle.${field} must be a string`;
     }
+  }
+  // Stride H1: shop vehicle identifier (plate or unit number), validated, never echoed.
+  if (vehicle.identifier !== undefined && !parseVehicleIdentifier(vehicle.identifier).valid) {
+    return 'vehicle.identifier must be 2 to 15 letters or digits (plate or unit number)';
   }
   // PR-B: one request names one vehicle. Two different VINs are refused rather
   // than letting the job and its evidence packet bind to different vehicles.
