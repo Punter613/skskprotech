@@ -224,7 +224,8 @@ function lockReassessmentSafety(job, candidate, previous = job.diagnosis?.result
     const clearedMs = Date.parse(cleared.clearedAt);
     tests = tests.filter(t => {
       const at = Date.parse(t?.recordedAt || '');
-      return !Number.isFinite(at) || at > clearedMs;
+      // Same-millisecond evidence counts as new (fail closed).
+      return !Number.isFinite(at) || at >= clearedMs;
     });
     intake = {};
     previous = {};
@@ -297,6 +298,9 @@ function buildReassessmentRevisionPatch(current, reassessed, reason) {
   };
 }
 
+const CLEARED_HOLD_FIELDS = new Set(['driveDisposition', 'safetyRisk', 'safetyWarning', 'safetyAuthority', 'safetyTriage', 'urgency']);
+const { POST_CLEARANCE_MODEL_ADVISORY } = require('../core/evidence/post.clearance.advisory');
+
 function sanitizeReassessment(job = {}, previous = {}, candidate = {}, reason = reassessmentReason(job) || 'NEW_TEST_EVIDENCE') {
   const primaryCause = clean(candidate.primaryCause || candidate.diagnosis, 300);
   if (!primaryCause) {
@@ -320,6 +324,17 @@ function sanitizeReassessment(job = {}, previous = {}, candidate = {}, reason = 
   let recommendedTests = list(candidate.recommendedTests?.length ? candidate.recommendedTests : previous.recommendedTests, 12, 800);
   if (symptomRequiresVehicleMotion(job)) recommendedTests = recommendedTests.filter(test => !isStationaryOnlyTest(test));
 
+  // Stride J2 R2 (owner ruling Brian, Dec 26 2026, Option B): once an
+  // audited clearance is in force, the cleared hold's disposition fields are
+  // not carried into the new revision, and a model do-not-drive signal is an
+  // advisory for the mechanic, never a hold. lockReassessmentSafety still
+  // re-holds on a real reported hazard in post-clearance evidence. Without a
+  // clearance nothing changes.
+  const cleared = previous === job.diagnosis?.result ? clearanceInForce(job) : null;
+  const carried = cleared ? CLEARED_HOLD_FIELDS : new Set();
+  const modelSignal = !!candidate && typeof candidate === 'object' &&
+    (candidate.safetyRisk === true || candidate.driveDisposition === 'DO_NOT_DRIVE');
+
   const normalizedResult = {
     // Preserve server-owned context from the prior diagnosis only. Model
     // reassessment output cannot replace these fields or clear a safety lock.
@@ -329,8 +344,10 @@ function sanitizeReassessment(job = {}, previous = {}, candidate = {}, reason = 
       'vinManufacturingTelemetry', 'calculatedLaborBreakdown', 'partsRiskAnalysis',
       'injectedFieldProtocols', 'vehicleIdentity', 'tagStatus', 'tagOverrides',
       'tagError', 'primaryCauseFlaggedForReview', 'safetyAuthority', 'safetyTriage'
-    ].filter(key => Object.hasOwn(previous, key)).map(key => [key, previous[key]])),
-    ...Object.fromEntries(['urgency','estimatedRepairTime'].filter(k => typeof previous[k] === 'string').map(k => [k, previous[k]])),
+    ].filter(key => Object.hasOwn(previous, key) && !carried.has(key)).map(key => [key, previous[key]])),
+    ...Object.fromEntries(['urgency','estimatedRepairTime'].filter(k => typeof previous[k] === 'string' && !carried.has(k)).map(k => [k, previous[k]])),
+    ...(cleared ? { driveDisposition: 'NOT_ASSESSED', safetyRisk: false } : {}),
+    ...(cleared && modelSignal ? { safetyAdvisory: { source: 'MODEL_SIGNAL_AFTER_CLEARANCE', message: POST_CLEARANCE_MODEL_ADVISORY } } : {}),
     ...Object.fromEntries(['repairSteps','proTips','additionalChecks'].filter(k => Array.isArray(previous[k])).map(k => [k, list(previous[k])])),
     repairAuthorized: false,
     diagnosticStatus: 'UNVERIFIED',

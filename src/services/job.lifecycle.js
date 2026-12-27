@@ -220,6 +220,8 @@ async function persist(job, shopId = '', { create = false, requireDurable = fals
 
 // Diagnostic hypotheses never confer repair authority; mechanic verification is
 // stored separately on the job and is not modified by this read projection.
+const { POST_CLEARANCE_MODEL_ADVISORY } = require('../core/evidence/post.clearance.advisory');
+
 function projectStoredDiagnosis(diagnosis) {
   // Only the server result contract may enter the initial diagnosis record.
   // Server-derived evidence objects are produced by the route, not the model.
@@ -235,6 +237,11 @@ function projectStoredDiagnosis(diagnosis) {
   ];
   const result = Object.fromEntries(allowed.filter(key => Object.hasOwn(diagnosis, key))
     .map(key => [key, diagnosis[key]]));
+  // Stride J2 R2: only the server's own post-clearance advisory is kept.
+  const advisory = diagnosis.safetyAdvisory;
+  if (advisory && advisory.source === 'MODEL_SIGNAL_AFTER_CLEARANCE' && advisory.message === POST_CLEARANCE_MODEL_ADVISORY) {
+    result.safetyAdvisory = { source: advisory.source, message: advisory.message };
+  }
   if (Array.isArray(result.probability)) {
     result.probability = result.probability
       .filter(value => value && typeof value.cause === 'string' && Number.isFinite(value.likelihood))
@@ -849,7 +856,10 @@ async function persistRecordedEvidence(jobId, evidence, shopId = '') {
 
   const diagnosisMs = Date.parse(job.diagnosis?.recordedAt || '') || 0;
   const latestTestMs = Math.max(0, ...(job.tests || []).map(item => Date.parse(item?.recordedAt || '') || 0));
-  const baseMs = Math.max(Date.now(), diagnosisMs + 1, latestTestMs + 1);
+  // Stride J2: evidence saved after a clearance is strictly newer than it, so
+  // a retest in the same millisecond is never read as pre-clearance evidence.
+  const latestClearanceMs = Math.max(0, ...(job.safetyClearances || []).map(item => Date.parse(item?.clearedAt || '') || 0));
+  const baseMs = Math.max(Date.now(), diagnosisMs + 1, latestTestMs + 1, latestClearanceMs + 1);
   const entries = newItems.map((item, index) => ({
     ...item, recordedAt: new Date(baseMs + index).toISOString()
   }));
