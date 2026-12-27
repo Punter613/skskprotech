@@ -17,6 +17,7 @@ const EXCLUDED = Object.freeze({
   'scripts/test-outcome-rpc-postgres.sh': 'Native isolated PostgreSQL lab; requires local binaries.',
   'tests/outcome.rpc.postgrest.lab.js': 'Optional native PostgREST lab; invoked by the PostgreSQL harness.',
   'tests/sql/outcome_rpc_boundary.sql': 'Native SQL fixture; invoked by the PostgreSQL harness.',
+  'tests/fixtures/feedback.ledger.js': 'Synthetic feedback ledger fixture, not a test entry point.',
   'tests/fixtures/verified.outcome.job.js': 'Shared fixture, not a test entry point.',
   'tests/helpers/html.sink.lint.js': 'Shared helper, not a test entry point.',
   'tests/helpers/lifecycle.http.app.js': 'Shared HTTP helper, not a test entry point.'

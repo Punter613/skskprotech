@@ -8,6 +8,8 @@
 //  - getAIBlindspots()
 //  - markRetrained(requestIds)
 
+const { createHash } = require('node:crypto');
+
 const DEFAULT_WEIGHTS = {
   DIAGNOSIS_CORRECT: 1.0,
   DIAGNOSIS_WRONG: 5.0,
@@ -156,7 +158,7 @@ class MechanicFeedbackLoop {
     const teachingSignal = this._calculateTeachingSignal(mechanicAssessment, null);
 
     const example = {
-      id: null,
+      id: 'fb_case_' + createHash('sha256').update(JSON.stringify([shopId, confirmedRepairCase.jobId, confirmedRepairCase.sourceEventFingerprint])).digest('hex'),
       requestId: confirmedRepairCase.jobId,
       vehicle,
       rawAiOutput: aiRecommendation,
@@ -174,7 +176,7 @@ class MechanicFeedbackLoop {
       },
       metadata: {
         feedbackVersion: metadata.feedbackVersion || 1,
-        createdAt: metadata.createdAt || nowISO(),
+        createdAt: confirmedRepairCase.outcome.recordedAt || metadata.createdAt || nowISO(),
         source: 'confirmed_repair_case',
         processed: false,
         usedInRetrain: false,

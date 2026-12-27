@@ -49,15 +49,20 @@ function fieldValue(row, field) {
   return String(field).split(/->>?/).filter(Boolean).reduce((value, key) => value?.[key], row);
 }
 
+const { fixtureLedger } = require('./fixtures/feedback.ledger');
+
 function fakeClient(tables) {
+  tables = { job_outcome_events: fixtureLedger(tables.feedback_examples || []), ...tables };
   return {
     from(name) {
       let rows = [...(tables[name] || [])];
       const q = {
         select() { return q; },
+        in(field, values) { rows = rows.filter(r => values.includes(r[field])); return q; },
         eq(field, value) { rows = rows.filter(r => String(fieldValue(r, field)) === String(value)); return q; },
         ilike(field, value) { rows = rows.filter(r => String(fieldValue(r, field) || '').toLowerCase() === String(value).toLowerCase()); return q; },
         order() { return q; },
+        limit(n) { return Promise.resolve({ data:rows.slice(0,n), count:rows.length, error:null }); },
         range(from, to) { return Promise.resolve({ data: rows.slice(from, to + 1), error: null }); }
       };
       return q;
@@ -89,7 +94,7 @@ function shopARow(id, cause) {
       mechanicAssessment: { diagnosisCorrect: 'correct', fixWorked: true, mechanicName: SHOP_A_MECHANIC_NAME },
       actualRepair: { notes: `Customer ${SHOP_A_CUSTOMER} ${SHOP_A_PHONE} ${SHOP_A_EMAIL} VIN ${SHOP_A_VIN} plate: ${SHOP_A_PLATE}` },
       customer: { name: SHOP_A_CUSTOMER, phone: SHOP_A_PHONE, email: SHOP_A_EMAIL },
-      confirmedRepairCase: { fingerprint: `fp-${id}`, verifiedCaseFingerprint: `vfp-${id}`, correctionCount: 0 }
+      confirmedRepairCase: { fingerprint: `fp-${id}`, verifiedCaseFingerprint: `vfp-${id}`, sourceEventFingerprint: `event-${id}`, correctionCount: 0 }
     }
   };
 }

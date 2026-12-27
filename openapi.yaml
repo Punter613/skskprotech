@@ -1458,6 +1458,14 @@ paths:
                     additionalProperties: true
                   learningIngested:
                     type: boolean
+                  learningStatus:
+                    type: string
+                    enum:
+                    - CURRENT
+                    - PENDING
+                    - SUPERSEDED
+                    - NOT_FOUND
+                    description: Projection status, independent of the committed outcome event. PENDING can be reconciled using its current event fingerprint.
                   learningError:
                     type: string
                 required:
@@ -1473,6 +1481,49 @@ paths:
           $ref: '#/components/responses/Conflict'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}/outcome-learning/reconcile:
+    post:
+      tags:
+      - jobs
+      summary: Reconcile the current outcome learning projection
+      description: Shop-scoped idempotent retry from the durable outcome ledger. Does not record another outcome, change verification, or retrain a model.
+      operationId: reconcileOutcomeLearning
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - sourceEventFingerprint
+              properties:
+                sourceEventFingerprint:
+                  type: string
+                  pattern: '^[a-fA-F0-9]{64}$'
+      responses:
+        '200':
+          description: Current projection confirmed
+        '400':
+          description: Exact event fingerprint required
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Event is not the current outcome
+        '503':
+          description: Projection pending; authoritative outcome retained
   /api/jobs/{id}/outcome-events:
     get:
       tags:

@@ -175,10 +175,14 @@ test('core lanes do not depend on the feedback lane', () => {
   const files = execFileSync('git', ['ls-files', 'src', 'api'], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter(f => /\.js$/.test(f));
   const loaders = files.filter(f => !f.startsWith('src/core/learning/'))
     .filter(f => /require\(['"](?:\.\.\/)+core\/learning(?:\/index)?['"]\)/.test(fs.readFileSync(path.join(ROOT, f), 'utf8')));
-  assert.deepEqual(loaders.sort(), ['src/routes/intelligence.routes.js', 'src/routes/jobs.js']);
+  assert.deepEqual(loaders.sort(), ['src/routes/intelligence.routes.js', 'src/services/outcome.learning.projection.js']);
   const jobs = fs.readFileSync(path.join(ROOT, 'src/routes/jobs.js'), 'utf8');
-  const at = jobs.indexOf("require('../core/learning')");
-  const tryAt = jobs.lastIndexOf('try {', at);
-  const catchAt = jobs.indexOf('} catch (learningErr)', at);
-  assert.ok(tryAt >= 0 && catchAt > at, 'job outcome learning ingestion stays inside a non-fatal try/catch');
+  const projection = fs.readFileSync(path.join(ROOT, 'src/services/outcome.learning.projection.js'), 'utf8');
+  const at = projection.indexOf("require('../core/learning')");
+  const tryAt = projection.lastIndexOf('try {', at);
+  const catchAt = projection.indexOf('} catch (_)', at);
+  assert.ok(at >= 0 && tryAt >= 0 && catchAt > at, 'learning adapter is loaded only inside a non-fatal try/catch');
+  const callAt = jobs.indexOf('learning = await projectActiveOutcome');
+  assert.ok(callAt >= 0 && jobs.lastIndexOf('try {', callAt) >= 0 && jobs.indexOf('} catch (_)', callAt) > callAt,
+    'outcome route explicitly preserves durable outcome acknowledgement when projection fails');
 });

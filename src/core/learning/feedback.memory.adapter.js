@@ -15,7 +15,9 @@ class FeedbackMemoryAdapter {
     if (!example.metadata.feedbackVersion) example.metadata.feedbackVersion = 1;
     if (!example.id) example.id = `fb_${Date.now()}_${Math.random().toString(36).slice(2,9)}`;
     example.storedAt = new Date().toISOString();
-    this.examples.push(example);
+    const index = this.examples.findIndex(row => row.id === example.id);
+    if (index < 0) this.examples.push(example);
+    else this.examples[index] = example;
     return example;
   }
 

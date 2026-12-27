@@ -6,12 +6,16 @@ function fieldValue(row, field) {
   return String(field).split(/->>?/).filter(Boolean).reduce((value, key) => value?.[key], row);
 }
 
+const { fixtureLedger } = require('./fixtures/feedback.ledger');
+
 function fakeClient(tables) {
+  tables = { job_outcome_events: fixtureLedger(tables.feedback_examples || []), ...tables };
   return {
     from(name) {
       let rows = [...(tables[name] || [])];
       const q = {
         select() { return q; },
+        in(field, values) { rows = rows.filter(r => values.includes(r[field])); return q; },
         eq(field, value) { rows = rows.filter(r => String(fieldValue(r, field)) === String(value)); return q; },
         ilike(field, value) { rows = rows.filter(r => String(fieldValue(r, field) || '').toLowerCase() === String(value).toLowerCase()); return q; },
         order(field, { ascending = true } = {}) {
@@ -24,7 +28,7 @@ function fakeClient(tables) {
           return q;
         },
         range(from, to) { return Promise.resolve({ data: rows.slice(from, to + 1), error: null }); },
-        limit(n) { return Promise.resolve({ data: rows.slice(0, n), error: null }); }
+        limit(n) { return Promise.resolve({ data: rows.slice(0, n), count: rows.length, error: null }); }
       };
       return q;
     }
@@ -38,13 +42,13 @@ function trusted({ id, job, cause, result = 'correct', correctionCount = 0, crea
     id,
     request_id: job,
     stored_at: createdAt,
-    metadata: { trustedForTraining: true, createdAt },
+    metadata: { trustedForTraining: true, createdAt, source:'confirmed_repair_case', shopId:'shop-fixture' },
     labels: {
       vehicle,
       rawAiOutput: cause,
-      mechanicAssessment: { diagnosisCorrect: result },
+      mechanicAssessment: { diagnosisCorrect: result, fixWorked: result==='correct'?true:result==='wrong'?false:null },
       actualRepair: { notes: cause },
-      confirmedRepairCase: { fingerprint: `fp-${id}`, correctionCount }
+      confirmedRepairCase: { fingerprint: `fp-${id}`, sourceEventFingerprint: `event-${id}`, verifiedCaseFingerprint: `verified-${job}`, correctionCount }
     }
   };
 }
@@ -321,8 +325,6 @@ test('prior cases require successful trusted lineage, matching engine and active
   const makeRow = (id, overrides = {}) => {
     const row = trusted({id,job:id,cause:'A/C compressor clutch bearing',vehicle,...overrides});
     row.metadata.source = 'confirmed_repair_case';
-    row.labels.confirmedRepairCase.verifiedCaseFingerprint = 'verified-'+id;
-    row.labels.mechanicAssessment.fixWorked = true;
     return row;
   };
   const wrong = makeRow('wrong',{job:'corrected',result:'wrong',correctionCount:1});
@@ -508,4 +510,47 @@ test('issue 211: actual Ask Brain HTTP route preserves bulletin provenance witho
     if (priorBounded) require.cache[boundedPath] = priorBounded; else delete require.cache[boundedPath];
     if (priorRoute) require.cache[routePath] = priorRoute; else delete require.cache[routePath];
   }
+});
+
+test('D27-01: failed correction is authoritative across Quick Ask and coverage, and incomplete/outage history fails closed', async () => {
+  const { validateActiveFeedback } = require('../src/core/learning/active.feedback.projection');
+  const { buildCommonVehicleCoverage } = require('../src/services/common.vehicle.knowledge.builder');
+  const older=trusted({id:'older',job:'reconcile-job',cause:'A/C compressor clutch bearing'});
+  const correction=trusted({id:'correction',job:'reconcile-job',cause:'A/C compressor clutch bearing',result:'wrong',correctionCount:1});
+  const ledger=fixtureLedger([older,correction]);
+  const tables={ feedback_examples:[older], job_outcome_events:ledger, vehicle_tsb_corpus:[] };
+  const client=fakeClient(tables);
+  const vehicle={year:2008,make:'Kia',model:'Sorento'};
+  const out=await new QuickAskRetriever(client,noManual).ask({vehicle,query:'ac clutch'});
+  assert.equal(out.confirmedRepairSampleSize,0);
+  assert.deepEqual(out.priorConfirmedCases,[]);
+  assert.equal((await buildCommonVehicleCoverage({client})).summary.verifiedRepairCases,0);
+  const valid=await validateActiveFeedback(fakeClient({...tables,feedback_examples:[older,correction]}),[older,correction]);
+  assert.deepEqual(valid.rows,[correction]);
+  const forged={...correction,metadata:{...correction.metadata,shopId:'shop-other'}};
+  const falseVerdict={...correction,labels:{...correction.labels,mechanicAssessment:{diagnosisCorrect:'correct',fixWorked:true}}};
+  const wrongCount={...correction,labels:{...correction.labels,confirmedRepairCase:{...correction.labels.confirmedRepairCase,correctionCount:2}}};
+  assert.deepEqual((await validateActiveFeedback(client,[forged,falseVerdict,wrongCount])).rows,[]);
+  const badOwner=ledger.map(event=>({...event,service_jobs:{...event.service_jobs,shop_id:'wrong-shop'}}));
+  assert.deepEqual((await validateActiveFeedback(fakeClient({...tables,job_outcome_events:badOwner}),[correction])).rows,[]);
+  const legacyOwner=ledger.map(event=>({...event,service_jobs:{...event.service_jobs,shop_id:null}}));
+  assert.deepEqual((await validateActiveFeedback(fakeClient({...tables,job_outcome_events:legacyOwner}),[correction])).rows,[correction]);
+  const branch={...ledger.at(-1),fingerprint:'other-correction'};
+  assert.deepEqual((await validateActiveFeedback(fakeClient({...tables,job_outcome_events:[...ledger,branch]}),[correction])).rows,[]);
+  const missingSource={...correction,labels:{...correction.labels,confirmedRepairCase:{...correction.labels.confirmedRepairCase,sourceEventFingerprint:null}}};
+  assert.deepEqual((await validateActiveFeedback(client,[missingSource])).rows,[]);
+  const faults = fakeClient(tables);
+  const normal = faults.from;
+  faults.from = name=>name==='job_outcome_events' ? {select:()=>({in:()=>({limit:()=>({data:[ledger[0],ledger[1]],count:3,error:null})})})} : normal(name);
+  const truncated=await validateActiveFeedback(faults,[older]);
+  assert.deepEqual(truncated.rows,[]);
+  assert.equal(truncated.partial,true);
+  const partial=await new QuickAskRetriever(faults,noManual).ask({vehicle,query:'ac clutch'});
+  assert.equal(partial.confirmedRepairSampleSize,0);
+  assert.equal(partial.retrievalTelemetry.confirmedRepairs.authorityValidationPartial,true);
+  faults.from = name=>name==='job_outcome_events' ? {select:()=>({in:()=>({limit:()=>({data:null,error:{message:'private db detail'}})})})} : normal(name);
+  await assert.rejects(()=>validateActiveFeedback(faults,[older]),{code:'FEEDBACK_STORE_UNAVAILABLE',message:'Feedback authority storage unavailable'});
+  const coverage=await buildCommonVehicleCoverage({client:faults});
+  assert.equal(coverage.summary.verifiedRepairCases,0);
+  assert.equal(coverage.scanTelemetry.verifiedRepairCorpus.errorCode,'SCAN_FAILED');
 });

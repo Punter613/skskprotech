@@ -106,6 +106,8 @@ function repairText(example = {}) {
   const cause = causeFromExample(example);
   return [cause, typeof actual === 'string' ? actual : JSON.stringify(actual || {})].join(' ');
 }
+const { validateActiveFeedback } = require('../learning/active.feedback.projection');
+
 function activeTrustedExamples(rows = []) {
   const trusted = rows.filter(row => row.metadata?.trustedForTraining === true && row.labels?.confirmedRepairCase);
   const latestByJob = new Map();
@@ -384,7 +386,8 @@ class QuickAskRetriever {
 
     const qt = tokens(query);
     const queryDtcs = extractDtcs(query);
-    let matched = activeTrustedExamples(rows)
+    const authority = await validateActiveFeedback(this.client, rows);
+    let matched = activeTrustedExamples(authority.rows)
       .filter(row => vehicleMatches(vehicleFromExample(row), vehicle))
       .filter(row => norm(row.labels?.mechanicAssessment?.diagnosisCorrect) === 'correct')
       .map(row => ({ row, cause: causeFromExample(row), relevance: focusedRelevanceScore(repairText(row), qt, queryDtcs) }))
@@ -438,7 +441,7 @@ class QuickAskRetriever {
       sampleSize: total,
       priorConfirmedCases: deidentifyKnowledgeExamples(priorConfirmedCases),
       ranked: deidentifyKnowledgeExamples(ranked),
-      telemetry: scanTelemetry('feedback_examples', bounds, rows.length, scanLimitReached, 'database-json')
+      telemetry: { ...scanTelemetry('feedback_examples', bounds, rows.length, scanLimitReached, 'database-json'), authorityValidationPartial: authority.partial, resultsMayBePartial: scanLimitReached || authority.partial }
     };
   }
 
@@ -465,6 +468,7 @@ class QuickAskRetriever {
     if (repairs.telemetry.scanLimitReached) {
       warnings.unshift(`Confirmed-repair retrieval reached its ${repairs.telemetry.maxScan}-row vehicle-scoped scan bound; observed repair shares may be partial.`);
     }
+    if (repairs.telemetry.authorityValidationPartial) warnings.unshift('Confirmed-repair authority validation reached its bounded history scan; unproven outcomes are omitted and shares may be partial.');
     if (manual.error) warnings.unshift(`Repair & Diagnosis lookup unavailable: ${manual.error}`);
     if (!tokens(queryText).length) {
       warnings.unshift('No question or symptom text was provided; published and manual evidence are not ranked without a query.');

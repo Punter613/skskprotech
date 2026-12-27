@@ -13,6 +13,7 @@
 // and every aggregate read filters on it. Rows without it never match.
 
 const db = require('../../db');
+const { validateActiveFeedback } = require('./active.feedback.projection');
 
 class FeedbackSupabaseAdapter {
   constructor() {
@@ -46,21 +47,23 @@ class FeedbackSupabaseAdapter {
       teachingSignal: example.teachingSignal ?? null
     };
 
-    const { error } = await db.supabase
-      .from('feedback_examples')
-      .upsert({
-        id: example.id,
-        request_id: example.requestId || null,
-        mechanic_id: example.mechanicId || null,
-        weight: example.weight || 0,
-        labels,
-        metadata: example.metadata || {},
-        signals: example.signals || [],
-        stored_at: example.storedAt
-      }, { onConflict: 'id' });
+    try {
+      const { error } = await db.supabase
+        .from('feedback_examples')
+        .upsert({
+          id: example.id,
+          request_id: example.requestId || null,
+          mechanic_id: example.mechanicId || null,
+          weight: example.weight || 0,
+          labels,
+          metadata: example.metadata || {},
+          signals: example.signals || [],
+          stored_at: example.storedAt
+        }, { onConflict: 'id' });
 
-    if (error) {
-      console.warn('[FeedbackSupabaseAdapter] save failed (non-fatal):', error.message);
+      if (error) throw error;
+    } catch (_) {
+      throw Object.assign(new Error('Feedback store unavailable'), { code: 'FEEDBACK_STORE_UNAVAILABLE', statusCode: 503 });
     }
     return example;
   }
@@ -117,11 +120,13 @@ class FeedbackSupabaseAdapter {
       .limit(limit);
 
     if (error) {
-      console.warn('[FeedbackSupabaseAdapter] getExamples failed:', error.message);
+      console.warn('[FeedbackSupabaseAdapter] getExamples failed');
       return [];
     }
 
-    return (data || []).map(row => ({
+    const { rows: active } = await validateActiveFeedback(db.supabase, data || []);
+    const validIds = new Set(active.map(row => row.id));
+    return (data || []).filter(row => row.metadata?.trustedForTraining !== true || validIds.has(row.id)).map(row => ({
       id: row.id,
       requestId: row.request_id,
       mechanicId: row.mechanic_id,
