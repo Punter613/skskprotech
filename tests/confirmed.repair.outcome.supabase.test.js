@@ -36,6 +36,8 @@ function makeFakeSupabase() {
 
   let beforeRpc;
   let rpcFailure;
+  let feedbackFailure;
+  let beforeFeedback;
   const rpcCalls = [];
   function seedJob(jobId, payload) {
     serviceJobs.set(jobId, { status: payload.status, payload: { shopId: FIXTURE_SHOP, ...payload } });
@@ -109,8 +111,12 @@ function makeFakeSupabase() {
       if (table === 'job_outcome_events') {
         return {
           select: () => ({
+            in: (_col, ids) => ({ limit: () => {
+              const data = outcomeEvents.filter(r => ids.includes(r.job_id)).map(r => ({ ...r, verdict: r.outcome?.result, service_jobs: { shop_id: serviceJobs.get(r.job_id).payload.shopId, owner: serviceJobs.get(r.job_id).payload.shopId } }));
+              return { data, count: data.length, error: null };
+            } }),
             eq: (_col, jobId) => ({
-              order: () => ({ data: outcomeEvents.filter(r => r.job_id === jobId), error: null })
+              order: () => ({ data: outcomeEvents.filter(r => r.job_id === jobId).map(r => ({ ...r, service_jobs: { shop_id: serviceJobs.get(r.job_id).payload.shopId, owner: serviceJobs.get(r.job_id).payload.shopId } })), count: outcomeEvents.filter(r => r.job_id === jobId).length, error: null })
             })
           })
         };
@@ -157,7 +163,9 @@ function makeFakeSupabase() {
       }
       if (table === 'feedback_examples') {
         return {
-          upsert: (row) => {
+          upsert: async (row) => {
+            if (beforeFeedback) { const hook = beforeFeedback; beforeFeedback = undefined; await hook(); }
+            if (feedbackFailure) { const failure = feedbackFailure; feedbackFailure = undefined; if (failure.committed) feedbackExamples.set(row.id, row); return { error: failure.error }; }
             feedbackExamples.set(row.id, row);
             return { error: null };
           },
@@ -174,7 +182,7 @@ function makeFakeSupabase() {
     }
   };
 
-  return { client, seedJob, mutateStoredJob, rpcCalls, outcomeEvents, beforeNextRpc(fn) { beforeRpc = fn; }, failNextRpc(error) { rpcFailure = error; } };
+  return { client, seedJob, mutateStoredJob, rpcCalls, outcomeEvents, feedbackExamples, failNextFeedback(error, committed = false) { feedbackFailure = {error, committed}; }, beforeNextFeedback(fn) { beforeFeedback = fn; }, beforeNextRpc(fn) { beforeRpc = fn; }, failNextRpc(error) { rpcFailure = error; } };
 }
 
 function freshRequire(modulePath) {
@@ -194,6 +202,7 @@ async function withSupabaseBackedApp(fn) {
   dropCache('../src/services/job.outcome.events');
   dropCache('../src/core/learning/feedback.supabase.adapter');
   dropCache('../src/core/learning');
+  dropCache('../src/services/outcome.learning.projection');
   dropCache('../src/routes/jobs');
   dropCache('../src/routes/jobs.protected');
 
@@ -221,7 +230,8 @@ async function withSupabaseBackedApp(fn) {
     dropCache('../src/services/job.outcome.events');
     dropCache('../src/core/learning/feedback.supabase.adapter');
     dropCache('../src/core/learning');
-    dropCache('../src/routes/jobs');
+    dropCache('../src/services/outcome.learning.projection');
+  dropCache('../src/routes/jobs');
     dropCache('../src/routes/jobs.protected');
   }
 }
@@ -355,5 +365,100 @@ test('outcome HTTP writes deny a tenant reassigned after cache read; never expos
     assert.equal(outcomeEvents.length, 0);
     assert.equal(rpcCalls.length, 2);
     assert.ok(rpcCalls.every(call => call.fnName === 'record_job_outcome_event_v2'));
+  });
+});
+
+test('D27-01: rejected learning correction may not report ingestion or preserve old positive training evidence', async () => {
+  await withSupabaseBackedApp(async ({base,seedJob,failNextFeedback,feedbackExamples}) => {
+    const jobId='D27-01-REJECTED-PROJECTION';
+    const payload=verifiedJobPayload(jobId);
+    payload.vehicle={...payload.vehicle,identifier:'SHOPPRIVATE123'};
+    seedJob(jobId,payload);
+    assert.equal((await post(base,`/api/jobs/${jobId}/repair-completed`,{completedBy:'fixture'})).status,201);
+    const original=await post(base,`/api/jobs/${jobId}/outcome`,{result:'CORRECT',symptomResolved:true,recordedBy:'fixture'});
+    assert.equal(original.body.learningIngested,true);
+    failNextFeedback({message:'fixture projection rejection — simulated private detail'});
+    const corrected=await post(base,`/api/jobs/${jobId}/outcome`,{result:'WRONG',symptomResolved:false,recordedBy:'fixture',supersedesEventFingerprint:original.body.event.fingerprint});
+    const events=(await get(base,`/api/jobs/${jobId}/outcome-events`)).body.events;
+    const { feedbackLoop }=require('../src/core/learning');
+    const dataset=(await feedbackLoop.getTrainingDataset()).filter(e=>e.requestId===jobId);
+    console.log('D27_01_OBSERVED',JSON.stringify({http:corrected.status,learningIngested:corrected.body.learningIngested,latestOutcome:events.at(-1).outcome.result,storedExamples:feedbackExamples.size,datasetVerdict:dataset[0]?.mechanicAssessment?.diagnosisCorrect||null}));
+    assert.equal(corrected.status,201);
+    assert.equal(events.at(-1).outcome.result,'WRONG');
+    assert.equal(corrected.body.learningIngested,false);
+    assert.equal(dataset.length,0);
+    assert.equal(corrected.body.learningStatus,'PENDING');
+    assert.equal(JSON.stringify(corrected.body).includes('simulated private detail'),false);
+    // New adapter/loop instance, same durable store: no process-local retry state.
+    const Loop = require('../src/core/learning/mechanic.feedback.loop');
+    const Adapter = require('../src/core/learning/feedback.supabase.adapter');
+    const restarted = new Loop(new Adapter());
+    assert.equal((await restarted.getTrainingDataset()).length,0);
+    const scope = { sourceEventFingerprint: corrected.body.event.fingerprint };
+    seedJob('foreign-outcome', {...verifiedJobPayload('foreign-outcome'), shopId:'other-shop'});
+    assert.equal((await post(base, '/api/jobs/foreign-outcome/outcome-learning/reconcile',scope)).status,404);
+    assert.equal((await post(base, '/api/jobs/'+jobId+'/outcome-learning/reconcile',{})).status,400);
+    assert.equal((await post(base, '/api/jobs/'+jobId+'/outcome-learning/reconcile', { sourceEventFingerprint: original.body.event.fingerprint })).status,409);
+    const retry = await post(base, '/api/jobs/'+jobId+'/outcome-learning/reconcile',scope);
+    assert.equal(retry.status,200);
+    assert.equal(retry.body.learningStatus,'CURRENT');
+    assert.equal((await restarted.getTrainingDataset())[0].mechanicAssessment.diagnosisCorrect,'wrong');
+    assert.equal((await post(base, '/api/jobs/'+jobId+'/outcome-learning/reconcile',scope)).status,200);
+    assert.equal(feedbackExamples.size,2);
+    assert.ok([...feedbackExamples.values()].every(row=>!('identifier' in row.labels.vehicle)));
+    assert.equal((await get(base, '/api/jobs/'+jobId+'/outcome-events')).body.events.length,3);
+  });
+});
+
+test('D27-01: lost committed projection response is pending, retry is idempotent; rejected positive correction does not resurrect old negative', async () => {
+  await withSupabaseBackedApp(async ({base,seedJob,failNextFeedback,feedbackExamples}) => {
+    const id='D27-01-LOST-RESPONSE';
+    seedJob(id,verifiedJobPayload(id));
+    const path='/api/jobs/'+id;
+    assert.equal((await post(base,path+'/repair-completed',{completedBy:'fixture'})).status,201);
+    failNextFeedback({message:'lost response'},true);
+    const wrong=await post(base,path+'/outcome',{result:'WRONG',symptomResolved:false});
+    assert.equal(wrong.status,201);
+    assert.equal(wrong.body.learningStatus,'PENDING');
+    assert.equal(feedbackExamples.size,1);
+    const retry=await post(base,path+'/outcome-learning/reconcile',{sourceEventFingerprint:wrong.body.event.fingerprint});
+    assert.equal(retry.status,200);
+    assert.equal(feedbackExamples.size,1);
+    failNextFeedback({message:'rejected'});
+    const correct=await post(base,path+'/outcome',{result:'CORRECT',symptomResolved:true,supersedesEventFingerprint:wrong.body.event.fingerprint});
+    assert.equal(correct.status,201);
+    assert.equal(correct.body.learningStatus,'PENDING');
+    const {feedbackLoop}=require('../src/core/learning');
+    assert.equal((await feedbackLoop.getTrainingDataset()).length,0);
+    assert.equal((await post(base,path+'/outcome-learning/reconcile',{sourceEventFingerprint:correct.body.event.fingerprint})).status,200);
+    assert.equal((await feedbackLoop.getTrainingDataset())[0].mechanicAssessment.diagnosisCorrect,'correct');
+    assert.equal(feedbackExamples.size,2);
+  });
+});
+
+test('D27-01: late older projection cannot overtake a newer correction', async () => {
+  await withSupabaseBackedApp(async ({base,seedJob,beforeNextFeedback,feedbackExamples,outcomeEvents}) => {
+    const id='D27-01-CONCURRENT'; const path='/api/jobs/'+id;
+    seedJob(id,verifiedJobPayload(id));
+    assert.equal((await post(base,path+'/repair-completed',{completedBy:'fixture'})).status,201);
+    let enter, release;
+    const entered=new Promise(resolve=>{enter=resolve;});
+    const deferred=new Promise(resolve=>{release=resolve;});
+    beforeNextFeedback(async()=>{enter(); await deferred;});
+    const original=post(base,path+'/outcome',{result:'CORRECT',symptomResolved:true});
+    try {
+      await entered;
+      const fingerprint=outcomeEvents.at(-1).fingerprint;
+      const corrected=await post(base,path+'/outcome',{result:'WRONG',symptomResolved:false,supersedesEventFingerprint:fingerprint});
+      assert.equal(corrected.status,201);
+      assert.equal(corrected.body.learningStatus,'CURRENT');
+    } finally { release(); }
+    const old=await original;
+    assert.equal(old.status,201);
+    assert.equal(old.body.learningIngested,false);
+    assert.equal(old.body.learningStatus,'SUPERSEDED');
+    assert.equal(feedbackExamples.size,2);
+    const {feedbackLoop}=require('../src/core/learning');
+    assert.equal((await feedbackLoop.getTrainingDataset())[0].mechanicAssessment.diagnosisCorrect,'wrong');
   });
 });

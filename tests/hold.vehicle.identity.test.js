@@ -73,8 +73,10 @@ test('identifier: parsed, normalized, rejected when malformed, and never sent to
   assert.equal(validateDiagnoseInput({ vehicle: { make: 'Ford', identifier: 'abc 1234' }, symptoms: ['noise'] }), null);
 
   const jobsSource = require('node:fs').readFileSync(require.resolve('../src/routes/jobs'), 'utf8');
-  assert.match(jobsSource, /vehicleWithoutIdentifier\(job\.vehicle\)/, 'learning ingestion strips the identifier');
-  assert.doesNotMatch(jobsSource, /vehicle: job\.vehicle,/);
+  const projectionSource = require('node:fs').readFileSync(require.resolve('../src/services/outcome.learning.projection'), 'utf8');
+  assert.match(jobsSource, /projectActiveOutcome\(req\.params\.id, req\.shopId, event\.fingerprint\)/);
+  assert.match(projectionSource, /vehicleWithoutIdentifier\(job\.vehicle\)/, 'learning ingestion strips the identifier');
+  assert.doesNotMatch(jobsSource + projectionSource, /vehicle: job\.vehicle,/);
 });
 
 test('identifier is redacted from observability payloads', () => {

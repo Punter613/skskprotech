@@ -54,7 +54,7 @@ async function main() {
     const base = await listen(appServer);
     const jobId = 'DB013-NATIVE-HTTP';
     const job = { ...verifiedJobPayload(jobId), shopId:'shop-a', revision:4 };
-    let reply = await supabase.from('service_jobs').insert({ job_id:jobId,status:job.status,payload:job });
+    let reply = await supabase.from('service_jobs').insert({ job_id:jobId,shop_id:job.shopId,status:job.status,payload:job });
     assert.equal(reply.error,null,JSON.stringify(reply.error));
     async function call(path,body,key=keys.a) {
       const response = await fetch(base+'/api/jobs/'+jobId+path, {
@@ -107,6 +107,17 @@ async function main() {
     const correction=await call('/outcome',{result:'correct',symptomResolved:true,recordedBy:'fixture',supersedesEventFingerprint:outcome.body.event.fingerprint});
     assert.equal(correction.status,201,JSON.stringify(correction.body));
     assert.equal(correction.body.learningIngested,true,JSON.stringify(correction.body));
+    const { validateActiveFeedback } = require('../src/core/learning/active.feedback.projection');
+    const stored = await supabase.from('feedback_examples').select('id,request_id,labels,metadata').eq('request_id',jobId);
+    assert.equal(stored.error,null);
+    const checked = await validateActiveFeedback(supabase,stored.data);
+    assert.equal(checked.rows.length,1);
+    assert.equal(checked.rows[0].labels.confirmedRepairCase.sourceEventFingerprint,correction.body.event.fingerprint);
+    const retry = await call('/outcome-learning/reconcile',{sourceEventFingerprint:correction.body.event.fingerprint});
+    assert.equal(retry.status,200,JSON.stringify(retry.body));
+    assert.equal((await call('/outcome-learning/reconcile',{sourceEventFingerprint:outcome.body.event.fingerprint})).status,409);
+    assert.equal((await call('/outcome-learning/reconcile',{sourceEventFingerprint:correction.body.event.fingerprint},keys.b)).status,404);
+    assert.equal((await supabase.from('feedback_examples').select('id').eq('request_id',jobId)).data.length,2);
     invalidateJobCache(jobId,'shop-a');
     const readback=await call('',undefined);
     assert.equal(readback.body.job.revision,8);

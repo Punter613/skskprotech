@@ -230,6 +230,9 @@ class BoundedQuickAskRetriever extends QuickAskRetriever {
     if (repairs.telemetry.scanLimitReached) {
       warnings.unshift(`Confirmed-repair retrieval reached its ${repairs.telemetry.maxScan}-row vehicle-scoped scan bound; observed repair shares may be partial.`);
     }
+    if (repairs.telemetry.authorityValidationPartial) {
+      warnings.unshift('Confirmed-repair authority validation reached its bounded history scan; unproven outcomes are omitted and shares may be partial.');
+    }
     if (repairs.telemetry.timedOut) {
       warnings.unshift(`Confirmed-repair history exceeded its ${this.sourceBudgets.confirmedRepairsMs}ms retrieval budget; those results are temporarily omitted.`);
     }

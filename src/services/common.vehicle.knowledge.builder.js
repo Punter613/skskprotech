@@ -250,18 +250,28 @@ async function scanTable(client, table, select, maxScan) {
   }
 }
 
+const { validateActiveFeedback } = require('../core/learning/active.feedback.projection');
+
 async function buildCommonVehicleCoverage(options = {}) {
   const client = options.client === undefined ? defaultSupabase : options.client;
   const [tsbResult, repairResult] = await Promise.all([
     scanTable(client, 'vehicle_tsb_corpus', 'id,year,make,model,title,bulletin_number,group_name,subject,source,source_url', MAX_TSB_SCAN),
     scanTable(client, 'feedback_examples', 'id,request_id,stored_at,metadata,labels', MAX_REPAIR_SCAN)
   ]);
+  let authority = { rows: [], partial: false };
+  if (!repairResult.error) {
+    try {
+      authority = await validateActiveFeedback(client, repairResult.rows);
+    } catch (_) {
+      repairResult.error = SCAN_ERRORS.SCAN_FAILED;
+    }
+  }
   const snapshot = buildCoverageSnapshot({
     tsbRows: tsbResult.rows,
-    repairRows: repairResult.rows,
+    repairRows: authority.rows,
     scanTelemetry: {
       vehicleTsbCorpus: { rowsScanned: tsbResult.scanned, maxScan: MAX_TSB_SCAN, scanLimitReached: tsbResult.scanLimitReached, error: tsbResult.error?.message, errorCode: tsbResult.error?.code },
-      verifiedRepairCorpus: { rowsScanned: repairResult.scanned, maxScan: MAX_REPAIR_SCAN, scanLimitReached: repairResult.scanLimitReached, error: repairResult.error?.message, errorCode: repairResult.error?.code }
+      verifiedRepairCorpus: { rowsScanned: repairResult.scanned, maxScan: MAX_REPAIR_SCAN, scanLimitReached: repairResult.scanLimitReached, authorityValidationPartial: authority.partial, error: repairResult.error?.message, errorCode: repairResult.error?.code }
     }
   });
   return snapshot;

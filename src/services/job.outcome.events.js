@@ -152,18 +152,17 @@ async function recordOutcomeEvent(event, shopId = '', expectedRevision) {
   return { row: event, event };
 }
 
-async function getJobOutcomeEvents(jobId, shopId = '') {
+async function getJobOutcomeEvents(jobId, shopId = '', { complete = false } = {}) {
   // S9: a storage outage throws PERSISTENCE_READ_FAILED; it never reads as
   // "no events" (an empty history) or leaks database detail to the client.
-  const ownedJob = await getJob(jobId, shopId, { strict: true });
+  const ownedJob = await getJob(jobId, shopId, { strict: true, fresh: complete });
   if (!ownedJob) return [];
   if (supabase) {
-    const { data, error } = await supabase
-      .from('job_outcome_events')
-      .select('*')
-      .eq('job_id', jobId)
-      .order('recorded_at', { ascending: true });
-    if (error) {
+    const query = supabase.from('job_outcome_events')
+      .select(complete ? '*,service_jobs!inner(shop_id,owner:payload->>shopId)' : '*', complete ? { count: 'exact' } : undefined)
+      .eq('job_id', jobId);
+    const { data, error, count } = await query.order('recorded_at', { ascending: true });
+    if (error || (complete && (!Array.isArray(data) || count !== data.length || data.some(row => row.service_jobs?.owner !== shopId || (row.service_jobs.shop_id !== null && row.service_jobs.shop_id !== shopId))))) {
       console.warn('[JobOutcomeEvents] outcome event read failed');
       const readError = new Error('Outcome event storage is unavailable');
       readError.code = 'PERSISTENCE_READ_FAILED';

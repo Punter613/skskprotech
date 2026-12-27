@@ -13,10 +13,9 @@ const {
 const { publicDtcEvidence, summarizeDtcProvenance } = require('../core/evidence/dtc.provenance');
 const {
   buildRepairCompletedEvent,
-  buildOutcomeEvent,
-  buildConfirmedRepairCase,
-  deriveActiveOutcomeEvent
+  buildOutcomeEvent
 } = require('../core/evidence/confirmed.repair.case');
+const { projectActiveOutcome } = require('../services/outcome.learning.projection');
 const { recordOutcomeEvent, getJobOutcomeEvents, outcomeRevision } = require('../services/job.outcome.events');
 const { isStorageUnavailable, sendStorageUnavailable } = require('./storage.unavailable');
 const { safetyHoldStatus, clearSafetyHold, setClearanceCode, resetClearanceCode, clearanceCodeStatus } = require('../services/hold.clearance');
@@ -280,42 +279,40 @@ router.post('/:id/outcome', async (req, res) => {
       supersedesEventFingerprint
     });
     await recordOutcomeEvent(event, req.shopId, outcomeRevision(job));
-    const updated = await getJob(req.params.id, req.shopId);
-
-    let learningIngested = false;
-    let learningError = null;
+    // Once the authoritative RPC succeeds, projection failure does not undo it
+    // or turn an acknowledged outcome into a request to record it again.
+    let learning;
     try {
-      const allEvents = await getJobOutcomeEvents(req.params.id, req.shopId);
-      const activeOutcome = deriveActiveOutcomeEvent(allEvents);
-      if (activeOutcome && activeOutcome.fingerprint === event.fingerprint) {
-        const confirmedRepairCase = buildConfirmedRepairCase(job, allEvents);
-        const { feedbackLoop } = require('../core/learning');
-        await feedbackLoop.recordConfirmedOutcome({
-          confirmedRepairCase,
-          aiRecommendation: job.diagnosis?.result || null,
-          // Stride H1: the shop vehicle identifier never enters the learning corpus.
-          vehicle: require('../services/vehicle.identifier').vehicleWithoutIdentifier(job.vehicle),
-          mechanicId: recordedBy || null,
-          shopId: req.shopId
-        });
-        learningIngested = true;
-      }
-    } catch (learningErr) {
-      learningError = learningErr.message;
-      console.warn(`[jobs] outcome recorded for ${req.params.id} but learning-corpus ingestion failed:`, learningErr.message);
+      learning = await projectActiveOutcome(req.params.id, req.shopId, event.fingerprint);
+    } catch (_) {
+      learning = { learningIngested: false, learningStatus: 'PENDING', learningError: 'Learning projection unavailable; retry reconciliation for the current outcome.' };
     }
 
     return res.status(201).json({
       success: true,
       jobId: req.params.id,
-      status: updated?.status || 'OUTCOME_CONFIRMED',
+      status: 'OUTCOME_CONFIRMED',
       event,
-      learningIngested,
-      ...(learningError ? { learningError } : {})
+      ...learning
     });
   } catch (err) {
     if (isStorageUnavailable(err)) return sendStorageUnavailable(res, err, { jobId: req.params.id });
     return res.status(err.statusCode || 409).json({ success: false, error: err.message, jobId: req.params.id, ...(err.code ? { code: err.code } : {}) });
+  }
+});
+
+router.post('/:id/outcome-learning/reconcile', async (req, res) => {
+  const fingerprint = req.body?.sourceEventFingerprint;
+  if (typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/i.test(fingerprint)) {
+    return res.status(400).json({ success: false, error: 'Exact sourceEventFingerprint required' });
+  }
+  try {
+    const learning = await projectActiveOutcome(req.params.id, req.shopId, fingerprint);
+    const status = { CURRENT: 200, SUPERSEDED: 409, NOT_FOUND: 404, PENDING: 503 }[learning.learningStatus];
+    return res.status(status).json({ success: status === 200, jobId: req.params.id, ...learning });
+  } catch (err) {
+    if (isStorageUnavailable(err)) return sendStorageUnavailable(res, err, { jobId: req.params.id });
+    return res.status(503).json({ success: false, learningIngested: false, learningStatus: 'PENDING' });
   }
 });
 
