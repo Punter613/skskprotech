@@ -212,6 +212,18 @@ function clearanceInForce(job) {
   return last && Number.isFinite(Date.parse(last.clearedAt || '')) ? last : null;
 }
 
+// S2-06: hazard text typed into a recorded test's confirmedFault, units or
+// name holds like result and notes. A name phrased as a procedure or a
+// question ("Verify whether the pedal sinks", "Check for smoke?") or carrying
+// server-authored warning text is a prompt, not an observation, and is not
+// scanned; every other field always is.
+const procedureName = /^\s*(?:verify|check|test|inspect|confirm|measure|look|evaluate|perform|assess|determine|monitor|scan|whether|if|does|do|is|are|can|could|try|see|arrange|record|compare|observe|attempt|with)\b|\?|\bdo not drive\b|^\s*reported\b/i;
+function recordedTestObservations(t) {
+  if (!t || typeof t !== 'object') return [];
+  const name = typeof t.name === 'string' && !procedureName.test(t.name) ? t.name : '';
+  return [t.result, t.notes].filter(Boolean)
+    .concat([t.confirmedFault, t.units, name].filter(value => typeof value === 'string' && value.trim()));
+}
 function lockReassessmentSafety(job, candidate, previous = job.diagnosis?.result || {}) {
   // After an audited clearance of the current hold, only evidence recorded
   // after that clearance can re-hold. The cleared hold and the intake
@@ -231,7 +243,7 @@ function lockReassessmentSafety(job, candidate, previous = job.diagnosis?.result
     previous = {};
   }
   const observations = ['symptoms','customerStates','mechanicNotices','notes'].flatMap(k => Array.isArray(intake[k]) ? intake[k] : [])
-    .concat(tests.flatMap(t => [t?.result, t?.notes].filter(Boolean)));
+    .concat(tests.flatMap(recordedTestObservations));
   const detected = detectCriticalSafety(observations);
   if (!detected.triggered && !hasPersistedSafetyHold(previous)) return candidate;
   const critical = criticalSafetyResult(detected, summarizeDtcProvenance(jobDtcEvidence(job)));

@@ -1,0 +1,48 @@
+# Public HK-02 benign corpus (PR C). No non-comment line may hold DO NOT
+# DRIVE. Includes scoped denials and routine maintenance talk.
+# Escapes: \uXXXX is a Unicode code point and \t is a tab.
+# --- denials of the hazard itself
+brakes are not failing, just a squeak
+the brakes aren't going out, they feel firm
+no smoke from anywhere
+never lost steering, just a pull to the right
+there was no fire and no flames
+the steering is not locked
+brakes didn't fail, the pedal is firm
+no fuel leak under the truck
+airbags did not deploy, it was only a light tap
+battery is not swollen, it just tested weak
+it does not roll in park, it holds fine
+customer denies any brake failure
+smoke from the hood was ruled out
+no exposed cords on any tire
+the tires are not down to the cords yet
+# --- maintenance and routine talk
+oil change and tire rotation due next week
+customer wants new wiper blades
+front brake pads are at 4 mm, quote replacement soon
+brakes squeak a little in the morning when it is damp
+the car breaks down every winter when the battery is cold
+need a new serpentine belt, it squeals on startup
+replace the cabin air filter
+the timing belt is due at 100k
+alignment check, it pulls slightly left
+the steering is a little stiff on cold mornings and loosens up
+tires are getting low on tread, maybe 4/32
+battery is five years old, test it
+coolant flush requested
+the power cord for the dash cam is showing through the trim
+smells like gas right after filling up at the station
+check engine light is on steady, no flashing
+transmission fluid service and filter
+the car won't stop beeping when the door is open
+I can't stop the squeal from the belt
+customer couldn't stop by until friday to drop it off
+we can't stop the car from pulling slightly on the crown of the road
+car will not stop making a rattling noise over bumps
+ac blows warm, recharge requested
+the brake light bulb is out on the passenger side
+the radio does not work and the clock resets
+the steering wheel cover is worn
+my break was only 30 minutes so I dropped the car off
+gas cap is loose and the light came on

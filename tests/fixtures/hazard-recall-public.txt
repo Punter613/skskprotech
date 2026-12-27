@@ -1,0 +1,105 @@
+# Public HK-02 hazard recall corpus (PR C). Every non-comment line must hold
+# DO NOT DRIVE. Written for CI; independent of any private scoring set.
+# Escapes: \uXXXX is a Unicode code point and \t is a tab.
+# --- brakes: plain and contraction forms
+the brakes weren't grabbing at all on the highway
+my brakes aren't doing anything when I push the pedal
+brakes didn't respond coming down the hill
+the brakes won't slow the van down anymore
+brakes couldn't stop the trailer on the grade
+brakes quit on me this afternoon
+the brakes just died pulling into the lot
+rear brakes are completely gone
+brakes are not stopping the car like they should
+the brakes have not been working since yesterday
+customer says brakes no longer stop the truck
+the brakes gave way at the bottom of the ramp
+the truck wouldn't stop at the end of the driveway
+the car isn't stopping when I press the brake
+it won't stop even with the pedal all the way down
+i couldn't get it to stop before the intersection
+we can't stop the car once it gets going
+there is barely any stopping power left
+lost all braking on the exit ramp
+zero stopping power after the car wash
+brake pedal feels like mush this morning
+the pedal felt like nothing and I rolled into the curb
+the brake pedal sank slowly while waiting at the light and the radio does not work
+the left rear brake hose burst on the way in
+it wouldn't stop at the stop sign and slid into the crosswalk
+# --- brakes: typos
+breaks went out on the way to work
+my breaks dont stop the car
+the brkaes are not working right now
+brakse failed going downhill
+customer reports break pedal goes to the floor
+the breaks quit completely
+# --- steering
+steering isn't responding when I turn the wheel
+the steering wouldn't turn at highway speed
+steering went out on the interstate
+the steering wheel suddenly got really hard to turn
+all of a sudden the steering is very heavy
+steering became stiff out of nowhere on the freeway
+i could barely turn the wheel to make the corner
+the steering wheel froze while I was driving
+lost all steering control on the curve
+stearing quit working in the parking garage
+the steeing does not respond at all
+the steering locked up mid turn
+# --- fire and smoke
+the truck's on fire in the driveway
+it's on fire under the hood right now
+smoke is pouring out from under the hood
+smoke billowing from the engine bay
+there is smoke coming from underneath the car
+the motor is smoking really badly
+flames shooting from the wheel well
+the dashboard burst into flames
+smoke started filling the cabin while driving
+the engine is on fire and the coolant is not low
+# --- exposed tire structure
+the front tire is down to the cords
+tread is worn through to the steel belts
+the rear tyre has exposed wires on the inside edge
+exposed cords on the left rear tire
+steel wires poking out of the sidewall
+right front tire showing steel on the shoulder
+# --- airbag deployment
+the airbags went off when I hit the pole
+air bag deployed in a fender bender this morning
+both front airbags exploded after the collision
+the driver airbag is hanging out of the wheel
+# --- battery
+the battery is smoking under the hood
+battery is swollen and cracked
+the battery case is melting
+there is smoke coming from the battery
+car battery is hissing and very hot to the touch
+noticed a bulging battery this morning
+# --- transmission will not hold park
+transmission won't hold in park on a hill
+the car rolls even when it's in park
+the shifter doesn't stay in park anymore
+it slipped out of park and rolled into the garage door
+it's in park but it still creeps forward
+# --- fuel
+fuel is spraying from the engine bay
+gas gushing out from the rear of the truck
+diesel pouring out onto the driveway
+gasoline squirting from the fuel rail
+fuel spewing everywhere when it starts
+# --- whitespace and invisible characters
+brakes\u00a0quit on the highway
+the\tsteering\tlocked\tup
+engine is on\u2009fire
+brakes\u2060failed this morning
+the brakes f\u200bailed on the ramp
+smoke from the hood\u00a0 \u00a0right now
+\ufeffno brakes at all
+# --- Unicode width and lookalike letters
+ｓｍｏｋｅ coming from the engine
+the br\u0430kes failed at the light
+steering l\u043ecked up on the bridge
+the car is on f\u0456re
+the brakes won\u2019t stop the car
