@@ -4,7 +4,8 @@
 
 const { supabase: defaultSupabase } = require('../../db');
 const { scrapeLEMONManuals } = require('../../services/lemon');
-const { buildCanonicalSearchTerms, extractCanonicalProfile, extractDtcs, normalizeText } = require('../automotive.normalization');
+const { buildCanonicalSearchTerms, extractCanonicalProfile, extractDtcs, classifyManualSection } = require('../automotive.normalization');
+const { manualPageIdentity, manualVehicleApplicability } = require('./manual.reference.applicability');
 const { deidentifyKnowledgeExamples, deidentifyQuickAskResult } = require('./deidentify');
 
 const STOP = new Set(['the','a','an','and','or','of','to','in','on','for','with','is','it','this','that','what','would','could','cause','causes','issue','issues','problem','problems','most','common']);
@@ -170,92 +171,71 @@ function scanTelemetry(source, bounds, rowsScanned, scanLimitReached, vehicleFil
   };
 }
 
+// Only source text and independently matched anchors can admit a reference.
+// Scraper scores, generated keywords and derived facts are navigation hints.
 function manualFocusScore(item = {}, query = '') {
-  const { profile: queryProfile } = buildCanonicalSearchTerms({}, { query, symptoms: query });
-  const meta = item.meta || {};
+  const denied = { eligible: false, score: 0, matchedKeywords: [], matchedComponents: [] };
+  const page = manualPageIdentity(item.url);
+  if (!page || isManualContainerItem(item)) return denied;
+  const title = cleanEvidenceText(item.title, 180).split(/\s+—\s+/)[0];
+  const headings = cleanEvidenceText(item.meta?.headings, 220).replace(/\bRepair and Diagnosis\b/gi, '');
+  const snippet = cleanEvidenceText(item.meta?.snippet, 420);
+  if (!snippet || LEMON_SHELL.test(snippet) || /\b(?:table of contents|dtc index|dtc list|all dtcs|trouble code index|trouble code list)\b/i.test(title)) return denied;
+  const { profile: wanted } = buildCanonicalSearchTerms({}, { query, symptoms: query });
+  const identity = extractCanonicalProfile({ title, headings: [headings], url: page.section.join(' ') });
+  const body = extractCanonicalProfile({ bodyText: snippet });
+  const overlap = (key) => wanted[key].filter(value => identity[key].includes(value) && body[key].includes(value));
+  const codes = overlap('dtcs');
+  const components = overlap('components');
+  const sounds = overlap('sounds');
+  const conditions = overlap('conditions');
+  const systems = overlap('systems');
 
-  // Whole-manual and root pages contain almost every keyword somewhere. They are
-  // navigation containers, not focused mechanic answers.
-  if (isManualContainerItem(item)) {
-    return { eligible: false, score: 0, matchedKeywords: [], matchedComponents: [] };
-  }
+  // A matching parent/category alone never proves that its child page answers
+  // the question. Require matching anchors in the returned excerpt as well.
+  if (wanted.dtcs.length && !codes.length) return denied;
+  if (wanted.components.length && !components.length) return denied;
+  if (wanted.systems.length && !systems.length) return denied;
+  if (!codes.length && !components.length && !sounds.length && !conditions.length) return denied;
+  // An operating condition without a component, code, symptom sound or system
+  // is too broad (e.g. "hot") to establish question relevance.
+  if (!codes.length && !components.length && !sounds.length && !systems.length) return denied;
 
-  const itemProfile = extractCanonicalProfile({
-    title: item.title,
-    headings: [meta.headings],
-    url: item.url,
-    bodyText: [meta.snippet, meta.matchedKeywords, meta.facts].filter(Boolean).join(' ')
-  });
-  const highSignalProfile = extractCanonicalProfile({
-    title: item.title,
-    headings: [meta.headings],
-    url: item.url
-  });
+  // Respect explicit mechanic intent using the focused section identity, not the
+  // generic "Repair and Diagnosis" parent or a crawler's derived section label.
+  const section = classifyManualSection({ title, headings: [headings, page.section.at(-1)], bodyText: snippet });
+  const intent = /\b(?:torque|specifications?|specs?)\b/i.test(query) ? 'SPEC'
+    : /\b(?:replace|replacement|remove|removal|install|installation|overhaul)\b/i.test(query) ? 'REPAIR'
+    : /\b(?:test|testing|diagnose|diagnosis|troubleshoot|inspection|inspect|verify)\b/i.test(query) ? 'TEST_OR_DIAGNOSIS'
+    : null;
+  if (wanted.dtcs.length && !intent && !['TEST', 'DIAGNOSIS'].includes(section)) return denied;
+  if (intent && (intent === 'TEST_OR_DIAGNOSIS' ? !['TEST', 'DIAGNOSIS'].includes(section) : section !== intent)) return denied;
 
-  const queryComponents = queryProfile.components || [];
-  const querySounds = queryProfile.sounds || [];
-  const queryConditions = queryProfile.conditions || [];
-  const queryDtcs = queryProfile.dtcs || [];
-
-  const highSignal = normalizeText([item.title, meta.headings, item.url].filter(Boolean).join(' '));
-  const highSignalComponents = new Set(highSignalProfile.components || []);
-  const matchedComponents = queryComponents.filter(component =>
-    highSignalComponents.has(component) || highSignal.includes(normalizeText(component))
-  );
-  const matchedHighSignalSounds = querySounds.filter(value => (highSignalProfile.sounds || []).includes(value));
-  const matchedHighSignalConditions = queryConditions.filter(value => (highSignalProfile.conditions || []).includes(value));
-  const matchedSystems = (queryProfile.systems || []).filter(value => (itemProfile.systems || []).includes(value));
-  const matchedDtcs = queryDtcs.filter(value => (itemProfile.dtcs || []).includes(value));
-
-  // Exact component intent must be present in the page's title/heading/path.
-  if (queryComponents.length && !matchedComponents.length) {
-    return { eligible: false, score: 0, matchedKeywords: [], matchedComponents: [] };
-  }
-
-  // For symptom/condition-driven questions without an explicit component or DTC,
-  // system overlap is only a crawl/navigation hint. The visible reference must
-  // carry the symptom/condition in its high-signal page identity.
-  const symptomDriven = !queryComponents.length && !queryDtcs.length && (querySounds.length || queryConditions.length);
-  if (symptomDriven && !matchedHighSignalSounds.length && !matchedHighSignalConditions.length) {
-    return { eligible: false, score: 0, matchedKeywords: [], matchedComponents: [] };
-  }
-
-  const scraperScore = Math.max(0, Math.min(25, Number(meta.relevanceScore || 0) / 4));
-  const score =
-    matchedDtcs.length * 120 +
-    matchedComponents.length * 100 +
-    matchedHighSignalSounds.length * 25 +
-    matchedHighSignalConditions.length * 20 +
-    matchedSystems.length * 5 +
-    scraperScore;
-
+  const matchedKeywords = [...new Set([...codes, ...components, ...sounds, ...conditions, ...systems])];
   return {
-    eligible: score > 0,
-    score,
-    matchedComponents,
-    matchedKeywords: [...new Set([
-      ...matchedDtcs,
-      ...matchedComponents,
-      ...matchedHighSignalSounds,
-      ...matchedHighSignalConditions,
-      ...matchedSystems
-    ])]
+    eligible: true,
+    score: codes.length * 120 + components.length * 100 + sounds.length * 25 + conditions.length * 20 + systems.length * 5,
+    matchedComponents: components,
+    matchedKeywords,
+    relevanceExplanation: 'Source section and excerpt match: ' + matchedKeywords.join(', ') +
+      (intent ? '; section matches requested ' + (intent === 'TEST_OR_DIAGNOSIS' ? 'test/diagnosis' : intent.toLowerCase()) : '') + '.'
   };
 }
 
-function normalizeManualItem(item = {}, source = 'LEMON_MANUALS', focus = null) {
+function normalizeManualItem(item, page, focus, applicability) {
   const meta = item.meta || {};
   return {
     title: cleanEvidenceText(item.title || 'Repair & Diagnosis reference', 180),
-    url: clean(item.url),
-    source: clean(source || 'LEMON_MANUALS'),
+    url: page.url,
+    source: page.source,
     headings: cleanEvidenceText(meta.headings, 220),
     snippet: cleanEvidenceText(meta.snippet, 420),
-    matchedKeywords: cleanEvidenceText(
-      focus?.matchedKeywords?.length ? focus.matchedKeywords.join(', ') : meta.matchedKeywords,
-      180
-    ),
-    evidenceType: 'REPAIR_DIAGNOSIS'
+    matchedKeywords: cleanEvidenceText(focus.matchedKeywords.join(', '), 180),
+    relevanceExplanation: cleanEvidenceText(focus.relevanceExplanation, 420),
+    applicability,
+    evidenceType: 'REPAIR_DIAGNOSIS',
+    verifiesCurrentFault: false,
+    authorizesRepair: false
   };
 }
 
@@ -322,7 +302,7 @@ class QuickAskRetriever {
     };
   }
 
-  async _manualEvidence(vehicle, query, limit) {
+  async _manualEvidence(vehicle, query, limit, manualQuery = query) {
     const qt = tokens(query);
     if (!this.manualProvider || !qt.length) return { references: [], source: null, fromCache: false, error: null };
     try {
@@ -332,9 +312,12 @@ class QuickAskRetriever {
       const best = new Map();
       for (const item of manual?.items || []) {
         if (isTsbManualItem(item)) continue;
-        const focus = manualFocusScore(item, query);
+        const page = manualPageIdentity(item.url);
+        const applicability = manualVehicleApplicability(page, vehicle);
+        if (!applicability) continue;
+        const focus = manualFocusScore(item, manualQuery);
         if (!focus.eligible) continue;
-        const ref = normalizeManualItem(item, source, focus);
+        const ref = normalizeManualItem(item, page, focus, applicability);
         // The same factory page is often reachable through both a direct component
         // path and a category/subtree path. Prefer the best-focused copy by title.
         const key = norm(ref.title) || norm(ref.url);

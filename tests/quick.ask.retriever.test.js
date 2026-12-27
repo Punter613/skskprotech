@@ -258,7 +258,7 @@ test('Quick Ask returns relevant Repair and Diagnosis references separately', as
   });
 
   const out = await new QuickAskRetriever(client, manualProvider).ask({
-    vehicle: { year: 2008, make: 'Kia', model: 'Sorento', engine: 'V6-3.8L' },
+    vehicle: { year: 2008, make: 'Kia', model: 'Sorento', engine: 'V6-3.8L', drivetrain: '4WD' },
     query: 'ac clutch'
   });
 

@@ -60,6 +60,8 @@ router.post('/', async (req, res) => {
     const result = await new BoundedQuickAskRetriever().ask({
       vehicle: resolved.vehicle,
       query: intent.searchQuery,
+      // DTC-expanded vocabulary is for retrieval, not the mechanic's manual intent.
+      manualQuery: intent.originalQuery,
       limit
     });
 

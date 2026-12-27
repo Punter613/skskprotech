@@ -111,7 +111,7 @@ class BoundedQuickAskRetriever extends QuickAskRetriever {
     return deidentifyKnowledgeExamples(result.value?.priorConfirmedCases || []);
   }
 
-  async ask({ vehicle = {}, query = '', limit = 5 } = {}) {
+  async ask({ vehicle = {}, query = '', manualQuery = query, limit = 5 } = {}) {
     const capped = Math.min(10, Math.max(1, Number(limit) || 5));
     const make = String(vehicle.make || '').trim();
     const model = String(vehicle.model || '').trim();
@@ -137,7 +137,7 @@ class BoundedQuickAskRetriever extends QuickAskRetriever {
       manualEnabled
         ? settleWithin(
           'Repair & Diagnosis manual retrieval',
-          () => this._manualEvidence(vehicle, queryText, capped),
+          () => this._manualEvidence(vehicle, queryText, capped, String(manualQuery || '').trim()),
           this.sourceBudgets.manualMs,
           elapsedMs => ({
             references: [],

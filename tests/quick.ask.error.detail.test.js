@@ -104,3 +104,58 @@ test('#209: decoded or complete entered identity continues through grounded Ask 
     assert.equal(inputs[1].vehicle.model, 'Sorento');
   });
 });
+
+test('issue 213: real HTTP route uses original manual intent with expanded DTC search and keeps citation boundary', async () => {
+  const { BoundedQuickAskRetriever } = require('../src/core/knowledge/quick.ask.bounded');
+  const root = 'https://lemon-manuals.la/Kia/2008/Sorento%204WD%20V6-3.8L/Repair%20and%20Diagnosis/Engine/';
+  const vehicle = { year: 2008, make: 'Kia', model: 'Sorento', engine: 'V6-3.8L', drivetrain: '4WD' };
+  const observed = [];
+  const provider = async (_, input) => {
+    observed.push(input.query);
+    return { source: 'LEMON_MANUALS', items: [
+      { title: 'P0300 Diagnosis', url: root + 'P0300/Diagnosis/', meta: { snippet: 'P0300 misfire diagnosis and testing.' } },
+      { title: 'P0300 Replacement', url: root + 'P0300/Replacement/', meta: { snippet: 'P0300 replacement instructions.' } },
+      { title: 'Other vehicle diagnosis', url: root.replace('3.8L', '3.3L') + 'P0300/Diagnosis/', meta: { snippet: 'P0300 misfire diagnosis.' } }
+    ] };
+  };
+  class FixtureRetriever extends BoundedQuickAskRetriever {
+    constructor() { super(null, provider); }
+  }
+  const prior = process.env.SKSK_LEMON_SOURCE_ENABLED;
+  try {
+    process.env.SKSK_LEMON_SOURCE_ENABLED = 'true'; // synthetic provider only
+    await withRoute({
+      '../src/core/knowledge/quick.ask.bounded': { BoundedQuickAskRetriever: FixtureRetriever },
+      '../src/services/vin': { decodeVinNhtsa: async () => ({
+        year: '2008', make: 'Kia', model: 'Sorento', engine: '3.8L', engineCylinders: '6',
+        engineConfiguration: 'V-Shaped', driveType: '4WD/4-Wheel Drive/4x4'
+      }) }
+    }, async url => {
+      const res = await post(url, { vehicle, query: 'how to test P0300' });
+      assert.equal(res.status, 200);
+      assert.match(observed[0], /misfire/);
+      const refs = res.body.repairDiagnosisEvidence;
+      assert.deepEqual(refs.map(ref => ref.title), ['P0300 Diagnosis']);
+      assert.match(refs[0].relevanceExplanation, /P0300.*test\/diagnosis/);
+      assert.equal(refs[0].snippet, 'P0300 misfire diagnosis and testing.');
+      assert.equal(refs[0].applicability.requiresVerification, true);
+      assert.equal(refs[0].verifiesCurrentFault, false);
+      assert.equal(refs[0].authorizesRepair, false);
+      assert.equal(refs[0].source, 'EXTERNAL_MANUAL_REFERENCE');
+      assert.ok(!refs[0].url, 'unlicensed citation is never exposed');
+      assert.doesNotMatch(JSON.stringify(refs), /lemon-manuals/i);
+      const decoded = await post(url, { vehicle: { vin: '5XYPGDA30HG000001' }, query: 'how to test P0300' });
+      assert.deepEqual(decoded.body.repairDiagnosisEvidence.map(ref => ref.title), ['P0300 Diagnosis']);
+      const conflict = await post(url, { vehicle: { ...vehicle, driveType: 'AWD' }, query: 'how to test P0300' });
+      assert.deepEqual(conflict.body.repairDiagnosisEvidence, []);
+      process.env.SKSK_LEMON_SOURCE_ENABLED = 'false';
+      const disabled = await post(url, { vehicle, query: 'how to test P0300' });
+      assert.equal(disabled.status, 200);
+      assert.deepEqual(disabled.body.repairDiagnosisEvidence, []);
+      assert.equal(observed.length, 3, 'disabled provider is never invoked');
+    });
+  } finally {
+    if (prior === undefined) delete process.env.SKSK_LEMON_SOURCE_ENABLED;
+    else process.env.SKSK_LEMON_SOURCE_ENABLED = prior;
+  }
+});
