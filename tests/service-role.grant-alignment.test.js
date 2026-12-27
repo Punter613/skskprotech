@@ -9,6 +9,7 @@ const root = path.join(__dirname, '..');
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
 const ALIGN = 'supabase/migrations/20261227010000_service_role_grant_alignment.sql';
 const MIRROR = 'db/migrations/017_service_role_grant_alignment.sql';
+const ATOMIC = 'supabase/migrations/20261227030000_atomic_clearance.sql';
 const PRIVS = ['select', 'insert', 'update', 'delete', 'truncate', 'references', 'trigger'];
 
 // Executable SQL only: drop comments, collapse whitespace, split statements.
@@ -57,10 +58,10 @@ test('service_role grants are exact after create + alignment', () => {
     'supabase/migrations/20261224120000_stripe_events.sql', ALIGN
   ]), ['insert', 'select']);
   assert.deepEqual(serviceRoleGrants('shop_clearance_code_events', [
-    'supabase/migrations/20261227000000_shop_clearance_code_events.sql', ALIGN
+    'supabase/migrations/20261227000000_shop_clearance_code_events.sql', ALIGN, ATOMIC
   ]), ['insert', 'select']);
   assert.deepEqual(serviceRoleGrants('shop_clearance_codes', [
-    'supabase/migrations/20261224000000_shop_clearance_codes.sql', ALIGN
+    'supabase/migrations/20261224000000_shop_clearance_codes.sql', ALIGN, ATOMIC
   ]), ['insert', 'select', 'update']);
 });
 
@@ -92,8 +93,19 @@ test('API code only uses the operations each table still grants', () => {
   const codeOps = methodsOn(clearance, 'CODE_TABLE');
   const eventOps = methodsOn(clearance, 'EVENT_TABLE');
   const stripeOps = methodsOn(payment, 'EVENT_TABLE');
-  assert.ok(codeOps.length && eventOps.length && stripeOps.length, 'table access found');
-  for (const op of codeOps) assert.ok(['select', 'insert', 'update'].includes(op), `codes: ${op}`);
-  for (const op of eventOps) assert.ok(['select', 'insert'].includes(op), `code events: ${op}`);
+  // P1-B: writes moved from split REST requests into invoker RPCs. Pin
+  // their SQL operations, prohibit the old direct mutation paths, retain
+  // previous table grants, and keep the unrelated Stripe checks unchanged.
+  assert.deepEqual(codeOps, ['select']);
+  assert.deepEqual(eventOps, []);
+  assert.doesNotMatch(clearance, /\.from\(['"]shop_clearance_code_events['"]\)/);
+  const sql = read(ATOMIC).replace(/--.*$/gm, '').toLowerCase();
+  assert.match(sql, /insert into public\.shop_clearance_code_events/);
+  assert.doesNotMatch(sql, /(?:update|delete from|truncate(?: table)?) public\.shop_clearance_code_events/);
+  assert.match(sql, /insert into public\.shop_clearance_codes/);
+  assert.match(sql, /update public\.shop_clearance_codes/);
+  assert.doesNotMatch(sql, /(?:delete from|truncate(?: table)?) public\.shop_clearance_codes/);
+  assert.equal((sql.match(/security invoker/g) || []).length, 2);
+  assert.ok(stripeOps.length, 'Stripe table access found');
   for (const op of stripeOps) assert.ok(['select', 'insert'].includes(op), `stripe: ${op}`);
 });

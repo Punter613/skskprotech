@@ -10,8 +10,8 @@
 // Every missing, malformed or unverifiable element leaves the hold in force.
 
 const crypto = require('crypto');
-const { supabase } = require('../db');
-const { getJob, patchJob, invalidateJobCache } = require('./job.lifecycle');
+const { supabase, assertPersistenceConfigured } = require('../db');
+const { getJob, invalidateJobCache } = require('./job.lifecycle');
 const { hasPersistedSafetyHold } = require('./diagnostic.reassessment');
 const { normalizeVehicleIdentifier } = require('./vehicle.identifier');
 const { canonicalVin } = require('./vin.canonical');
@@ -50,7 +50,6 @@ function shopOf(shopId) {
 // the actor and time and never the code, hash or salt. An audit that cannot
 // be written refuses the action: DO NOT DRIVE stands.
 
-const EVENT_TABLE = 'shop_clearance_code_events';
 const ATTESTATION = 'I personally performed or verified the corrective work recorded here, and the hazard is corrected.';
 
 function requireShopUser(principal, shop) {
@@ -80,26 +79,58 @@ function memoryEvents() {
   return global.__clearanceCodeEvents;
 }
 
-async function appendCodeEvent(shop, eventType, { actorUserId = null, jobId = null } = {}) {
-  const event = {
-    event_id: crypto.randomUUID(), shop_id: shop, event_type: eventType,
-    actor_user_id: actorUserId, job_id: jobId, occurred_at: new Date().toISOString()
-  };
-  if (!supabase) {
-    try {
-      memoryEvents().push({ ...event });
-    } catch (err) {
-      throw storageFail(err);
-    }
-    return event;
+function codeEvent(shop, eventType, actorUserId, jobId = null, eventId = crypto.randomUUID()) {
+  return { event_id: eventId, shop_id: shop, event_type: eventType,
+    actor_user_id: actorUserId, job_id: jobId, occurred_at: new Date().toISOString() };
+}
+
+function codeConflict() {
+  return fail('Clearance code changed during this request. Try again.', 'CLEARANCE_CODE_CONFLICT');
+}
+
+function rpcError(err) {
+  if (err?.code === 'PT409' && err.message === 'CLEARANCE_CODE_CONFLICT') return codeConflict();
+  if (err?.code === 'PT409' && err.message === 'JOB_REVISION_CONFLICT') {
+    return fail('Job was changed by another request; reload the job and try again.', 'JOB_REVISION_CONFLICT');
   }
+  if (err?.code === 'PT404' && err.message === 'JOB_NOT_FOUND') return fail('Job not found', 'JOB_NOT_FOUND', 404);
+  if (err?.code === 'PT409' && err.message === 'SAFETY_HOLD_ALREADY_CLEARED') {
+    return fail('This safety hold already has a recorded clearance.', 'SAFETY_HOLD_ALREADY_CLEARED');
+  }
+  return storageFail(err);
+}
+
+// No REST write fallback: an unavailable/missing RPC leaves authority unchanged.
+async function clearanceRpc(name, args) {
   try {
-    const { error } = await supabase.from(EVENT_TABLE).insert(event);
+    const { data, error } = await supabase.rpc(name, args);
     if (error) throw error;
+    if (data !== true) throw new Error('Unconfirmed clearance transaction');
   } catch (err) {
+    throw rpcError(err);
+  }
+}
+
+// Credential-free development only. Validate the same snapshots and publish
+// synchronously; the durable path above always uses a database transaction.
+function publishMemory(event, writes) {
+  const undo = [];
+  let events;
+  try {
+    assertPersistenceConfigured();
+    events = memoryEvents();
+    const length = events.length;
+    events.push({ ...event });
+    undo.push(() => { events.length = length; });
+    for (const [store, key, next] of writes) {
+      const before = Object.getOwnPropertyDescriptor(store, key);
+      store[key] = next;
+      undo.push(() => { if (before) Object.defineProperty(store, key, before); else delete store[key]; });
+    }
+  } catch (err) {
+    for (const revert of undo.reverse()) revert();
     throw storageFail(err);
   }
-  return event;
 }
 
 // S-01: one canonical VIN form (src/services/vin.canonical.js); exported name kept.
@@ -144,33 +175,22 @@ async function readCodeRow(shop) {
   }
 }
 
-// Compare-and-set on updated_at so two writers cannot silently overwrite.
-async function writeCodeRow(shop, next, previous) {
-  const row = { ...next, shop_id: shop, updated_at: new Date(Math.max(Date.now(), Date.parse(previous?.updated_at || 0) + 1)).toISOString() };
+// A verified code version must be the version mutated, without re-reading
+// and accidentally authorizing a concurrent reset/change.
+async function commitCodeEvent(shop, next, previous, type, actorUserId) {
+  const event = codeEvent(shop, type, actorUserId);
   if (!supabase) {
-    const current = memoryCodes()[shop] || null;
-    if ((current?.updated_at || null) !== (previous?.updated_at || null)) throw fail('Clearance code changed during this request. Try again.', 'CLEARANCE_CODE_CONFLICT');
-    memoryCodes()[shop] = { ...row };
-    return row;
+    const codes = memoryCodes();
+    const current = codes[shop] || null;
+    if ((current?.updated_at || null) !== (previous?.updated_at || null)) throw codeConflict();
+    const row = { ...next, shop_id: shop, updated_at: new Date(Math.max(Date.now(), Date.parse(previous?.updated_at || 0) + 1)).toISOString() };
+    publishMemory(event, [[codes, shop, row]]);
+    return;
   }
-  try {
-    if (!previous) {
-      const { error } = await supabase.from(CODE_TABLE).insert(row);
-      if (error) {
-        if (error.code === '23505') throw fail('Clearance code changed during this request. Try again.', 'CLEARANCE_CODE_CONFLICT');
-        throw error;
-      }
-      return row;
-    }
-    const { data, error } = await supabase.from(CODE_TABLE).update(row)
-      .eq('shop_id', shop).eq('updated_at', previous.updated_at).select('shop_id');
-    if (error) throw error;
-    if (!Array.isArray(data) || data.length !== 1) throw fail('Clearance code changed during this request. Try again.', 'CLEARANCE_CODE_CONFLICT');
-    return row;
-  } catch (err) {
-    if (err?.code === 'CLEARANCE_CODE_CONFLICT') throw err;
-    throw storageFail(err);
-  }
+  await clearanceRpc('commit_clearance_code_event_v1', {
+    p_shop_id: shop, p_expected_updated_at: previous?.updated_at || null,
+    p_next: next, p_event_id: event.event_id, p_event_type: type, p_actor_user_id: actorUserId
+  });
 }
 
 function lockedUntil(row, now = Date.now()) {
@@ -178,29 +198,26 @@ function lockedUntil(row, now = Date.now()) {
   return Number.isFinite(until) && until > now ? until : 0;
 }
 
-// Verifies the shop's code, counting failures. Returns the holder on success.
-async function verifyClearanceCode(shopId, code, { actorUserId = null } = {}) {
+// Verify the exact snapshot. A wrong attempt and its audit commit together;
+// valid-code counter reset (if needed) belongs to the subsequent transaction.
+async function verifyClearanceCode(shopId, code, { actorUserId = null, snapshot } = {}) {
   const shop = shopOf(shopId);
-  const row = await readCodeRow(shop);
+  const row = snapshot || await readCodeRow(shop);
   if (!row) throw fail('This shop has not set a clearance code. DO NOT DRIVE stands.', 'CLEARANCE_CODE_NOT_SET', 409);
   if (lockedUntil(row)) throw fail('Too many wrong clearance codes. Clearance is locked for now. DO NOT DRIVE stands.', 'CLEARANCE_LOCKED', 423);
   const entered = codeText(code);
   if (!entered || !codesEqual(entered, row)) {
     const attempts = (Number(row.failed_attempts) || 0) + 1;
     const lock = attempts >= MAX_FAILED_ATTEMPTS;
-    await writeCodeRow(shop, {
+    await commitCodeEvent(shop, {
       code_hash: row.code_hash, salt: row.salt, holder: row.holder,
       failed_attempts: lock ? 0 : attempts,
       locked_until: lock ? new Date(Date.now() + LOCKOUT_MS).toISOString() : null
-    }, row);
-    await appendCodeEvent(shop, lock ? 'LOCKOUT' : 'FAILED_ATTEMPT', { actorUserId });
+    }, row, lock ? 'LOCKOUT' : 'FAILED_ATTEMPT', actorUserId);
     throw fail(lock ? 'Too many wrong clearance codes. Clearance is locked for now. DO NOT DRIVE stands.' : 'Clearance code was not accepted. DO NOT DRIVE stands.',
       lock ? 'CLEARANCE_LOCKED' : 'CLEARANCE_CODE_REJECTED', lock ? 423 : 403);
   }
-  if (Number(row.failed_attempts) || row.locked_until) {
-    await writeCodeRow(shop, { code_hash: row.code_hash, salt: row.salt, holder: row.holder, failed_attempts: 0, locked_until: null }, row);
-  }
-  return { holder: row.holder || '' };
+  return { holder: row.holder || '', version: row.updated_at };
 }
 
 // First code, change and reset: the shop owner only (rulings 3 and 6).
@@ -220,10 +237,8 @@ async function setClearanceCode(shopId, { code, currentCode, holder } = {}, prin
   const actorUserId = requireShopOwner(principal, shop);
   const { row, holderName } = newCodeFields(code, holder);
   const existing = await readCodeRow(shop);
-  if (existing) await verifyClearanceCode(shop, currentCode, { actorUserId });
-  const latest = existing ? await readCodeRow(shop) : null;
-  await appendCodeEvent(shop, existing ? 'CHANGE' : 'SET', { actorUserId });
-  await writeCodeRow(shop, row, latest);
+  if (existing) await verifyClearanceCode(shop, currentCode, { actorUserId, snapshot: existing });
+  await commitCodeEvent(shop, row, existing, existing ? 'CHANGE' : 'SET', actorUserId);
   return { set: true, changed: !!existing, holder: holderName };
 }
 
@@ -233,8 +248,7 @@ async function resetClearanceCode(shopId, { code, holder } = {}, principal = nul
   const { row, holderName } = newCodeFields(code, holder);
   const existing = await readCodeRow(shop);
   if (!existing) throw fail('This shop has not set a clearance code yet. Set one instead of resetting.', 'CLEARANCE_CODE_NOT_SET', 409);
-  await appendCodeEvent(shop, 'RESET', { actorUserId });
-  await writeCodeRow(shop, row, existing);
+  await commitCodeEvent(shop, row, existing, 'RESET', actorUserId);
   return { reset: true, holder: holderName };
 }
 
@@ -504,7 +518,7 @@ async function clearSafetyHold(jobId, shopId, { code, evidence, attestation } = 
   const vin = normalizeVin(job.vehicle?.vin);
   if (!vin) throw fail('A valid 17-character VIN is required on this job before its safety hold can be cleared. DO NOT DRIVE stands.', 'VIN_REQUIRED');
 
-  const { holder } = await verifyClearanceCode(shop, code, { actorUserId });
+  const { holder, version } = await verifyClearanceCode(shop, code, { actorUserId });
   const result = job.diagnosis.result;
   const record = {
     clearanceId: crypto.randomUUID(),
@@ -526,15 +540,42 @@ async function clearSafetyHold(jobId, shopId, { code, evidence, attestation } = 
     attestation: { statement: ATTESTATION, typed: attested },
     clearedAt: new Date().toISOString()
   };
-  await appendCodeEvent(shop, 'HOLD_CLEARED', { actorUserId, jobId });
+  const event = codeEvent(shop, 'HOLD_CLEARED', actorUserId, jobId, record.clearanceId);
   try {
-    // Append-only: the diagnosis, its hold and earlier records are untouched.
-    const saved = await patchJob(jobId, { safetyClearances: [...(job.safetyClearances || []), record] }, shop,
-      { expectedRevision: Number(job.revision) || 0, requireDurable: true });
-    if (!saved) throw fail('Job not found', 'JOB_NOT_FOUND', 404);
+    const expectedRevision = Number(job.revision) || 0;
+    if (!supabase) {
+      const codes = memoryCodes();
+      const currentCode = codes[shop];
+      if (!currentCode || currentCode.updated_at !== version || lockedUntil(currentCode)) throw codeConflict();
+      const jobs = global.__jobs || {};
+      const key = shop + '::' + jobId;
+      const current = jobs[key];
+      if (!current || current.shopId !== shop) throw fail('Job not found', 'JOB_NOT_FOUND', 404);
+      if ((Number(current.revision) || 0) !== expectedRevision || !hasUnclearedHold(current)
+          || normalizeVin(current.vehicle?.vin) !== vin
+          || holdIdentity(current).diagnosisRevision !== record.hold.diagnosisRevision
+          || holdIdentity(current).recordedAt !== record.hold.recordedAt) {
+        throw fail('Job was changed by another request; reload the job and try again.', 'JOB_REVISION_CONFLICT');
+      }
+      const next = { ...current, safetyClearances: [...(current.safetyClearances || []), record],
+        revision: expectedRevision + 1, updatedAt: record.clearedAt };
+      const writes = [[jobs, key, next]];
+      if (Number(currentCode.failed_attempts) || currentCode.locked_until) {
+        writes.push([codes, shop, { ...currentCode, failed_attempts: 0, locked_until: null,
+          updated_at: new Date(Math.max(Date.now(), Date.parse(version) + 1)).toISOString() }]);
+      }
+      publishMemory(event, writes);
+    } else {
+      await clearanceRpc('commit_safety_hold_clearance_v1', {
+        p_shop_id: shop, p_job_id: jobId, p_expected_revision: expectedRevision,
+        p_expected_code_updated_at: version, p_record: record
+      });
+      invalidateJobCache(jobId, shop);
+    }
   } catch (err) {
-    invalidateJobCache(jobId, shop);
-    if (err?.code === 'JOB_REVISION_CONFLICT' || err?.statusCode === 404) throw err;
+    // In memory, the job map is the source of truth, not a disposable cache.
+    if (supabase) invalidateJobCache(jobId, shop);
+    if (['JOB_REVISION_CONFLICT', 'CLEARANCE_CODE_CONFLICT', 'SAFETY_HOLD_ALREADY_CLEARED', 'SAFETY_HOLD_LOOKUP_FAILED'].includes(err?.code) || err?.statusCode === 404) throw err;
     throw storageFail(err);
   }
   return record;
