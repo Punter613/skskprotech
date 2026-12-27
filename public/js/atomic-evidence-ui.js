@@ -172,6 +172,7 @@
     if (saveButton.disabled || unverifiedButton.disabled) return;
     const out = document.getElementById('testOut');
     const original = saveButton.textContent;
+    const owner = saveButton._skskJobRequest = { label: original };
     const context = captureJobContext();
     try {
       if (!context.jobId) throw new Error('Run diagnosis first');
@@ -203,8 +204,11 @@
       if (applyReassessmentHold(error.data, context)) return;
       out.innerHTML = `<div class="status bad">${esc(error.message)}</div>`;
     } finally {
-      saveButton.disabled = false;
-      saveButton.textContent = original;
+      if (saveButton._skskJobRequest === owner) {
+        saveButton._skskJobRequest = null;
+        saveButton.disabled = false;
+        saveButton.textContent = original;
+      }
     }
   };
 
@@ -212,6 +216,7 @@
     if (saveButton.disabled || unverifiedButton.disabled) return;
     const out = document.getElementById('unverifiedOut');
     const original = unverifiedButton.textContent;
+    const owner = unverifiedButton._skskJobRequest = { label: original };
     const context = captureJobContext();
     let submitted = [];
     try {
@@ -258,8 +263,11 @@
         out.innerHTML = `<div class="status bad">${esc(error.message)}</div>`;
       }
     } finally {
-      unverifiedButton.disabled = false;
-      unverifiedButton.textContent = '🧠 Save Evidence + Get Unverified Diagnosis';
+      if (unverifiedButton._skskJobRequest === owner) {
+        unverifiedButton._skskJobRequest = null;
+        unverifiedButton.disabled = false;
+        unverifiedButton.textContent = original;
+      }
     }
   };
 })();

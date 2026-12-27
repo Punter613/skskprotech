@@ -309,7 +309,9 @@ test('lifecycle safety triage shows a persistent DO NOT DRIVE lock and still run
   // The old flow returned early on triage.triggered, so the safety-first diagnosis never showed.
   assert.doesNotMatch(html, /if\(triage\.triggered\)\{[^}]*return\}/);
   assert.match(html, /if\(triage\.triggered\)\{[^}]*locked=true;showSafetyLock\(/);
-  assert.ok(html.indexOf('showSafetyLock(triage.result?.safetyWarning') < html.indexOf('d=await runDiagnoseRequest(intent.body)'));
+  const triageLock = html.indexOf('showSafetyLock(triage.result?.safetyWarning');
+  const diagnose = html.indexOf('d=await runDiagnoseRequest(intent.body,DIAGNOSE_TIMEOUT_MS,run.signal)');
+  assert.ok(triageLock >= 0 && diagnose > triageLock);
   // Banner lives outside the workspace cards and has no dismiss control.
   const lock = html.match(/<section class="card" id="safetyLock" role="alert" hidden>[\s\S]*?<\/section>/);
   assert.ok(lock, 'safety lock section present');
