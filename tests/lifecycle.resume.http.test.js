@@ -130,9 +130,16 @@ test('resume lookup: own shop reads its job; another shop and anonymous callers 
     assert.equal(refused.status, 409);
     assert.equal(refused.body.code, 'SAFETY_HOLD_ACTIVE');
     assert.deepEqual(await getJob(held.jobId, 'shop_alpha'), heldBefore);
-    assert.equal((await commercial('clearance-code', { code: 'alpha-clear-1', holder: 'Alpha manager' })).status, 201);
-    assert.equal((await commercial(held.jobId + '/safety-clearance', { code: 'alpha-clear-1',
-      evidence: { correctiveAction: 'Stationary inspection and brake repair', verifiedResult: 'Pedal firm, no leak at 1000 psi' } })).status, 201);
+    // Stride I1 (D2): a shared shop key cannot manage the code or clear a hold;
+    // a signed-in owner/user does, at the service with a verified principal.
+    assert.equal((await commercial('clearance-code', { code: 'alpha-clear-1', holder: 'Alpha manager' })).body.code, 'CLEARANCE_USER_REQUIRED');
+    {
+      const clearance = require('../src/services/hold.clearance');
+      const owner = { type: 'supabase_user', id: 'user_alpha-owner', userId: 'alpha-owner', shopId: 'shop_alpha', shopRole: 'owner' };
+      await clearance.setClearanceCode('shop_alpha', { code: 'alpha-clear-1', holder: 'Alpha manager' }, owner);
+      await clearance.clearSafetyHold(held.jobId, 'shop_alpha', { code: 'alpha-clear-1', attestation: clearance.ATTESTATION,
+        evidence: { correctiveAction: 'Stationary inspection and brake repair', verifiedResult: 'Pedal firm, no leak at 1000 psi' } }, owner);
+    }
     assert.equal((await commercial(center)).body.finalInvoiceEligible, true);
     const billed = await commercial(invoicePath, {});
     assert.equal(billed.status, 201);

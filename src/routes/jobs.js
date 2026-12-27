@@ -19,7 +19,7 @@ const {
 } = require('../core/evidence/confirmed.repair.case');
 const { recordOutcomeEvent, getJobOutcomeEvents, outcomeRevision } = require('../services/job.outcome.events');
 const { isStorageUnavailable, sendStorageUnavailable } = require('./storage.unavailable');
-const { safetyHoldStatus, clearSafetyHold, setClearanceCode, clearanceCodeStatus } = require('../services/hold.clearance');
+const { safetyHoldStatus, clearSafetyHold, setClearanceCode, resetClearanceCode, clearanceCodeStatus } = require('../services/hold.clearance');
 
 router.get('/:id', async (req, res) => {
   // Express 4 does not catch async rejections, and a swallowed DB read error
@@ -80,7 +80,7 @@ router.get('/clearance-code/status', async (req, res) => {
 router.post('/clearance-code', async (req, res) => {
   try {
     const { code, currentCode, holder } = req.body || {};
-    const result = await setClearanceCode(req.shopId, { code, currentCode, holder });
+    const result = await setClearanceCode(req.shopId, { code, currentCode, holder }, req.auth || null);
     return res.status(result.changed ? 200 : 201).json({ success: true, ...result });
   } catch (err) {
     const status = Number(err?.statusCode) || 500;
@@ -88,10 +88,22 @@ router.post('/clearance-code', async (req, res) => {
   }
 });
 
+// Owner-only reset (ruling 6): no current code needed, clears any lockout, audited.
+router.post('/clearance-code/reset', async (req, res) => {
+  try {
+    const { code, holder } = req.body || {};
+    const result = await resetClearanceCode(req.shopId, { code, holder }, req.auth || null);
+    return res.json({ success: true, ...result });
+  } catch (err) {
+    const status = Number(err?.statusCode) || 500;
+    return res.status(status).json({ success: false, error: status === 500 ? 'Clearance code could not be reset.' : err.message, ...(err?.code ? { code: err.code } : {}) });
+  }
+});
+
 router.post('/:id/safety-clearance', async (req, res) => {
   try {
-    const { code, evidence } = req.body || {};
-    const clearance = await clearSafetyHold(req.params.id, req.shopId, { code, evidence }, req.auth || null);
+    const { code, evidence, attestation } = req.body || {};
+    const clearance = await clearSafetyHold(req.params.id, req.shopId, { code, evidence, attestation }, req.auth || null);
     return res.status(201).json({ success: true, jobId: req.params.id, safetyDisposition: 'CLEARED', clearance });
   } catch (err) {
     return sendClearanceError(res, err, { jobId: req.params.id });
