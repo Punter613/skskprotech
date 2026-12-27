@@ -72,6 +72,7 @@ function aiStub(capture) {
         ? capture.sequence[Math.min(capture.calls, capture.sequence.length - 1)]
         : capture;
       capture.calls += 1;
+      if (capture.delayMs) await new Promise(resolve => setTimeout(resolve,capture.delayMs));
       capture.prompts.push(String(payload?.messages?.[0]?.content || ''));
       if (step.error) throw step.error();
       return { choices: [{ message: { content: step.content } }], model: 'test-model' };
@@ -497,4 +498,42 @@ test('#209: incomplete shop identity preserves failed intake audit, never a usab
     assert.equal(persisted.body.job.verification, null);
     assert.equal(persisted.body.job.estimate, null);
   });
+});
+
+
+test('#210: BMW P0171 failed requests have unique trace, elapsed and fixed failure category; no provider body or authority', { concurrency:false }, async () => {
+  const marker = 'PRIVATE_FIXTURE_TOKEN_NOT_REAL';
+  const input = { vehicle:{year:2016,make:'BMW',model:'328i'}, customerStates:['Rough idle'], dtcEvidence:[{code:'P0171',source:'MANUAL_ENTRY',verified:false}] };
+  const traces=new Set(), messages=[], originalError=console.error, originalWarn=console.warn;
+  console.error=(...args)=>messages.push(JSON.stringify(args));console.warn=(...args)=>messages.push(JSON.stringify(args));
+  try {
+    for (const [step,status,category] of [
+      [{content:'malformed '+marker},500,'INVALID_PROVIDER_RESPONSE'],
+      [{error:()=>Object.assign(new Error(marker),{code:'request_timeout'})},503,'PROVIDER_TIMEOUT'],
+      [{error:()=>Object.assign(new Error(marker),{status:429})},503,'PROVIDER_QUOTA'],
+      [{error:()=>Object.assign(new Error(marker),{status:502})},503,'PROVIDER_UPSTREAM'],
+      [{error:()=>Object.assign(new Error(marker),{code:'PROVIDER_NOT_CONFIGURED'})},503,'PROVIDER_NOT_CONFIGURED'],
+      [{error:()=>Object.assign(new Error(marker),{code:'ETIMEDOUT'})},500,'PROVIDER_TIMEOUT'],
+      [{error:()=>Object.assign(new Error(marker),{code:marker})},500,'DIAGNOSIS_FAILURE']
+    ]) {
+      const capture={...step,delayMs:25};
+      await withLifecycle(capture,async({post,getJob})=>{
+        const out=await post(input);assert.equal(out.status,status);
+        const d=out.body;assert.equal(d.failureCategory,category);assert.match(d.trace,/^TR-[A-F0-9]{16}$/);assert.ok(!traces.has(d.trace));traces.add(d.trace);
+        assert.ok(Number.isSafeInteger(d.elapsedMs)&&d.elapsedMs>=20,d.elapsedMs);
+        assert.equal(d.diagnosisGenerated,false);assert.equal(d.repairAuthorized,false);assert.equal(d.result,undefined);
+        assert.match(d.recoveryGuidance,/original request ID/);assert.doesNotMatch(JSON.stringify(d),new RegExp(marker));assert.equal(capture.calls,1);
+        const persisted=await getJob(d.jobId);assert.equal(persisted.body.status,'DIAG_FAILED');assert.equal(persisted.body.job.diagnosis.result,undefined);
+      });
+    }
+    await withRoute({error:()=>new Error(marker)},async post=>{
+      const invalid=await post({vehicle:{},symptoms:['rough idle']});
+      assert.equal(invalid.status,400);assert.equal(invalid.body.failureCategory,'INVALID_INPUT');assert.match(invalid.body.trace,/^TR-[A-F0-9]{16}$/);assert.equal(invalid.body.diagnosisGenerated,false);
+      const held=await post({...input,customerStates:['Brake pedal sinks to the floor']});
+      assert.equal(held.status,200);assert.equal(held.body.result.driveDisposition,'DO_NOT_DRIVE');assert.equal(held.body.result.diagnosisGenerated,false);assert.equal(held.body.failureCategory,undefined);
+    });
+    const log=messages.join(' ');
+    assert.doesNotMatch(log,new RegExp(marker));
+    for(const trace of traces)assert.ok(log.includes(trace),'missing sanitized log correlation '+trace);
+  }finally{console.error=originalError;console.warn=originalWarn}
 });
