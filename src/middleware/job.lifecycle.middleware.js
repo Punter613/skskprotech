@@ -91,31 +91,31 @@ function diagnosisMechanicObservations(body = {}) {
 
 async function applyDiagnosisConfigurationBoundary(req, payload) {
   if (!payload?.success || !payload?.result) return payload;
-  // The locked route has already constructed the closed deterministic
-  // packet. Do not append configuration prose from request-derived fields.
+  // The locked route has already constructed the closed safety packet with
+  // server-authored configuration metadata. Do not run candidate guards or
+  // append request-derived prose to that packet.
   if (req.diagnosticSafetyHold === true &&
       payload.result.diagnosticStatus === 'SAFETY_TRIAGE_ONLY' &&
       payload.result.driveDisposition === 'DO_NOT_DRIVE' &&
       payload.result.diagnosisGenerated === false) return payload;
   const body = req.body || {};
-  const suppliedVehicle = body.vehicle || {};
-  const vin = body.vin || suppliedVehicle.vin || '';
-  let resolvedVehicle = suppliedVehicle;
-  let vinDecoded = false;
-
-  try {
-    resolvedVehicle = await resolveVehicleProfile(vin, suppliedVehicle);
-    vinDecoded = /^[A-HJ-NPR-Z0-9]{17}$/i.test(String(vin || '').trim());
-  } catch (err) {
-    console.warn('[JobLifecycle] vehicle configuration resolution failed closed:', err.message);
+  // Use the actual route's completed VIN/intake snapshot instead of resolving
+  // again (which could promote a manual field after a partial VIN decode).
+  let boundary = req.diagnosticVehicleConfiguration;
+  if (!boundary) {
+    // Compatibility path for legacy callers that did not execute Diagnose.
+    const suppliedVehicle = body.vehicle || {};
+    const vin = body.vin || suppliedVehicle.vin || '';
+    let resolvedVehicle = suppliedVehicle;
+    let vinDecoded = false;
+    try {
+      resolvedVehicle = await resolveVehicleProfile(vin, suppliedVehicle);
+      vinDecoded = /^[A-HJ-NPR-Z0-9]{17}$/i.test(String(vin || '').trim());
+    } catch (err) {
+      console.warn('[JobLifecycle] vehicle configuration resolution failed closed:', err.message);
+    }
+    boundary = buildVehicleConfigurationBoundary({ vin, suppliedVehicle, resolvedVehicle, vinDecoded });
   }
-
-  const boundary = buildVehicleConfigurationBoundary({
-    vin,
-    suppliedVehicle,
-    resolvedVehicle,
-    vinDecoded
-  });
   const guarded = applyComponentApplicabilityGuard(payload.result, boundary, {
     mechanicObservations: diagnosisMechanicObservations(body)
   });

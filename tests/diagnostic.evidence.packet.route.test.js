@@ -67,7 +67,11 @@ function stubs(capture) {
       waitForVehicleWarmup: async () => ({ status: 'READY' })
     }),
     // No live NHTSA calls: the VIN decode fails open to the entered vehicle.
-    stubModule('../src/services/vin', { decodeVinNhtsa: async () => null, clearVinDecodeCache() {}, normalizeVin: v => String(v || '').trim().toUpperCase() }),
+    stubModule('../src/services/vin', { decodeVinNhtsa: async () => {
+      capture.decodeCalls = (capture.decodeCalls || 0) + 1;
+      if (capture.decodePending) await capture.decodePending;
+      return capture.decodedVehicle || null;
+    }, clearVinDecodeCache() {}, normalizeVin: v => String(v || '').trim().toUpperCase() }),
     stubModule('../src/services/vehicle.evidence', {
       collectVehicleEvidence: async (_vehicle, context) => { capture.evidenceContext = context; capture.evidenceStarted = true; if (capture.evidenceDelayMs) await new Promise(resolve => setTimeout(resolve, capture.evidenceDelayMs)); return ({
         available: true,
@@ -813,4 +817,171 @@ test('#208 matched no-code, manual and verified intake retain the existing ranki
     delete require.cache[routePath];
     restores.reverse().forEach(restore=>restore());
   }
+});
+
+test('#423: manual Sorento normal and model-safety fallback expose the same configuration boundary', async () => {
+  const capture = {};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  const request = baseRequest({vin: '', vehicle: {year: 2008, make: 'Kia', model: 'Sorento', engine: '2.7L V6'},
+    customerStates: ['clunk on accelerator release'], mechanicNotices: [], dtcEvidence: []});
+  try {
+    await withServer(require(routePath), async base => {
+      const normal = await postDiagnose(base, request);
+      assert.equal(normal.status, 200);
+      const config = normal.body.result.vehicleConfiguration;
+      assert.equal(config.policy, 'PROVE_COMPONENT_EXISTS_OR_QUALIFY_IF_EQUIPPED');
+      assert.equal(config.vinStatus, 'MANUAL_UNVERIFIED');
+      assert.equal(config.engineStatus, 'MANUAL_UNVERIFIED');
+      assert.equal(config.drivetrainStatus, 'UNKNOWN');
+      assert.match(config.warnings.join(' '), /manual intake/i);
+      capture.providerText = JSON.stringify({...JSON.parse(diagnosticPayload), safetyRisk: true,
+        vehicleConfiguration: { vinStatus: 'VIN_VERIFIED', engineStatus: 'VIN_VERIFIED', warnings: ['UNTRUSTED_CONFIG_SENTINEL'] },
+        notes: 'UNTRUSTED_CONFIG_SENTINEL', repairAuthorized: true});
+      const held = await postDiagnose(base, request);
+      assert.equal(held.status, 200);
+      assert.equal(held.body.result.safetyAuthority, 'MODEL_SIGNAL_PRECAUTIONARY_HOLD');
+      assert.equal(held.body.result.safetyTriage, 'PRECAUTIONARY');
+      assert.equal(held.body.result.driveDisposition, 'DO_NOT_DRIVE');
+      assert.equal(held.body.result.diagnosisGenerated, false);
+      assert.equal(held.body.result.repairAuthorized, false);
+      assert.equal(held.body.result.primaryCause, '');
+      assert.deepEqual(held.body.result.probability, []);
+      assert.deepEqual(held.body.result.repairSteps, []);
+      assert.match(held.body.result.safetyWarning, /not been independently verified/i);
+      assert.doesNotMatch(JSON.stringify(held.body), /UNTRUSTED_CONFIG_SENTINEL/);
+      assert.deepEqual(held.body.result.vehicleConfiguration, config, 'hold retains server-owned boundary, not model fields');
+    });
+  } finally { delete require.cache[routePath]; restores.reverse().forEach(restore => restore()); }
+});
+
+test('#423: immediate safety lock retains manual or unknown configuration without waiting for VIN decode', async () => {
+  const capture = {decodedVehicle: {year: 2008, make: 'Kia', model: 'Sorento', engine: '3.8L', driveType: '4WD'}};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  try {
+    await withServer(require(routePath), async base => {
+      for (const [vin, vehicle, expected] of [
+        ['', {year:2008,make:'Kia',model:'Sorento',engine:'2.7L V6'}, ['MANUAL_UNVERIFIED','MANUAL_UNVERIFIED','UNKNOWN']],
+        ['KNDJC735785123456', {engine:'3.8L',driveType:'4WD'}, ['UNKNOWN','MANUAL_UNVERIFIED','MANUAL_UNVERIFIED']],
+        ['', {}, ['MANUAL_UNVERIFIED','UNKNOWN','UNKNOWN']],
+        ['', {engine:{toString:'UNTRUSTED_CONFIG_SENTINEL'},drive:{toString:'UNTRUSTED_CONFIG_SENTINEL'}}, ['MANUAL_UNVERIFIED','UNKNOWN','UNKNOWN']]
+      ]) {
+        const {status,body} = await postDiagnose(base, baseRequest({vin,vehicle,customerStates:['gas pedal stuck down'],mechanicNotices:[],dtcEvidence:[]}));
+        assert.equal(status, 200);
+        assertSafetyOnly(body, /unintended acceleration/i);
+        const cfg = body.result.vehicleConfiguration;
+        assert.equal(cfg.policy, 'PROVE_COMPONENT_EXISTS_OR_QUALIFY_IF_EQUIPPED');
+        assert.deepEqual([cfg.vinStatus,cfg.engineStatus,cfg.drivetrainStatus],expected);
+        assert.match(cfg.warnings.join(' '), /manual intake/);
+        assert.equal(cfg.guardedCandidateCount,0);
+        assert.doesNotMatch(JSON.stringify(body), /UNTRUSTED_CONFIG_SENTINEL|KNDJC735785123456/);
+      }
+      assert.equal(capture.decodeCalls || 0,0);
+      assert.equal(capture.aiCalls || 0,0);
+      assert.equal(capture.evidenceStarted,undefined);
+    });
+  } finally { delete require.cache[routePath]; restores.reverse().forEach(restore => restore()); }
+});
+
+test('#423: full and partial VIN resolution qualify only the completed decoder fields on normal and hold paths', async () => {
+  const capture = {};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  const request = baseRequest({vehicle:{year:2008,make:'Kia',model:'Sorento',engine:'2.7L V6',drivetrain:'FWD'},
+    customerStates:['clunk on accelerator release'],mechanicNotices:[],dtcEvidence:[]});
+  try {
+    await withServer(require(routePath), async base => {
+      for (const [decoded, expected] of [
+        [{year:2008,make:'Kia',model:'Sorento',engine:'3.8L',engineCylinders:'6',driveType:'4WD'}, ['VIN_VERIFIED','VIN_VERIFIED','VIN_VERIFIED']],
+        [{year:2008,make:'Kia',model:'Sorento'}, ['VIN_VERIFIED','MANUAL_UNVERIFIED','MANUAL_UNVERIFIED']],
+        [{year:2008,make:'Kia',model:'Sorento',engine:'3.8L',engineCylinders:'6'}, ['VIN_VERIFIED','VIN_VERIFIED','MANUAL_UNVERIFIED']],
+        [null, ['UNKNOWN','MANUAL_UNVERIFIED','MANUAL_UNVERIFIED']]
+      ]) {
+        capture.decodedVehicle = decoded;
+        capture.providerText = diagnosticPayload;
+        const normal = await postDiagnose(base, request);
+        assert.equal(normal.status,200);
+        const nc = normal.body.result.vehicleConfiguration;
+        assert.deepEqual([nc.vinStatus,nc.engineStatus,nc.drivetrainStatus],expected);
+        capture.providerText = JSON.stringify({...JSON.parse(diagnosticPayload),safetyRisk:true});
+        const held = await postDiagnose(base,request);
+        assert.equal(held.status,200);
+        const cfg = held.body.result.vehicleConfiguration;
+        assert.deepEqual([cfg.vinStatus,cfg.engineStatus,cfg.drivetrainStatus],expected);
+        assert.deepEqual(cfg.contradictions,nc.contradictions);
+        assert.deepEqual(cfg.warnings,nc.warnings);
+        if (expected[1] === 'MANUAL_UNVERIFIED') assert.match(cfg.warnings.join(' '), /engine entry is manual\/unverified/i);
+        if (expected[2] === 'MANUAL_UNVERIFIED' && decoded) assert.match(cfg.warnings.join(' '), /drivetrain entry is manual\/unverified/i);
+        if (expected[2] === 'VIN_VERIFIED') assert.ok(cfg.contradictions.some(item=>item.code==='VIN_DRIVETRAIN_MISMATCH'));
+        assert.equal(cfg.guardedCandidateCount, 0);
+        assert.equal(held.body.result.driveDisposition,'DO_NOT_DRIVE');
+        assert.equal(held.body.result.repairAuthorized,false);
+        assert.equal(held.body.result.diagnosisGenerated,false);
+      }
+    });
+  } finally { delete require.cache[routePath]; restores.reverse().forEach(restore => restore()); }
+});
+
+test('#423: provider outage preserves completed configuration on deterministic measurement hold, not a candidate on ordinary failure', async () => {
+  const capture = {quotaError:true,localSafetyNotes:'Deterministic hydraulic safety finding'};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  const request = baseRequest({vin:'',vehicle:{year:2008,make:'Kia',model:'Sorento',engine:'2.7L V6'},
+    customerStates:['clunk on accelerator release'],mechanicNotices:[],dtcEvidence:[]});
+  try {
+    await withServer(require(routePath), async base => {
+      const held = await postDiagnose(base,request);
+      assert.equal(held.status,200);
+      assertSafetyOnly(held.body,/critical deterministic safety finding/i);
+      assert.equal(held.body.result.safetyAuthority,'DETERMINISTIC_PROVISIONAL_HOLD');
+      assert.match(held.body.result.notes,/hydraulic safety finding/);
+      assert.deepEqual([held.body.result.vehicleConfiguration.vinStatus,held.body.result.vehicleConfiguration.engineStatus,held.body.result.vehicleConfiguration.drivetrainStatus],['MANUAL_UNVERIFIED','MANUAL_UNVERIFIED','UNKNOWN']);
+      assert.equal(capture.aiCalls,1);
+      capture.localSafetyNotes = '';
+      const measured = await postDiagnose(base,{...request,vehicle:{...request.vehicle,componentData:{brakes:{padThicknessMm:1.5}}}});
+      assert.equal(measured.status,200);
+      assertSafetyOnly(measured.body,/critical deterministic safety finding/i);
+      assert.equal(measured.body.result.tagStatus,'CHECKED');
+      assert.equal(measured.body.result.tagOverrides[0].value,1.5);
+      assert.deepEqual(measured.body.result.vehicleConfiguration,held.body.result.vehicleConfiguration);
+      assert.equal(capture.aiCalls,2);
+      const failed = await postDiagnose(base,request);
+      assert.equal(failed.status,503);
+      assert.equal(failed.body.success,false);
+      assert.equal(failed.body.diagnosisGenerated,false);
+      assert.equal(failed.body.repairAuthorized,false);
+      assert.equal(failed.body.result,undefined);
+      assert.doesNotMatch(JSON.stringify(failed.body),/org_PRIVATE/);
+    });
+  } finally { delete require.cache[routePath]; restores.reverse().forEach(restore => restore()); }
+});
+
+test('#423: deadline before VIN decode completes retains only intake snapshot; late decode cannot revise response', async () => {
+  let release;
+  const capture = {decodedVehicle:{year:2008, make:'Kia',model:'Sorento',engine:'3.8L',driveType:'4WD'}, decodePending:new Promise(resolve => {release=resolve;})};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  const route = require(routePath);
+  route.criticalDiagnosisLimits.deadlineMs = 100;
+  try {
+    await withServer(route, async base => {
+      const held = await postDiagnose(base,brakeRequestWithVin());
+      assert.equal(held.status,200);
+      assertSafetyOnly(held.body,/sinking brake pedal/i);
+      const cfg = held.body.result.vehicleConfiguration;
+      assert.deepEqual([cfg.vinStatus,cfg.engineStatus,cfg.drivetrainStatus],['UNKNOWN','MANUAL_UNVERIFIED','UNKNOWN']);
+      assert.equal(capture.decodeCalls,1);
+      release();
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(capture.aiCalls,undefined);
+      assert.equal(capture.pipelineInput,undefined);
+    });
+  } finally {release(); delete require.cache[routePath]; restores.reverse().forEach(restore => restore());}
+  function brakeRequestWithVin() { return {...brakeRequest(),vin:'KNDJC735785123456'}; }
 });

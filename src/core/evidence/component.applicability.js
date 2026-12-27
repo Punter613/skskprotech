@@ -114,11 +114,27 @@ function driveClass(vehicle = {}) {
   return 'OTHER';
 }
 
+// Restrict the boundary to scalar identity/configuration fields. In particular,
+// malformed intake must not throw before a deterministic safety response.
+function configurationFields(value) {
+  const fields = {};
+  for (const key of ['vin', 'year', 'make', 'model', 'engine', 'driveType', 'drivetrain', 'drive']) {
+    const field = value?.[key];
+    if (typeof field === 'string' || typeof field === 'number') fields[key] = field;
+  }
+  return fields;
+}
+
 function buildVehicleConfigurationBoundary(input = {}) {
-  const vin = clean(input.vin || input.resolvedVehicle?.vin || input.suppliedVehicle?.vin, 32).toUpperCase();
-  const supplied = input.suppliedVehicle || {};
-  const resolved = input.resolvedVehicle || supplied;
+  const supplied = configurationFields(input.suppliedVehicle);
+  const resolved = input.resolvedVehicle ? configurationFields(input.resolvedVehicle) : supplied;
+  const suppliedVin = typeof input.vin === 'string' ? input.vin : '';
+  const vin = clean(suppliedVin || resolved.vin || supplied.vin, 32).toUpperCase();
   const vinVerified = input.vinDecoded === true && validVin(vin);
+  // Explicit decode provenance is authoritative when supplied by the identity
+  // resolver. Legacy callers without a per-field contract retain their behavior.
+  const engineVerified = vinVerified && (input.decodedConfiguration == null || input.decodedConfiguration.engine === true);
+  const drivetrainVerified = vinVerified && (input.decodedConfiguration == null || input.decodedConfiguration.drivetrain === true);
   const drive = driveClass(resolved);
   const engine = clean(resolved.engine, 160);
   const suppliedEngine = clean(supplied.engine, 160);
@@ -129,22 +145,23 @@ function buildVehicleConfigurationBoundary(input = {}) {
     if (valuesConflict(supplied.year, resolved.year)) contradictions.push({ code: 'VIN_YEAR_MISMATCH', field: 'year' });
     if (valuesConflict(supplied.make, resolved.make)) contradictions.push({ code: 'VIN_MAKE_MISMATCH', field: 'make' });
     if (valuesConflict(supplied.model, resolved.model)) contradictions.push({ code: 'VIN_MODEL_MISMATCH', field: 'model' });
-    if (valuesConflict(suppliedEngine, engine)) contradictions.push({ code: 'VIN_ENGINE_MISMATCH', field: 'engine' });
-    if (valuesConflict(suppliedDrive, resolved.driveType || resolved.drivetrain)) contradictions.push({ code: 'VIN_DRIVETRAIN_MISMATCH', field: 'drivetrain' });
+    if (engineVerified && valuesConflict(suppliedEngine, engine)) contradictions.push({ code: 'VIN_ENGINE_MISMATCH', field: 'engine' });
+    if (drivetrainVerified && valuesConflict(suppliedDrive, resolved.driveType || resolved.drivetrain)) contradictions.push({ code: 'VIN_DRIVETRAIN_MISMATCH', field: 'drivetrain' });
   }
 
   const warnings = [];
   if (!vinVerified) warnings.push('Vehicle configuration is based on manual intake and is not fitment proof.');
   if (!engine) warnings.push('Engine configuration is not established.');
-  else if (!vinVerified) warnings.push('Engine entry is manual/unverified and must not be used as component fitment proof.');
+  else if (!engineVerified) warnings.push('Engine entry is manual/unverified and must not be used as component fitment proof.');
   if (drive === 'UNKNOWN') warnings.push('Drivetrain configuration is not established.');
+  else if (vinVerified && !drivetrainVerified) warnings.push('Drivetrain entry is manual/unverified and must not be used as VIN fitment proof.');
   if (contradictions.length) warnings.push('Manual intake conflicts with VIN-decoded configuration; VIN-decoded identity must control applicability.');
 
   return {
     policy: 'PROVE_COMPONENT_EXISTS_OR_QUALIFY_IF_EQUIPPED',
     vinStatus: vinVerified ? CONFIGURATION_STATUS.VIN_VERIFIED : (validVin(vin) ? CONFIGURATION_STATUS.UNKNOWN : CONFIGURATION_STATUS.MANUAL_UNVERIFIED),
-    engineStatus: engine ? (vinVerified ? CONFIGURATION_STATUS.VIN_VERIFIED : CONFIGURATION_STATUS.MANUAL_UNVERIFIED) : CONFIGURATION_STATUS.UNKNOWN,
-    drivetrainStatus: drive !== 'UNKNOWN' ? (vinVerified ? CONFIGURATION_STATUS.VIN_VERIFIED : CONFIGURATION_STATUS.MANUAL_UNVERIFIED) : CONFIGURATION_STATUS.UNKNOWN,
+    engineStatus: engine ? (engineVerified ? CONFIGURATION_STATUS.VIN_VERIFIED : CONFIGURATION_STATUS.MANUAL_UNVERIFIED) : CONFIGURATION_STATUS.UNKNOWN,
+    drivetrainStatus: drive !== 'UNKNOWN' ? (drivetrainVerified ? CONFIGURATION_STATUS.VIN_VERIFIED : CONFIGURATION_STATUS.MANUAL_UNVERIFIED) : CONFIGURATION_STATUS.UNKNOWN,
     driveClass: drive,
     contradictions,
     warnings
