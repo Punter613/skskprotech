@@ -111,7 +111,7 @@ async function post(base, path, body) {
     body: JSON.stringify(body)
   });
   const json = await response.json();
-  return { status: response.status, body: json };
+  return { status: response.status, body: json, replayed: response.headers.get('idempotent-replayed') };
 }
 
 async function get(base, path) {
@@ -1270,7 +1270,7 @@ test('B1 replay: concurrent conflicting uses of one final invoice key commit onl
   });
 });
 
-test('B1 keyed Diagnose retry recovers scoped job identity without replaying a stale candidate or dispatching again', async () => {
+test('B1/R1 keyed Diagnose retry replays the committed response for the scoped job without dispatching again', async () => {
   await withServer(async base => {
     const intake={...fixture,requestId:'diagnosis-recovery-1',jobId:'CLIENT-CHOSEN',shopId:'CLIENT-SHOP'};
     const first=await post(base,'/api/diagnose',intake);
@@ -1287,11 +1287,11 @@ test('B1 keyed Diagnose retry recovers scoped job identity without replaying a s
     assert.ok(calls>0);
     const {requestId,jobId,shopId,...fields}=intake;
     const retry=await post(base,'/api/diagnose',{...fields,vehicle:{engine:'2.5L',model:'Malibu',make:'Chevrolet',year:2016},idempotencyKey:requestId});
-    assert.equal(retry.status,409);
-    assert.equal(retry.body.code,'DIAGNOSIS_CREATION_ALREADY_EXISTS');
+    // Stride R1: the committed original response, not a fresh candidate.
+    assert.equal(retry.status,200);
+    assert.equal(retry.replayed,'true');
+    assert.deepEqual(retry.body,first.body);
     assert.equal(retry.body.jobId,id);
-    assert.equal(retry.body.status,'TESTING');
-    assert.equal(retry.body.result,undefined);
     assert.equal(aiCalls,calls);
     for(const modified of [
       {...intake,customerStates:['Different observation']},
@@ -1319,7 +1319,12 @@ test('B1 concurrent keyed Diagnose admits one provider dispatch and rejects malf
     assert.equal(aiCalls,0);assert.equal(Object.keys(global.__jobs).length,0);
     const body={...fixture,requestId:'concurrent-diagnosis'};
     const replies=await Promise.all([post(base,'/api/diagnose',body),post(base,'/api/diagnose',body)]);
-    assert.deepEqual(replies.map(r=>r.status).sort(),[200,409]);
+    // Stride R1: the loser sees the in-flight claim (202) or, if it arrived
+    // after completion, the committed replay; never a second dispatch.
+    const fresh=replies.filter(r=>r.status===200&&r.replayed!=='true');
+    assert.equal(fresh.length,1);
+    const other=replies.find(r=>r!==fresh[0]);
+    assert.ok(other.status===202&&other.body.code==='DIAGNOSIS_PROCESSING'||other.status===200&&other.replayed==='true',JSON.stringify(other.body).slice(0,200));
     assert.equal(replies[0].body.jobId,replies[1].body.jobId);
     assert.equal(aiCalls,1);
     assert.equal(Object.keys(global.__jobs).length,1);
@@ -1340,10 +1345,12 @@ test('B1 keyed critical intake stays DO NOT DRIVE on exact replay without provid
     const path='/api/jobs/'+first.body.jobId;
     const before=(await get(base,path)).body.job;
     const retry=await post(base,'/api/diagnose',body);
-    assert.equal(retry.status,409);
-    assert.equal(retry.body.code,'DIAGNOSIS_CREATION_ALREADY_EXISTS');
-    assert.equal(retry.body.safetyDisposition,'DO_NOT_DRIVE');
-    assert.equal(retry.body.result,undefined);
+    // Stride R1: the committed safety-only hold is replayed exactly.
+    assert.equal(retry.status,200);
+    assert.equal(retry.replayed,'true');
+    assert.deepEqual(retry.body,first.body);
+    assert.equal(retry.body.result.driveDisposition,'DO_NOT_DRIVE');
+    assert.equal(retry.body.result.diagnosisGenerated,false);
     assert.equal(aiCalls,0);
     assert.deepEqual((await get(base,path)).body.job,before);
   });

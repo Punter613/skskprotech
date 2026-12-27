@@ -148,7 +148,7 @@ paths:
       tags:
       - diagnose
       summary: Diagnose and persist a lifecycle job
-      description: Creates a shop-scoped lifecycle job, runs deterministic safety triage first, then the evidence-bound diagnosis. The result is a candidate, never a verified fault. Optional requestId or idempotencyKey binds one initial lifecycle to the exact submitted intake. An identical replay returns 409 with the existing lifecycle identity and no new diagnosis. AI rate limited.
+      description: Creates a shop-scoped lifecycle job, runs deterministic safety triage first, then the evidence-bound diagnosis. The result is a candidate, never a verified fault. Optional requestId or idempotencyKey binds one initial lifecycle to the exact submitted intake and claims one attempt in the first insert (Stride R1, #216). A same-key, same-intake retry never runs the engine again: while the attempt is running it returns 202 DIAGNOSIS_PROCESSING (status only); after completion or a recorded failure it replays the committed response exactly with header Idempotent-Replayed true; an attempt whose claim expired without an outcome returns 409 DIAGNOSIS_ATTEMPT_UNRESOLVED. Keyed jobs created before attempt records keep 409 DIAGNOSIS_CREATION_ALREADY_EXISTS. AI rate limited.
       operationId: runDiagnose
       security:
       - ShopApiKey: []
@@ -161,11 +161,38 @@ paths:
               $ref: '#/components/schemas/DiagnoseRequest'
       responses:
         '200':
-          description: Diagnosis candidate or safety-only result
+          description: Diagnosis candidate or safety-only result. On a keyed replay of a committed outcome the Idempotent-Replayed header is true.
+          headers:
+            Idempotent-Replayed:
+              description: true when this is the committed response of an earlier attempt with the same key, replayed without running the engine.
+              schema:
+                type: string
+            Idempotency-Status:
+              description: The keyed attempt state the retry observed (PROCESSING, COMPLETED, FAILED, UNRESOLVED).
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DiagnoseResponse'
+        '202':
+          description: The keyed attempt with this requestId is still running (DIAGNOSIS_PROCESSING). Status only, no diagnosis or partial evidence; carries jobId, status, attempt and the committed safety disposition. Poll GET /api/jobs/diagnosis-attempts/{requestId} instead of resubmitting.
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Error'
+                - type: object
+                  properties:
+                    jobId:
+                      type: string
+                    status:
+                      type: string
+                    attempt:
+                      type: object
+                      additionalProperties: true
+                    safetyDisposition:
+                      type: string
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -173,7 +200,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: Existing keyed initial diagnosis lifecycle (DIAGNOSIS_CREATION_ALREADY_EXISTS), conflicting intake (DIAGNOSIS_CREATION_KEY_REUSED), or lifecycle revision conflict. Recovery carries the scoped jobId, current status, and recorded safety disposition without a diagnosis candidate; Resume Job to read current state. NO_RECORDED_HOLD is not driving clearance.
+          description: Existing legacy keyed initial diagnosis lifecycle (DIAGNOSIS_CREATION_ALREADY_EXISTS), a keyed attempt whose claim expired without an outcome (DIAGNOSIS_ATTEMPT_UNRESOLVED), a stale attempt write refused by its fence (DIAGNOSIS_ATTEMPT_FENCED), conflicting intake (DIAGNOSIS_CREATION_KEY_REUSED), or lifecycle revision conflict. Recovery carries the scoped jobId, current status, and recorded safety disposition without a diagnosis candidate; Resume Job to read current state. NO_RECORDED_HOLD is not driving clearance.
           content:
             application/json:
               schema:
@@ -704,6 +731,65 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/diagnosis-attempts/{requestId}:
+    get:
+      tags:
+      - jobs
+      summary: Status of a keyed initial diagnosis attempt
+      description: Shop-scoped, read-only status of the keyed initial diagnosis created by this requestId (Stride R1, #216). A client whose POST /api/diagnose outcome is unknown (timeout, network loss, 202) polls this with bounded backoff instead of resubmitting. Status only, never a result or partial evidence. attempt.state is PROCESSING, COMPLETED, FAILED or UNRESOLVED (an expired claim is never re-executed); LEGACY for keyed jobs created before attempt records. The claim lease uses the application server clock. 404 means no job was recorded for this key in the caller's shop.
+      operationId: getDiagnosisAttempt
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: requestId
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 160
+          pattern: ^[A-Za-z0-9._:-]+$
+      responses:
+        '200':
+          description: Attempt status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  jobId:
+                    type: string
+                  status:
+                    type: string
+                  attempt:
+                    type: object
+                    properties:
+                      state:
+                        type: string
+                        enum:
+                        - PROCESSING
+                        - COMPLETED
+                        - FAILED
+                        - UNRESOLVED
+                        - LEGACY
+                    additionalProperties: true
+                  safetyDisposition:
+                    type: string
+                required:
+                - success
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /api/jobs/{id}:

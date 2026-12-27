@@ -149,16 +149,36 @@ function revisionConflictError(jobId, expectedRevision) {
 // guard have no revision and are treated as revision 0.
 // The memory cache is updated only after the durable write succeeds, so a
 // failed write can never be served back as if it had been saved.
-async function persist(job, shopId = '', { create = false, requireDurable = false } = {}) {
+// Stride R1: a keyed initial diagnosis carries diagnosisAttempt.fence, a random
+// token minted with the claim in the first insert. A completion or failure
+// write names the fence it holds; the write commits only while the stored
+// attempt is still PROCESSING under that same fence (and at the same revision),
+// so a stale worker can never overwrite an UNRESOLVED or completed attempt.
+function attemptFenceError(jobId) {
+  const error = new Error('This diagnosis attempt is no longer the active claim; its result was not recorded');
+  error.code = 'DIAGNOSIS_ATTEMPT_FENCED';
+  error.statusCode = 409;
+  error.jobId = jobId;
+  return error;
+}
+
+function holdsAttemptFence(job, expectedFence) {
+  return typeof expectedFence === 'string' && !!expectedFence &&
+    job?.diagnosisAttempt?.state === 'PROCESSING' && job.diagnosisAttempt.fence === expectedFence;
+}
+
+async function persist(job, shopId = '', { create = false, requireDurable = false, expectedFence } = {}) {
   assertPersistenceConfigured();
   const ownerShopId = normalizeShopId(shopId || job.shopId);
   if (ownerShopId) job.shopId = ownerShopId;
   const expectedRevision = create ? 0 : storedRevision(job);
   const key = cacheKey(job.jobId, ownerShopId);
   const saved = { ...job, revision: expectedRevision + 1 };
+  const fenced = !create && expectedFence !== undefined;
 
   if (!supabase) {
     const cached = memoryStore()[key];
+    if (fenced && !holdsAttemptFence(cached, expectedFence)) throw attemptFenceError(job.jobId);
     if (create ? cached : (cached && storedRevision(cached) !== expectedRevision)) {
       throw revisionConflictError(job.jobId, expectedRevision);
     }
@@ -201,12 +221,16 @@ async function persist(job, shopId = '', { create = false, requireDurable = fals
       query = expectedRevision > 0
         ? query.eq('payload->>revision', String(expectedRevision))
         : query.is('payload->revision', null);
+      if (fenced) {
+        query = query.eq('payload->diagnosisAttempt->>fence', String(expectedFence))
+          .eq('payload->diagnosisAttempt->>state', 'PROCESSING');
+      }
       const { data, error } = await query.select('job_id');
       if (error) throw error;
       written = Array.isArray(data) ? data.length : 0;
     }
   } catch (err) {
-    if (err?.code === 'JOB_REVISION_CONFLICT') {
+    if (['JOB_REVISION_CONFLICT', 'DIAGNOSIS_ATTEMPT_FENCED'].includes(err?.code)) {
       invalidateJobCache(saved.jobId, ownerShopId);
       throw err;
     }
@@ -224,6 +248,9 @@ async function persist(job, shopId = '', { create = false, requireDurable = fals
 
   if (written !== 1) {
     invalidateJobCache(saved.jobId, ownerShopId);
+    // A fenced write cannot tell a moved fence from a moved revision by row
+    // count alone; either way the caller no longer holds the active claim.
+    if (fenced) throw attemptFenceError(saved.jobId);
     throw revisionConflictError(saved.jobId, expectedRevision);
   }
   memoryStore()[key] = clonePayload(saved);
@@ -400,6 +427,10 @@ function creationRequestHash(value) {
   return crypto.createHash('sha256').update(json).digest('hex');
 }
 
+function initialDiagnosisJobId(shopId, key) {
+  return 'SKSK-D-' + creationRequestHash(['INITIAL_DIAGNOSIS_V1', normalizeShopId(shopId), key]).slice(0, 32).toUpperCase();
+}
+
 function replayInitialDiagnosisJob(existing, proposal) {
   if (existing.jobId !== proposal.jobId || existing.creationRequest?.kind !== 'INITIAL_DIAGNOSIS' ||
       existing.creationRequest?.version !== 1 || existing.creationRequest?.intakeFingerprint !== proposal.creationRequest.intakeFingerprint) {
@@ -407,6 +438,79 @@ function replayInitialDiagnosisJob(existing, proposal) {
       'DIAGNOSIS_CREATION_KEY_REUSED', 409);
   }
   return { created: false, job: existing };
+}
+
+// Stride R1 (#216, no migration): the claim lease uses the application
+// server's clock, not the database clock. #216 asks for database now(); that
+// needs an RPC or migration and is approximated here. Tests replace now().
+const diagnosisAttemptClock = { now: () => Date.now() };
+const DEFAULT_DIAGNOSIS_LEASE_MS = 15 * 60 * 1000; // longer than the 12-minute browser budget
+
+function diagnosisLeaseMs() {
+  const configured = Number(process.env.DIAGNOSIS_CLAIM_LEASE_MS);
+  return Number.isSafeInteger(configured) && configured >= 1000 ? configured : DEFAULT_DIAGNOSIS_LEASE_MS;
+}
+
+function attemptLeaseExpired(attempt, nowMs = diagnosisAttemptClock.now()) {
+  const expires = Date.parse(attempt?.leaseExpiresAt || '');
+  return !Number.isFinite(expires) || nowMs >= expires;
+}
+
+// Reads the truth about a keyed attempt for a same-key, same-intake retry.
+// It never runs or re-runs the engine. An expired PROCESSING claim is
+// recorded durably as UNRESOLVED (fenced) so a late, stale worker can no
+// longer complete it; a storage failure while recording it surfaces as 503.
+async function resolveDiagnosisAttempt(job, shopId = '') {
+  const attempt = job?.diagnosisAttempt;
+  if (!attempt || attempt.version !== 1) return { state: 'LEGACY', job };
+  if (attempt.state !== 'PROCESSING') return { state: attempt.state, job };
+  if (!attemptLeaseExpired(attempt)) return { state: 'PROCESSING', job };
+  try {
+    const marked = await patchJob(job.jobId, {
+      diagnosisAttempt: {
+        ...attempt,
+        state: 'UNRESOLVED',
+        unresolvedAt: new Date(diagnosisAttemptClock.now()).toISOString(),
+        reason: 'LEASE_EXPIRED_WITHOUT_COMPLETION'
+      }
+    }, shopId, { expectedRevision: storedRevision(job), expectedFence: attempt.fence, requireDurable: true });
+    return { state: 'UNRESOLVED', job: marked };
+  } catch (error) {
+    if (!['JOB_REVISION_CONFLICT', 'DIAGNOSIS_ATTEMPT_FENCED'].includes(error?.code)) throw error;
+    // Another request settled the attempt first; report what it committed.
+    const current = await getJob(job.jobId, shopId, { fresh: true });
+    if (!current) throw error;
+    if (current.diagnosisAttempt?.version !== 1) return { state: 'LEGACY', job: current };
+    return { state: current.diagnosisAttempt.state, job: current };
+  }
+}
+
+// Read-only status view of a keyed attempt for shop-scoped polling: never the
+// fence, never the stored response, never partial evidence. An expired
+// PROCESSING claim reads as UNRESOLVED (its worker refuses to record late).
+function publicDiagnosisAttempt(job, nowMs = diagnosisAttemptClock.now()) {
+  const attempt = job?.diagnosisAttempt;
+  if (!attempt || attempt.version !== 1) return null;
+  const state = attempt.state === 'PROCESSING' && attemptLeaseExpired(attempt, nowMs) ? 'UNRESOLVED' : attempt.state;
+  return {
+    state,
+    claimedAt: attempt.claimedAt || null,
+    leaseExpiresAt: attempt.leaseExpiresAt || null,
+    ...(attempt.settledAt ? { settledAt: attempt.settledAt } : {}),
+    ...(attempt.unresolvedAt ? { unresolvedAt: attempt.unresolvedAt } : {}),
+    clock: attempt.clock || 'APP_SERVER'
+  };
+}
+
+function withPublicDiagnosisAttempt(job) {
+  if (!job || !job.diagnosisAttempt) return job;
+  return { ...job, diagnosisAttempt: publicDiagnosisAttempt(job) };
+}
+
+// A fenced write of the attempt record alone (used when a committed
+// deterministic hold refuses a contradictory downstream answer).
+async function recordDiagnosisAttempt(jobId, attempt, shopId = '', { expectedRevision, expectedFence } = {}) {
+  return patchJob(jobId, { diagnosisAttempt: attempt }, shopId, { expectedRevision, expectedFence, requireDurable: true });
 }
 
 // Null means the caller did not opt into keyed creation. Legacy unkeyed callers
@@ -419,7 +523,7 @@ async function createInitialDiagnosisJob(input = {}, shopId = '') {
   assertPersistenceConfigured();
   const owner = normalizeShopId(shopId);
   const { requestId, idempotencyKey, jobId: ignoredJobId, shopId: ignoredShopId, ...intake } = input;
-  const jobId = 'SKSK-D-' + creationRequestHash(['INITIAL_DIAGNOSIS_V1', owner, key]).slice(0, 32).toUpperCase();
+  const jobId = initialDiagnosisJobId(owner, key);
   const job = buildNewJob({ ...intake, jobId }, owner);
   // Bind all submitted diagnostic input, including non-persisted measurement,
   // provenance and pricing fields. Only key aliases and untrusted identity are
@@ -449,10 +553,23 @@ async function createInitialDiagnosisJob(input = {}, shopId = '') {
     job.status = 'TESTING';
     job.diagnosis = { result, traceLog: null, revision: 1, recordedAt: job.createdAt };
   }
+  // Stride R1: the claim is committed in the same first insert as the job, so
+  // "job exists" and "an attempt was claimed" can never disagree. The lease is
+  // read from this server's clock (no migration; see diagnosisAttemptClock).
+  const claimedAtMs = diagnosisAttemptClock.now();
+  job.diagnosisAttempt = {
+    version: 1,
+    state: 'PROCESSING',
+    claimedAt: new Date(claimedAtMs).toISOString(),
+    leaseExpiresAt: new Date(claimedAtMs + diagnosisLeaseMs()).toISOString(),
+    clock: 'APP_SERVER',
+    fence: crypto.randomBytes(16).toString('hex')
+  };
   const existing = await getJob(jobId, owner, { fresh: true });
   if (existing) return replayInitialDiagnosisJob(existing, job);
   try {
-    return { created: true, job: await persist(job, owner, { create: true, requireDurable: true }) };
+    const created = await persist(job, owner, { create: true, requireDurable: true });
+    return { created: true, job: created, fence: created.diagnosisAttempt.fence };
   } catch (error) {
     if (error?.code !== 'JOB_REVISION_CONFLICT') throw error;
     const existing = await getJob(jobId, owner, { fresh: true });
@@ -702,9 +819,10 @@ async function createReturnVisit(priorJobId, input = {}, shopId = '') {
   return result ? result.job : null;
 }
 
-async function patchJob(jobId, patch = {}, shopId = '', { expectedRevision, requireDurable = false } = {}) {
+async function patchJob(jobId, patch = {}, shopId = '', { expectedRevision, requireDurable = false, expectedFence } = {}) {
   const job = await getJob(jobId, shopId);
   if (!job) return null;
+  if (expectedFence !== undefined && !holdsAttemptFence(job, expectedFence)) throw attemptFenceError(jobId);
   if (expectedRevision !== undefined && storedRevision(job) !== expectedRevision) {
     throw revisionConflictError(jobId, expectedRevision);
   }
@@ -712,7 +830,7 @@ async function patchJob(jobId, patch = {}, shopId = '', { expectedRevision, requ
   assertPatchStatusTransition(job.status, nextStatus, job, patch);
   const { revision: _ignoredRevision, ...safePatch } = patch || {};
   const updated = { ...job, ...safePatch, status: nextStatus, updatedAt: nowIso() };
-  return persist(updated, shopId, { requireDurable });
+  return persist(updated, shopId, { requireDurable, ...(expectedFence !== undefined ? { expectedFence } : {}) });
 }
 
 function comparableVin(value) {
@@ -740,7 +858,7 @@ function bindEvidencePacketVin(packet, job) {
 // revision-guarded write as the result, so a diagnosis result can never be
 // stored without the packet that VERIFY, reassessment and the knowledge core read.
 async function recordDiagnosis(jobId, diagnosis, traceLog = null, shopId = '', options = {}) {
-  const { evidencePacket, intake, ...writeOptions } = options || {};
+  const { evidencePacket, intake, diagnosisAttempt, ...writeOptions } = options || {};
   // An explicit insufficient-evidence result (no candidate, not repair-authorized)
   // may be persisted for testing; an explicit safety-only hold may
   // also be retained without a cause. VERIFY and Estimate still require a candidate.
@@ -755,15 +873,18 @@ async function recordDiagnosis(jobId, diagnosis, traceLog = null, shopId = '', o
   return patchJob(jobId, {
     status: 'TESTING',
     ...(intake ? { intake } : {}),
+    ...(diagnosisAttempt ? { diagnosisAttempt } : {}),
     diagnosis: { result, traceLog, revision: 1, recordedAt: nowIso(), ...(boundPacket ? { evidencePacket: boundPacket } : {}) }
   }, shopId, writeOptions);
 }
 
 async function recordDiagnosisFailure(jobId, error, shopId = '', options = {}) {
+  const { diagnosisAttempt, ...writeOptions } = options || {};
   return patchJob(jobId, {
     status: 'DIAG_FAILED',
+    ...(diagnosisAttempt ? { diagnosisAttempt } : {}),
     diagnosis: { error: String(error || 'Diagnosis failed'), recordedAt: nowIso() }
-  }, shopId, options);
+  }, shopId, writeOptions);
 }
 
 async function recordUnverifiedDiagnosis(jobId, shopId = '') {
@@ -1121,6 +1242,14 @@ module.exports = {
   createJob,
   createEstimateOnlyJob,
   createInitialDiagnosisJob,
+  resolveDiagnosisAttempt,
+  recordDiagnosisAttempt,
+  attemptLeaseExpired,
+  diagnosisAttemptClock,
+  initialDiagnosisJobId,
+  publicDiagnosisAttempt,
+  withPublicDiagnosisAttempt,
+  creationRequestKeyFormat: value => typeof value === 'string' && value.length > 0 && value.length <= 160 && !/[^A-Za-z0-9._:-]/.test(value),
   getJob,
   patchJob,
   createReturnVisit,

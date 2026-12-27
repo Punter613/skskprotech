@@ -111,16 +111,21 @@ test('keyed first reported hold survives a contradictory downstream success or f
     resetJobs();
     let calls=0;
     await withServer(async base=>{
-      const submit=async()=>{const response=await fetch(base+'/api/diagnose',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestId:'held-insert',symptoms:['Brake pedal sinks to the floor']})});return {status:response.status,body:await response.json()};};
+      const submit=async()=>{const response=await fetch(base+'/api/diagnose',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestId:'held-insert',symptoms:['Brake pedal sinks to the floor']})});return {status:response.status,replayed:response.headers.get('idempotent-replayed'),body:await response.json()};};
       const first=await submit();
       assert.equal(first.status,409);
       assert.equal(first.body.safetyDisposition,'DO_NOT_DRIVE');
       assert.equal(first.body.result,undefined);
       const before=JSON.parse(JSON.stringify(Object.values(global.__jobs)[0]));
-      assert.equal(before.revision,1);
+      // Stride R1: the hold answer is committed as this attempt's outcome
+      // (revision 2); the insert-time hold itself is untouched.
+      assert.equal(before.revision,2);
+      assert.equal(before.diagnosisAttempt.state,'COMPLETED');
       assert.equal(before.diagnosis.result.driveDisposition,'DO_NOT_DRIVE');
       const retry=await submit();
       assert.equal(retry.status,409);
+      assert.equal(retry.replayed,'true');
+      assert.deepEqual(retry.body,first.body);
       assert.equal(retry.body.jobId,first.body.jobId);
       assert.equal(retry.body.safetyDisposition,'DO_NOT_DRIVE');
       assert.equal(calls,1);
@@ -129,19 +134,22 @@ test('keyed first reported hold survives a contradictory downstream success or f
   }
 });
 
-test('keyed provider failure recovers existing DIAG_FAILED job without another downstream invocation',async()=>{
+test('keyed provider failure replays the terminal DIAG_FAILED outcome without another downstream invocation',async()=>{
   let calls=0;
   await withServer(async base=>{
-    const submit=async()=>{const response=await fetch(base+'/api/diagnose',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestId:'failure-replay',symptoms:['Rough idle']})});return {status:response.status,body:await response.json()};};
+    const submit=async()=>{const response=await fetch(base+'/api/diagnose',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestId:'failure-replay',symptoms:['Rough idle']})});return {status:response.status,replayed:response.headers.get('idempotent-replayed'),body:await response.json()};};
     const first=await submit();
     assert.equal(first.status,503);assert.match(first.body.jobId,/^SKSK-D-/);
     const before=JSON.parse(JSON.stringify(Object.values(global.__jobs)[0]));
     assert.equal(before.status,'DIAG_FAILED');
+    // Stride R1: a same-key retry replays the committed terminal failure
+    // exactly (no new engine run); a new diagnosis needs a new key.
     const retry=await submit();
-    assert.equal(retry.status,409);
-    assert.equal(retry.body.code,'DIAGNOSIS_CREATION_ALREADY_EXISTS');
+    assert.equal(retry.status,503);
+    assert.equal(retry.replayed,'true');
+    assert.deepEqual(retry.body,first.body);
     assert.equal(retry.body.jobId,first.body.jobId);
-    assert.equal(retry.body.status,'DIAG_FAILED');
+    assert.equal(before.diagnosisAttempt.state,'FAILED');
     assert.equal(calls,1);
     assert.deepEqual(Object.values(global.__jobs)[0],before);
   },(req,res)=>{calls++;return res.status(503).json({success:false,error:'Unavailable'});});

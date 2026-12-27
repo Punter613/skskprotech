@@ -162,7 +162,7 @@ test('resume lookup: own shop reads its job; another shop and anonymous callers 
         method:'POST',headers:{'content-type':'application/json',...(key?{'X-SKSK-API-Key':key}:{})},
         body:JSON.stringify({requestId:'scoped-diagnosis-key',symptoms:['Rough idle'],...extra})
       });
-      return {status:response.status,body:await response.json()};
+      return {status:response.status,replayed:response.headers.get('idempotent-replayed'),body:await response.json()};
     };
     assert.equal((await createDiagnostic(null)).status,401);
     assert.equal(admittedDiagnoses,0);
@@ -172,10 +172,12 @@ test('resume lookup: own shop reads its job; another shop and anonymous callers 
     const alphaId=diagnosticAlpha.body.jobId;
     assert.equal((await getJob(alphaId,'shop_alpha')).status,'DIAG_FAILED');
     assert.equal(await getJob(alphaId,'shop_beta'),null);
+    // Stride R1: the same shop's same-key retry replays its terminal failure.
     const replayAlpha=await createDiagnostic('resume-alpha-key');
-    assert.equal(replayAlpha.status,409);
+    assert.equal(replayAlpha.status,503);
+    assert.equal(replayAlpha.replayed,'true');
     assert.equal(replayAlpha.body.jobId,alphaId);
-    assert.equal(replayAlpha.body.code,'DIAGNOSIS_CREATION_ALREADY_EXISTS');
+    assert.deepEqual(replayAlpha.body,diagnosticAlpha.body);
     const diagnosticBeta=await createDiagnostic('resume-beta-key');
     assert.equal(diagnosticBeta.status,503);
     assert.notEqual(diagnosticBeta.body.jobId,alphaId);

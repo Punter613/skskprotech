@@ -336,9 +336,71 @@
   // than an explicit NO_RECORDED_HOLD is treated as held (fail closed), and
   // NO_RECORDED_HOLD never means safe to drive.
   function diagnosisCreationRecovery(err) {
+    if (err?.code === 'DIAGNOSIS_ATTEMPT_RECOVERED' && err.recovery) return err.recovery;
     const d = err?.data;
-    if (err?.status !== 409 || d?.code !== 'DIAGNOSIS_CREATION_ALREADY_EXISTS' || typeof d.jobId !== 'string' || !KEYED_DIAGNOSIS_JOB_ID.test(d.jobId)) return null;
-    return { jobId: d.jobId, status: String(d.status || 'UNKNOWN').toUpperCase(), held: d.safetyDisposition !== 'NO_RECORDED_HOLD', safetyWarning: typeof d.safetyWarning === 'string' ? d.safetyWarning : '' };
+    if (err?.status !== 409 || !['DIAGNOSIS_CREATION_ALREADY_EXISTS', 'DIAGNOSIS_ATTEMPT_UNRESOLVED'].includes(d?.code) || typeof d.jobId !== 'string' || !KEYED_DIAGNOSIS_JOB_ID.test(d.jobId)) return null;
+    const state = d.code === 'DIAGNOSIS_ATTEMPT_UNRESOLVED' ? ' · OUTCOME UNRESOLVED' : '';
+    return { jobId: d.jobId, status: String(d.status || 'UNKNOWN').toUpperCase() + state, held: d.safetyDisposition !== 'NO_RECORDED_HOLD', safetyWarning: typeof d.safetyWarning === 'string' ? d.safetyWarning : '' };
+  }
+
+  // Stride R1 (#216), matching lifecycle.html: an ambiguous outcome (timeout,
+  // network loss, or 202 DIAGNOSIS_PROCESSING) polls the shop-scoped attempt
+  // status for the SAME requestId with bounded backoff. It never resubmits the
+  // diagnosis and never mints a new key.
+  const DIAGNOSIS_POLL_DELAYS_MS = [2000, 4000, 8000, 15000, 30000, 30000, 30000];
+  function isDiagnosisProcessing(d) {
+    return !!d && d.code === 'DIAGNOSIS_PROCESSING' && typeof d.jobId === 'string' && KEYED_DIAGNOSIS_JOB_ID.test(d.jobId);
+  }
+  function isAmbiguousDiagnosisOutcome(err) {
+    if (isDiagnosisProcessing(err) || isDiagnosisProcessing(err?.data)) return true;
+    return err?.code === 'DIAGNOSE_TIMEOUT' || (!err?.status && err?.name !== 'AbortError' && !!err && typeof err === 'object' && typeof err.message === 'string');
+  }
+  function diagnosisPollWait(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+  async function getDiagnosisAttempt(requestId) {
+    const res = await fetchWithTimeout(`${API_BASE}/api/jobs/diagnosis-attempts/${encodeURIComponent(requestId)}`, {
+      method: 'GET',
+      headers: { 'Accept': 'application/json' }
+    }, 15000);
+    const data = await readBody(res);
+    if (!res.ok) { const e = new Error(data?.error || `Request failed (${res.status})`); e.status = res.status; e.data = data; throw e; }
+    return data;
+  }
+  async function diagnosisAfterAmbiguity(intent, outcome, delays = DIAGNOSIS_POLL_DELAYS_MS) {
+    if (!isAmbiguousDiagnosisOutcome(outcome)) throw outcome;
+    const requestId = intent?.body?.requestId;
+    let misses = 0;
+    let lastState = '';
+    for (const delay of delays) {
+      await diagnosisPollWait(delay);
+      let d;
+      try {
+        d = await getDiagnosisAttempt(requestId);
+      } catch (err) {
+        const status = Number(err?.status) || 0;
+        if (status === 404) { if (++misses >= 2) break; continue; }
+        if (status >= 400 && status < 500 && status !== 429) break;
+        continue;
+      }
+      misses = 0;
+      const state = String(d?.attempt?.state || '');
+      lastState = state;
+      if (state === 'PROCESSING') continue;
+      if (typeof d?.jobId !== 'string' || !KEYED_DIAGNOSIS_JOB_ID.test(d.jobId)) break;
+      const e = new Error('Diagnosis outcome recovered from the server.');
+      e.code = 'DIAGNOSIS_ATTEMPT_RECOVERED';
+      e.data = { jobId: d.jobId };
+      e.recovery = { jobId: d.jobId, status: String(d.status || 'UNKNOWN').toUpperCase() + (state && state !== 'COMPLETED' ? ' · ' + state : ''), held: d.safetyDisposition !== 'NO_RECORDED_HOLD', safetyWarning: '' };
+      throw e;
+    }
+    const e = new Error(lastState === 'PROCESSING'
+      ? 'The original diagnosis is still running on the server. No new diagnosis was started. Press Diagnose again with the same details to check it again with the same request ID.'
+      : misses >= 2
+        ? 'No job was recorded for this diagnosis request. Press Diagnose again with the same details to resend the same request ID safely.'
+        : 'The diagnosis outcome could not be confirmed yet. Press Diagnose again with the same details to check it again with the same request ID; a recorded job is never diagnosed twice.');
+    e.code = 'DIAGNOSIS_OUTCOME_PENDING';
+    throw e;
   }
 
   // Recovery never reruns the provider, never auto-loads a job into this page
@@ -419,13 +481,14 @@
       const intent = diagnosisAttempt(payload);
       let data;
       try {
-        data = await postDiagnose(intent.body);
+        data = await postDiagnose(intent.body).catch(err => diagnosisAfterAmbiguity(intent, err));
+        if (isDiagnosisProcessing(data)) data = await diagnosisAfterAmbiguity(intent, data);
         settleDiagnosisIntent(intent, { ok: true, data });
       } catch (err) {
         settleDiagnosisIntent(intent, { status: err.status, data: err.data });
         const recovered = diagnosisCreationRecovery(err);
         if (recovered) { showDiagnosisRecovery(card, recovered, locked); return; }
-        if (diagnosisIntent === intent && !locked) err.message = (err.message || 'Diagnosis failed') + PENDING_RETRY_NOTE;
+        if (diagnosisIntent === intent && !locked && err.code !== 'DIAGNOSIS_OUTCOME_PENDING') err.message = (err.message || 'Diagnosis failed') + PENDING_RETRY_NOTE;
         if (!locked) {
           if (err.status !== 503 || err.code !== 'PROVIDER_CAPACITY') throw err;
           const v = payload.vehicle || {};

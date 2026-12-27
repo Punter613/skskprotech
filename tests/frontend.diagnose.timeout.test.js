@@ -139,24 +139,29 @@ function commandCenter({symptoms=''}={}){
     insertBefore(n){this.append(n)},remove(){els.delete(this.id)},setAttribute(){},scrollIntoView(){},querySelector:()=>null,classList:{add(){},remove(){}}});
   const get=id=>{if(!els.has(id))els.set(id,make(id));return els.get(id)};
   get('diagSymptoms').value=symptoms;get('diagVin').value='1FTFW1E50PFA00000';['skskSafetyLockHost','diagnoseResult','btnDiagnose','diagNotes','diagCodes','diagMileage'].forEach(get);
-  const requests=[],writes=[];let capture=null;
+  const requests=[],writes=[],polls=[];let capture=null;
   const store=new Map();
+  // Stride R1: attempt-status polls are answered here (default: no job
+  // recorded) and kept out of `requests`; backoff timers run immediately.
+  const control={attemptStatus:()=>({status:404,data:{success:false,code:'DIAGNOSIS_ATTEMPT_NOT_FOUND'}})};
   const ctx={
+    setTimeout:(fn,ms,...a)=>Number(ms)<=30000?setImmediate(fn,...a):setTimeout(fn,ms,...a),clearTimeout,
     crypto:{randomUUID:()=>require('node:crypto').randomUUID()},
     window:{SKSKEscape:require('../public/js/sksk-escape.js')},
     document:{getElementById:id=>els.get(id)||null,createElement:()=>make(''),querySelector:()=>null,querySelectorAll:()=>[],addEventListener(type,fn){if(type==='click')capture=fn}},
     sessionStorage:{setItem:(k,v)=>{writes.push([k,v]);store.set(k,v)},removeItem:k=>store.delete(k),getItem:k=>store.get(k)||null},
     API_BASE:'',setLoading(){},splitLines:v=>String(v||'').split('\n').filter(Boolean),splitList:v=>String(v||'').split(',').filter(Boolean),
     activeVehicleForVin:()=>({}),translateCustomerSpeak:async()=>{},renderDiagnose(){},renderEstimate(){},
-    fetchWithTimeout:(url,opts,ms)=>new Promise((resolve,reject)=>{requests.push({url,ms,body:JSON.parse(opts.body),
+    fetchWithTimeout:(url,opts,ms)=>String(url).startsWith('/api/jobs/diagnosis-attempts/')?(polls.push(url),Promise.resolve((({status,data})=>({url,ok:status<400,status,data}))(control.attemptStatus(url,polls.length))))
+      :new Promise((resolve,reject)=>{requests.push({url,ms,body:JSON.parse(opts.body),
       respond(data,status=200){resolve({url,ok:status<400,status,data})},fail(err){reject(err)}})}),
     readBody:async res=>res.data
   };
   vm.runInNewContext(commandCenterJs,ctx);
   const flush=()=>new Promise(r=>setImmediate(r));
-  return{get,requests,writes,ctx,
+  return{get,requests,writes,ctx,polls,control,
     click(){capture({target:{closest:sel=>sel==='#btnDiagnose'?get('btnDiagnose'):null},preventDefault(){},stopImmediatePropagation(){}})},
-    async settle(){for(let i=0;i<5;i++)await flush()}};
+    async settle(){for(let i=0;i<40;i++)await flush()}};
 }
 test('Command Center diagnosis sends one secure key, a 12-minute budget, and retries the identical body after an ambiguous failure',async()=>{
   const h=commandCenter();
@@ -167,7 +172,10 @@ test('Command Center diagnosis sends one secure key, a 12-minute budget, and ret
   assert.equal(first.ms,12*60*1000);
   const abort=new Error('aborted');abort.name='AbortError';
   first.fail(abort);await h.settle();
-  assert.match(h.get('diagnoseResult').innerHTML,/timed out\. The server may have created a job\. Press Diagnose again with the same details/);
+  // Stride R1: the timeout polls the attempt status for the same key first.
+  assert.deepEqual(h.polls,['/api/jobs/diagnosis-attempts/'+first.body.requestId,'/api/jobs/diagnosis-attempts/'+first.body.requestId]);
+  assert.equal(h.requests.length,1,'polling never resubmits');
+  assert.match(h.get('diagnoseResult').innerHTML,/No job was recorded for this diagnosis request\. Press Diagnose again with the same details/);
   assert.equal(h.ctx.window.SKSKLegacyLifecycle.hasPendingDiagnosis(),true);
   h.click();await h.settle();
   assert.deepEqual(h.requests[1].body,first.body,'retry resends the identical keyed body');

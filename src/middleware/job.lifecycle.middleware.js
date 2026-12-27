@@ -4,6 +4,10 @@ const { parseMileage } = require('../core/mileage');
 const {
   createJob,
   createInitialDiagnosisJob,
+  resolveDiagnosisAttempt,
+  recordDiagnosisAttempt,
+  attemptLeaseExpired,
+  diagnosisAttemptClock,
   getJob,
   patchJob,
   recordDiagnosis,
@@ -63,14 +67,20 @@ function forwardLifecycleError(err, res, next) {
       code: err.code
     });
   }
-  if (['INVALID_DIAGNOSIS_CREATION_KEY', 'DIAGNOSIS_CREATION_KEY_REUSED'].includes(err?.code)) {
+  if (['INVALID_DIAGNOSIS_CREATION_KEY', 'DIAGNOSIS_CREATION_KEY_REUSED', 'DIAGNOSIS_ATTEMPT_FENCED'].includes(err?.code)) {
     return res.status(err.statusCode).json({ success: false, error: err.message, code: err.code });
   }
   return next(err);
 }
 
+function committedHold(job) {
+  return job?.diagnosis?.result?.driveDisposition === 'DO_NOT_DRIVE' || job?.diagnosis?.result?.safetyTriage === 'DETERMINISTIC';
+}
+
+const HOLD_WARNING = 'DO NOT DRIVE. No clearance is recorded. Arrange towing and professional stationary inspection.';
+
 function creationRecovery(job) {
-  const held = job.diagnosis?.result?.driveDisposition === 'DO_NOT_DRIVE' || job.diagnosis?.result?.safetyTriage === 'DETERMINISTIC';
+  const held = committedHold(job);
   return {
     success: false,
     code: 'DIAGNOSIS_CREATION_ALREADY_EXISTS',
@@ -78,7 +88,87 @@ function creationRecovery(job) {
     jobId: job.jobId,
     status: job.status,
     safetyDisposition: held ? 'DO_NOT_DRIVE' : 'NO_RECORDED_HOLD',
-    ...(held ? { safetyWarning: 'DO NOT DRIVE. No clearance is recorded. Arrange towing and professional stationary inspection.' } : {})
+    ...(held ? { safetyWarning: HOLD_WARNING } : {})
+  };
+}
+
+// Stride R1 (#216): a same-key, same-intake retry of a keyed initial diagnosis
+// gets the truth about the original attempt and never runs the engine again.
+//   PROCESSING (lease live)  -> 202 status only, no partial evidence
+//   UNRESOLVED (lease ended) -> 409, outcome unknown, never re-executed
+//   COMPLETED / FAILED       -> the committed response, replayed exactly
+// Keyed jobs written before this change carry no attempt record and keep the
+// existing 409 DIAGNOSIS_CREATION_ALREADY_EXISTS recovery.
+function attemptView(attempt) {
+  return {
+    state: attempt.state,
+    claimedAt: attempt.claimedAt,
+    leaseExpiresAt: attempt.leaseExpiresAt,
+    ...(attempt.unresolvedAt ? { unresolvedAt: attempt.unresolvedAt } : {})
+  };
+}
+
+function holdFields(job) {
+  return committedHold(job)
+    ? { safetyDisposition: 'DO_NOT_DRIVE', safetyWarning: job.diagnosis?.result?.safetyWarning || HOLD_WARNING }
+    : { safetyDisposition: 'NO_RECORDED_HOLD' };
+}
+
+function storedBodyCarriesHold(text) {
+  try {
+    const body = JSON.parse(text);
+    return body?.safetyDisposition === 'DO_NOT_DRIVE' || body?.result?.driveDisposition === 'DO_NOT_DRIVE';
+  } catch (_) {
+    return false;
+  }
+}
+
+function sendAttemptReplay(res, state, job) {
+  const attempt = job.diagnosisAttempt || {};
+  res.set('Idempotency-Status', state);
+  if (state === 'PROCESSING') {
+    const remainingMs = Math.max(0, Date.parse(attempt.leaseExpiresAt) - diagnosisAttemptClock.now());
+    res.set('Retry-After', String(Math.min(30, Math.max(1, Math.ceil(remainingMs / 1000)))));
+    return res.status(202).json({
+      success: false,
+      code: 'DIAGNOSIS_PROCESSING',
+      error: 'The original diagnosis request is still running. No new diagnosis was started. Check the job status instead of resubmitting.',
+      jobId: job.jobId,
+      status: job.status,
+      attempt: attemptView(attempt),
+      ...holdFields(job)
+    });
+  }
+  if (state === 'UNRESOLVED') {
+    return res.status(409).json({
+      success: false,
+      code: 'DIAGNOSIS_ATTEMPT_UNRESOLVED',
+      error: 'The original diagnosis attempt did not record an outcome before its claim expired. It was not run again. Review the job with Resume Job; a new diagnosis needs a new, deliberate request.',
+      jobId: job.jobId,
+      status: job.status,
+      attempt: attemptView(attempt),
+      ...holdFields(job)
+    });
+  }
+  const stored = attempt.response;
+  const usable = stored && Number.isInteger(stored.status) && stored.status >= 200 && stored.status < 600 &&
+    typeof stored.body === 'string';
+  // A committed deterministic hold always survives replay: a stored body that
+  // does not carry it (or no stored body) is never replayed over the hold.
+  if (!usable || (committedHold(job) && !storedBodyCarriesHold(stored.body))) {
+    res.status(409);
+    return res.json({ ...creationRecovery(job), attempt: attemptView(attempt) });
+  }
+  res.set('Idempotent-Replayed', 'true');
+  return res.status(stored.status).type('application/json').send(stored.body);
+}
+
+function settledAttempt(attempt, state, status, body) {
+  return {
+    ...(attempt || {}),
+    state,
+    settledAt: new Date(diagnosisAttemptClock.now()).toISOString(),
+    response: { status, body: JSON.stringify(body) }
   };
 }
 
@@ -243,7 +333,11 @@ async function diagnosisLifecycle(req, res, next) {
     const dtcEvidence = resolveRequestDtcEvidence(req.body || {});
     const { jobId: _untrustedJobId, shopId: _untrustedShopId, ...diagnosisInput } = req.body || {};
     const keyed = await createInitialDiagnosisJob(diagnosisInput, req.shopId);
-    if (keyed && !keyed.created) return res.status(409).json(creationRecovery(keyed.job));
+    if (keyed && !keyed.created) {
+      const resolved = await resolveDiagnosisAttempt(keyed.job, req.shopId);
+      if (resolved.state === 'LEGACY') return res.status(409).json(creationRecovery(resolved.job));
+      return sendAttemptReplay(res, resolved.state, resolved.job);
+    }
     let job = keyed?.job;
     if (!job) {
       job = await createJob(diagnosisInput, req.shopId);
@@ -257,7 +351,9 @@ async function diagnosisLifecycle(req, res, next) {
         }
       }, req.shopId, { expectedRevision: Number(job?.revision) || 0 });
     }
-    const options = { expectedRevision: job.revision, ...(keyed ? { requireDurable: true } : {}) };
+    const fence = keyed?.fence;
+    const claim = keyed ? job.diagnosisAttempt : null;
+    const options = { expectedRevision: job.revision, ...(keyed ? { requireDurable: true, expectedFence: fence } : {}) };
 
     req.jobLifecycle = job;
     const { requestId: _requestId, idempotencyKey: _idempotencyKey, ...routeInput } = diagnosisInput;
@@ -265,6 +361,24 @@ async function diagnosisLifecycle(req, res, next) {
 
     wrapJson(res, async originalPayload => {
       const payload = await applyDiagnosisConfigurationBoundary(req, originalPayload);
+      // Stride R1: a worker whose claim lease ended records nothing; the
+      // attempt is (or will be) reported UNRESOLVED, never a late success.
+      if (keyed && attemptLeaseExpired(claim)) {
+        try {
+          await resolveDiagnosisAttempt(await getJob(job.jobId, req.shopId, { fresh: true }) || job, req.shopId);
+        } catch (err) {
+          console.error('[JobLifecycle] expired diagnosis claim could not be marked UNRESOLVED:', err?.code || err?.message);
+        }
+        res.status(409);
+        return {
+          success: false,
+          code: 'DIAGNOSIS_ATTEMPT_UNRESOLVED',
+          error: 'The diagnosis ran past its claim and its outcome was not recorded. It will not be run again automatically. Review the job with Resume Job.',
+          jobId: job.jobId,
+          status: job.status,
+          ...holdFields(job)
+        };
+      }
       // A deterministic reported hold already committed with a keyed intake
       // cannot be replaced by a failing or contradictory downstream response.
       if (keyed && job.diagnosis?.result?.driveDisposition === 'DO_NOT_DRIVE' &&
@@ -273,7 +387,17 @@ async function diagnosisLifecycle(req, res, next) {
             payload.result?.safetyTriage === 'DETERMINISTIC' && payload.result?.primaryCause === '' &&
             ['DETERMINISTIC_REPORTED_HOLD', 'DETERMINISTIC_PROVISIONAL_HOLD'].includes(payload.result?.safetyAuthority))) {
         res.status(409);
-        return creationRecovery(job);
+        const recovery = creationRecovery(job);
+        // The hold answer is the committed outcome of this attempt; record it
+        // (fenced) so a same-key retry replays it. A failed record still
+        // returns the hold: the restriction is already durable.
+        try {
+          await recordDiagnosisAttempt(job.jobId, settledAttempt(claim, 'COMPLETED', 409, recovery), req.shopId,
+            { expectedRevision: job.revision, expectedFence: fence });
+        } catch (err) {
+          console.error('[JobLifecycle] held diagnosis attempt record failed:', err?.code || err?.message);
+        }
+        return recovery;
       }
       if (payload?.success && payload?.result) {
         // B7: build the evidence packet first, then persist the result, the
@@ -284,6 +408,9 @@ async function diagnosisLifecycle(req, res, next) {
         // while the provider request was in flight; the intake is derived from
         // the snapshot at that guarded revision.
         const evidencePacket = packetFromDiagnosisRequest(req, payload);
+        const body = { ...payload, jobId: job.jobId, invoiceNumber: job.jobId };
+        // Stride R1: the exact response is committed in the same fenced write
+        // as the result, so a same-key retry replays it byte for byte.
         await recordDiagnosis(job.jobId, payload.result, payload.traceLog || null, req.shopId, {
           ...options,
           evidencePacket,
@@ -291,12 +418,17 @@ async function diagnosisLifecycle(req, res, next) {
             ...(job.intake || {}),
             dtcEvidence: publicDtcEvidence(dtcEvidence),
             obdCodes: trustedDtcCodes(dtcEvidence)
-          }
+          },
+          ...(keyed ? { diagnosisAttempt: settledAttempt(claim, 'COMPLETED', res.statusCode, body) } : {})
         });
-        return { ...payload, jobId: job.jobId, invoiceNumber: job.jobId };
+        return body;
       }
-      await recordDiagnosisFailure(job.jobId, payload?.details || payload?.error || 'Diagnosis failed', req.shopId, options);
-      return { ...payload, jobId: job.jobId, invoiceNumber: job.jobId };
+      const body = { ...payload, jobId: job.jobId, invoiceNumber: job.jobId };
+      await recordDiagnosisFailure(job.jobId, payload?.details || payload?.error || 'Diagnosis failed', req.shopId, {
+        ...options,
+        ...(keyed ? { diagnosisAttempt: settledAttempt(claim, 'FAILED', res.statusCode, body) } : {})
+      });
+      return body;
     });
     next();
   } catch (err) {
