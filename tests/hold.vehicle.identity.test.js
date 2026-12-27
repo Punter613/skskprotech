@@ -223,6 +223,24 @@ test('ruling 1: a hazard test recorded after a clearance flips CLEARED back to D
   });
 });
 
+test('J1 (Dec 26 2026): the H1 residual phrasing "now shows cords at the shoulder" re-holds after a clearance', async () => {
+  await withStore(async () => {
+    const s = svc();
+    const { atomicUnverifiedDiagnosis } = require('../src/services/atomic.evidence.reassessment');
+    const h = await held('shop_a', { vin: '1FTFW1EF5FFA00057' });
+    await s.setClearanceCode('shop_a', { code: CODE, holder: 'Bay 3 supervisor' }, OWNER);
+    await s.clearSafetyHold(h.jobId, 'shop_a', { code: CODE, evidence: EVIDENCE, attestation: s.ATTESTATION }, OWNER);
+    const retest = { id: 'retest-j1', name: 'Tire re-inspection', result: 'now shows cords at the shoulder', passed: null, evidenceRole: 'NEUTRAL', confirmedFault: '' };
+    await assert.rejects(
+      atomicUnverifiedDiagnosis(h.jobId, [retest], { reassessDiagnosisFn: async () => { throw new Error('provider must not run under a hold'); } }, 'shop_a'),
+      err => err.code === 'SAFETY_HOLD_ACTIVE'
+    );
+    const current = await s.getJob(h.jobId, 'shop_a', { fresh: true });
+    assert.equal((await status(current, 'shop_a')).safetyDisposition, 'DO_NOT_DRIVE');
+    assert.equal(await release(current, 'shop_a'), 'SAFETY_HOLD_ACTIVE');
+  });
+});
+
 test('ruling Dec 26 2026: benign evidence after a clearance does not re-hold; the stale intake symptom is not re-run as fresh', async () => {
   await withStore(async () => {
     const s = svc();
