@@ -1,0 +1,26 @@
+{
+  "fixtureOnly": true,
+  "provenance": {
+    "publisher": "Mazda North American Operations",
+    "nhtsaCommunicationId": "MC-10153312-9999",
+    "bulletinNumber": "01-005/19",
+    "issued": "2019-01-10",
+    "sourceUrl": "https://static.nhtsa.gov/odi/tsbs/2019/MC-10153312-9999.pdf",
+    "applicability": "Page 1 lists 2013 through 2019 CX-5 among the covered models. The fixture selects a 2018 CX-5 with stored P0456; no actual VIN or vehicle fault is asserted.",
+    "summary": "Mazda discusses a possible incompletely sealed fuel cap in P0456 cases. The bulletin requires diagnosis rather than assuming a leak or confirmed cause."
+  },
+  "corpusRow": {
+    "id": "fixture-mazda-01-005-19",
+    "year": 2018,
+    "make": "Mazda",
+    "model": "CX-5",
+    "title": "Mazda 01-005/19: P0456",
+    "bulletin_number": "01-005/19",
+    "bulletin_date": "2019-01-10",
+    "group_name": "EVAP",
+    "subject": "P0456 and possible fuel cap sealing concern",
+    "body_text": "P0456 on a covered Mazda may be related to incomplete fuel cap sealing. Diagnose the EVAP leak before drawing a conclusion.",
+    "source": "NHTSA_BULK",
+    "source_url": "https://static.nhtsa.gov/odi/tsbs/2019/MC-10153312-9999.pdf"
+  }
+}

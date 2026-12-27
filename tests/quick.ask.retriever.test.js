@@ -337,3 +337,175 @@ test('prior cases require successful trusted lineage, matching engine and active
   assert.equal(out.priorConfirmedCases.length,3);
   assert.ok(out.priorConfirmedCases.every(x=>x.type==='PRIOR_CONFIRMED_CASE' && x.historicalOnly && !x.verifiesCurrentFault && !x.authorizesRepair));
 });
+
+// Real manufacturer communication, local in-memory rows only. This does not
+// seed a live corpus or activate the separate TSB weighting engine.
+const mazdaFixture = require('./fixtures/mazda-01-005-19.json');
+const { BoundedQuickAskRetriever } = require('../src/core/knowledge/quick.ask.bounded');
+const { applyTsbWeights, MAX_BOOST } = require('../src/brain/tsb.weight.engine');
+
+const mazdaVehicle = { year: 2018, make: 'Mazda', model: 'CX-5' };
+const mazdaQuery = 'P0456 EVAP fuel cap sealing';
+const mazdaContext = { obdCodes: ['P0456'], symptoms: 'EVAP fuel cap sealing' };
+
+test('issue 211: bounded Ask Brain retrieves real applicable bulletin as published evidence only', async () => {
+  const row = mazdaFixture.corpusRow;
+  const client = fakeClient({ vehicle_tsb_corpus: [row], feedback_examples: [] });
+  const retriever = new BoundedQuickAskRetriever(client, noManual);
+  const matched = await retriever.ask({ vehicle: mazdaVehicle, query: mazdaQuery });
+
+  assert.equal(matched.status, 'SUCCESS');
+  assert.equal(matched.mode, 'RETRIEVAL_ONLY');
+  assert.equal(matched.retrievalTelemetry.tsbs.vehicleFilterStage, 'database');
+  assert.equal(matched.publishedEvidence.length, 1);
+  assert.equal(matched.publishedEvidence[0].bulletin_number, mazdaFixture.provenance.bulletinNumber);
+  assert.equal(matched.publishedEvidence[0].source_url, mazdaFixture.provenance.sourceUrl);
+  assert.equal(matched.publishedEvidence[0].source, 'NHTSA_BULK');
+  assert.deepEqual(matched.commonConfirmedRepairs, []);
+  assert.equal(matched.confirmedRepairSampleSize, 0);
+  assert.match(matched.warnings.join(' '), /does not verify a fault or unlock repair authorization/i);
+  assert.doesNotMatch(JSON.stringify(matched), /tsbRankScore|tsbBoost|tsbTier/);
+
+  for (const vehicle of [
+    { ...mazdaVehicle, year: 2012 },
+    { ...mazdaVehicle, make: 'Honda' },
+    { ...mazdaVehicle, model: 'CX-30' }
+  ]) {
+    const result = await retriever.ask({ vehicle, query: mazdaQuery });
+    assert.deepEqual(result.publishedEvidence, []);
+  }
+  const unrelated = await retriever.ask({ vehicle: mazdaVehicle, query: 'windshield wiper motor' });
+  assert.deepEqual(unrelated.publishedEvidence, []);
+
+  const empty = await new BoundedQuickAskRetriever(fakeClient({
+    vehicle_tsb_corpus: [], feedback_examples: []
+  }), noManual).ask({ vehicle: mazdaVehicle, query: mazdaQuery });
+  assert.deepEqual(empty.publishedEvidence, []);
+  assert.deepEqual(empty.commonConfirmedRepairs, matched.commonConfirmedRepairs);
+  assert.equal(empty.confirmedRepairSampleSize, matched.confirmedRepairSampleSize);
+});
+
+function loadFixtureCorpus(client) {
+  // Exercise the actual trusted adapter. Replace only the database boundary
+  // while loading a fresh instance, then restore the require cache.
+  const dbPath = require.resolve('../src/db');
+  const corpusPath = require.resolve('../src/services/nhtsa.tsb.corpus');
+  const priorDb = require.cache[dbPath];
+  const priorCorpus = require.cache[corpusPath];
+  try {
+    require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: { supabase: client } };
+    delete require.cache[corpusPath];
+    return require(corpusPath).loadNhtsaCorpus;
+  } finally {
+    if (priorDb) require.cache[dbPath] = priorDb; else delete require.cache[dbPath];
+    if (priorCorpus) require.cache[corpusPath] = priorCorpus; else delete require.cache[corpusPath];
+  }
+}
+
+test('issue 211: real-bulletin adapter wrappers support offline investigation ordering only; removal restores baseline', async () => {
+  const row = mazdaFixture.corpusRow;
+  const loadCorpus = loadFixtureCorpus(fakeClient({ vehicle_tsb_corpus: [row] }));
+  const loaded = await loadCorpus(mazdaVehicle, mazdaContext);
+  assert.equal(loaded.totalFetched, 1);
+  assert.equal(loaded.trustedTsbReferences.length, 1);
+  assert.equal(loaded.references[0].bulletinNumber, mazdaFixture.provenance.bulletinNumber);
+  assert.ok(loaded.references[0].matchedSignals.includes('DTC:P0456'));
+
+  const candidates = [
+    { id: 'unrelated', system: 'charging', possibleIssues: ['alternator'], obdCodes: ['P0562'],
+      rawScore: 0.61, confidence: 0.7, status: 'UNVERIFIED', verified: false, repairAuthorized: false },
+    { id: 'applicable', system: 'EVAP', possibleIssues: ['fuel cap sealing'], obdCodes: ['P0456'],
+      rawScore: 0.50, confidence: 0.4, status: 'UNVERIFIED', verified: false, repairAuthorized: false }
+  ];
+  const original = structuredClone(candidates);
+  const weight = refs => applyTsbWeights(candidates, mazdaVehicle, refs, { sortByRankScore: true });
+  const baseline = weight([]);
+  const supported = weight(loaded.trustedTsbReferences);
+  assert.deepEqual(baseline.map(c => c.id), ['unrelated', 'applicable']);
+  assert.deepEqual(supported.map(c => c.id), ['applicable', 'unrelated']);
+  assert.equal(supported[0].tsbTier, 'SUPPORTS');
+  assert.ok(supported[0].tsbBoost > 0 && supported[0].tsbBoost <= MAX_BOOST);
+  assert.equal(supported[0].tsbRefs[0].bulletinNumber, row.bulletin_number);
+  assert.equal(supported[0].tsbRefs[0].source, 'NHTSA_BULK');
+  assert.equal(supported[1].tsbBoost, 0);
+  assert.deepEqual(supported[1].tsbRefs, []);
+  // Preserve every input field, including confidence and authority, byte-for-byte.
+  for (const result of supported) {
+    const { tsbTier, tsbBoost, tsbRankScore, tsbRefs, ...unchanged } = result;
+    assert.deepEqual(unchanged, original.find(c => c.id === result.id));
+  }
+  assert.deepEqual(candidates, original);
+  assert.deepEqual(weight([]), baseline);
+
+  // Published rows cannot be treated as trusted wrappers, even if genuine.
+  assert.deepEqual(weight(loaded.references), baseline);
+  for (const vehicle of [
+    { ...mazdaVehicle, year: 2012 },
+    { ...mazdaVehicle, make: 'Honda' },
+    { ...mazdaVehicle, model: 'CX-30' }
+  ]) {
+    const wrongScope = await loadCorpus(vehicle, mazdaContext);
+    assert.deepEqual(wrongScope.trustedTsbReferences, []);
+    assert.deepEqual(
+      applyTsbWeights(candidates, vehicle, loaded.trustedTsbReferences, { sortByRankScore: true }),
+      applyTsbWeights(candidates, vehicle, [], { sortByRankScore: true })
+    );
+  }
+  const irrelevant = await loadCorpus(mazdaVehicle, { obdCodes: ['P0562'], symptoms: 'alternator' });
+  assert.deepEqual(irrelevant.trustedTsbReferences, []);
+  const removed = await loadFixtureCorpus(fakeClient({ vehicle_tsb_corpus: [] }))(mazdaVehicle, mazdaContext);
+  assert.deepEqual(weight(removed.trustedTsbReferences), baseline);
+});
+
+test('issue 211: actual Ask Brain HTTP route preserves bulletin provenance without diagnostic authority', async () => {
+  const express = require('express');
+  let rows = [mazdaFixture.corpusRow];
+  // Inject only the in-memory data/manual-provider boundary into the real
+  // retriever; route, intent, ranking, guarding and response code run unchanged.
+  class FixtureRetriever extends BoundedQuickAskRetriever {
+    constructor() {
+      super(fakeClient({ vehicle_tsb_corpus: rows, feedback_examples: [] }), noManual);
+    }
+  }
+  const boundedPath = require.resolve('../src/core/knowledge/quick.ask.bounded');
+  const routePath = require.resolve('../src/routes/quick.ask');
+  const priorBounded = require.cache[boundedPath];
+  const priorRoute = require.cache[routePath];
+  let server;
+  try {
+    require.cache[boundedPath] = { id: boundedPath, filename: boundedPath, loaded: true,
+      exports: { ...priorBounded.exports, BoundedQuickAskRetriever: FixtureRetriever } };
+    delete require.cache[routePath];
+    const app = express();
+    app.use(express.json());
+    app.use('/api/quick-ask', require(routePath));
+    server = app.listen(0, '127.0.0.1');
+    await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
+    const post = async (vehicle, query) => {
+      const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/quick-ask', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ vehicle, query })
+      });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const matched = await post(mazdaVehicle, mazdaQuery);
+    assert.equal(matched.mode, 'RETRIEVAL_ONLY');
+    assert.equal(matched.publishedEvidence.length, 1);
+    assert.equal(matched.publishedEvidence[0].bulletin_number, mazdaFixture.provenance.bulletinNumber);
+    assert.equal(matched.publishedEvidence[0].source_url, mazdaFixture.provenance.sourceUrl);
+    assert.deepEqual(matched.commonConfirmedRepairs, []);
+    assert.match(matched.warnings.join(' '), /does not verify a fault or unlock repair authorization/i);
+    assert.doesNotMatch(JSON.stringify(matched), /tsbRankScore|tsbBoost|tsbTier/);
+    assert.deepEqual((await post({ ...mazdaVehicle, year: 2012 }, mazdaQuery)).publishedEvidence, []);
+    assert.deepEqual((await post(mazdaVehicle, 'windshield wiper motor')).publishedEvidence, []);
+    rows = [];
+    const removed = await post(mazdaVehicle, mazdaQuery);
+    assert.deepEqual(removed.publishedEvidence, []);
+    assert.deepEqual(removed.commonConfirmedRepairs, matched.commonConfirmedRepairs);
+    assert.equal(removed.mode, matched.mode);
+  } finally {
+    if (server) await new Promise(resolve => server.close(resolve));
+    if (priorBounded) require.cache[boundedPath] = priorBounded; else delete require.cache[boundedPath];
+    if (priorRoute) require.cache[routePath] = priorRoute; else delete require.cache[routePath];
+  }
+});
