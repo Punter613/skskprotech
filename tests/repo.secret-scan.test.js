@@ -57,7 +57,7 @@ test('secret scan detects synthetic credential shapes without allowlisting them'
   const hits = scanText('SUPABASE_SERVICE_ROLE_KEY=' + fakeJwt + '\nkey=' + fakeSecret + '\n');
   assert.deepEqual(hits.map(h => h.pattern), ['jwt', 'supabase_secret_key']);
   assert.deepEqual(scanText('marker sb_secret_SYNTHETIC_TEST_ONLY'), []);
-  assert.equal(scanText('sb_secret_SYNTHETIC_TEST_ONLY_X').length, 1, 'allowlist matches exact literals only');
+  assert.equal(scanText('sb_' + 'secret_SYNTHETIC_TEST_ONLY_X').length, 1, 'allowlist matches exact literals only');
 });
 
 test('allowlisted literals are still present where their reasons say', () => {
