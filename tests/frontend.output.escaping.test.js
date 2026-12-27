@@ -243,7 +243,7 @@ test('lifecycle Quick Ask drops javascript:, data: and relative manual URLs and 
   $('quickQuestion').value = 'misfire';
   const ctx = {
     $, esc: SKSKEscape.escapeHtml, safeHttpUrl: SKSKEscape.safeHttpUrl, vehicleEpoch: 0, lastDiagnosis: null,
-    vehicleIdentityKey: () => 'k', translatedSymptomContext: () => ({ translation: '', keywords: [] }), verifiedDtcContext: () => '', showWorkspace() {},
+    vehicleIdentityKey: () => 'k', handleVehicleIdentityChange() {}, translatedSymptomContext: () => ({ translation: '', keywords: [] }), verifiedDtcContext: () => '', showWorkspace() {},
     post: async () => ({
       warnings: ['scan bound reached ' + IMG],
       commonConfirmedRepairs: [{ cause: BREAKOUT, observedRepairShare: 0.5, confirmedCases: 2, sampleSize: 4, evidenceStrength: IMG }],
