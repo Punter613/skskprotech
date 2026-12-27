@@ -1,4 +1,5 @@
 const { normalizeVehicleIdentifier } = require('./vehicle.identifier');
+const { canonicalVin, vinCheckDigit } = require('./vin.canonical');
 const { parseMileage } = require('../core/mileage');
 const crypto = require('crypto');
 const { supabase, persistenceRequired, assertPersistenceConfigured } = require('../db');
@@ -76,15 +77,27 @@ function odometer(value) {
   return parsed.valid && parsed.miles !== undefined ? parsed.miles : null;
 }
 
+const VIN_CHECK_DIGIT_WARNING = 'VIN check digit does not match, so the VIN may be mistyped; confirm the VIN. This is a warning only and does not block release.';
+
 function normalizeVehicle(input = {}) {
   const vehicle = input.vehicle || input.vehicleInfo || {};
+  // S-01 / T-01 / S2-01: the VIN is stored in canonical form (or '' when it is
+  // not a valid VIN, exactly as release already treats it). What was typed is
+  // kept in vinEntered for the record when it differs.
+  const typedVin = typeof (input.vin || vehicle.vin) === 'string' ? String(input.vin || vehicle.vin).trim() : '';
+  const vin = canonicalVin(typedVin) || '';
+  const checkDigit = vinCheckDigit(vin);
   return {
     year: vehicle.year || input.year || '',
     make: vehicle.make || input.make || '',
     model: vehicle.model || input.model || '',
     trim: vehicle.trim || input.trim || '',
     engine: vehicle.engine || input.engine || '',
-    vin: input.vin || vehicle.vin || '',
+    vin,
+    ...(typedVin && typedVin !== vin ? { vinEntered: typedVin.slice(0, 64) } : {}),
+    // Owner ruling A1 (Dec 27 2026): MISMATCH is a warning only, never a block.
+    vinCheckDigit: checkDigit,
+    ...(checkDigit === 'MISMATCH' ? { vinWarning: VIN_CHECK_DIGIT_WARNING } : {}),
     // Stride H1: shop plate or unit number; invalid input never persists.
     identifier: normalizeVehicleIdentifier(vehicle.identifier),
     mileage: odometer(input.mileage) ?? odometer(vehicle.mileage)
@@ -703,7 +716,7 @@ async function patchJob(jobId, patch = {}, shopId = '', { expectedRevision, requ
 }
 
 function comparableVin(value) {
-  return String(value || '').toUpperCase().replace(/[\s-]+/g, '');
+  return canonicalVin(value) || String(value || '').toUpperCase().replace(/[\s-]+/g, '');
 }
 
 // PR-B: an evidence packet binds to the job's VIN. A packet that names a VIN

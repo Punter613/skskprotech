@@ -208,7 +208,9 @@ test('VIN-bound holds: a fresh job on a held VIN reads DO NOT DRIVE and cannot r
 test('VIN required: a hold on a job with no valid VIN cannot be cleared', async () => {
   await withApp(async ({ call }) => {
     await call('POST', '/clearance-code', 'clr-alpha-key', { code: CODE, holder: 'Bay 3 supervisor' });
-    for (const vin of ['', 'NOT-A-VIN', '1FTFW1ET1EFA0000I']) {
+    // S-01 (PR A): I/O/Q fold to 1/0/0, so '...0000I' is now a VIN; a
+    // character no VIN can hold stays invalid.
+    for (const vin of ['', 'NOT-A-VIN', '1FTFW1ET1EFA0000#']) {
       const held = await heldJob('shop_alpha', { vin });
       const res = await call('POST', `/${held.jobId}/safety-clearance`, 'clr-alpha-key', { code: CODE, evidence: EVIDENCE });
       assert.equal(res.body.code, 'VIN_REQUIRED', JSON.stringify(vin));
@@ -242,13 +244,15 @@ test('fail closed: a failed hold lookup never clears, and reassessment cannot cl
 test('release needs a VIN (owner ruling Dec 23 2026): no VIN or an invalid VIN cannot release even with no hold', async () => {
   await withApp(async () => {
     const { recordOutcomeEvent, outcomeRevision } = require('../src/services/job.outcome.events');
-    for (const vin of ['', '   ', 'NOT-A-VIN', '1FTFW1ET1EFA0000O', '1FTFW1ET1EFA0001']) {
+    // S-01 (PR A): I/O/Q fold to 1/0/0 (canonical VIN), so a typed letter O
+    // is no longer an invalid VIN; see the canonical cases below.
+    for (const vin of ['', '   ', 'NOT-A-VIN', '1FTFW1ET1EFA0000#', '1FTFW1ET1EFA0001']) {
       const job = await openJob('shop_alpha', vin);
       assert.equal(await releaseRefusal(job, 'shop_alpha'), 'VIN_REQUIRED_FOR_RELEASE', JSON.stringify(vin));
       await assert.rejects(recordOutcomeEvent({ jobId: job.jobId, eventType: 'REPAIR_COMPLETED' }, 'shop_alpha', outcomeRevision(job)),
         err => err.code === 'VIN_REQUIRED_FOR_RELEASE', JSON.stringify(vin));
     }
-    for (const vin of ['1FTFW1ET1EFA00004', ' 1ftfw1et1efa00005 ', '1FTFW-1ET1E-FA00006']) {
+    for (const vin of ['1FTFW1ET1EFA00004', ' 1ftfw1et1efa00005 ', '1FTFW-1ET1E-FA00006', '1FTFW1ET1EFA0000O']) {
       assert.equal(await releaseRefusal(await openJob('shop_alpha', vin), 'shop_alpha'), null, vin);
     }
   });

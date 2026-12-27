@@ -14,6 +14,7 @@ const { supabase } = require('../db');
 const { getJob, patchJob, invalidateJobCache } = require('./job.lifecycle');
 const { hasPersistedSafetyHold } = require('./diagnostic.reassessment');
 const { normalizeVehicleIdentifier } = require('./vehicle.identifier');
+const { canonicalVin } = require('./vin.canonical');
 
 const CODE_TABLE = 'shop_clearance_codes';
 const CODE_MIN = 6;
@@ -23,7 +24,6 @@ const LOCKOUT_MS = 15 * 60 * 1000;
 const EVIDENCE_MIN = 3;
 const EVIDENCE_MAX = 2000;
 const HOLDER_MAX = 80;
-const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/;
 
 function fail(message, code, statusCode = 409) {
   return Object.assign(new Error(message), { code, statusCode });
@@ -102,10 +102,8 @@ async function appendCodeEvent(shop, eventType, { actorUserId = null, jobId = nu
   return event;
 }
 
-function normalizeVin(value) {
-  const vin = String(value || '').toUpperCase().replace(/[\s-]+/g, '');
-  return VIN_PATTERN.test(vin) ? vin : '';
-}
+// S-01: one canonical VIN form (src/services/vin.canonical.js); exported name kept.
+const normalizeVin = canonicalVin;
 
 // ---------- clearance code (hashed at rest, never returned or logged) ----------
 
@@ -295,8 +293,11 @@ async function findVinHolds(vin, shopId, { excludeJobId } = {}) {
     const pageSize = 100;
     let after = null;
     for (;;) {
+      // S-01: generated column (migration 018) holds the canonical VIN for
+      // every row, legacy rows included. A missing column errors here and
+      // fails closed via storageFail (DO NOT DRIVE / 503), never open.
       let query = supabase.from('service_jobs').select('job_id,payload')
-        .ilike('vehicle_vin', target)
+        .eq('vehicle_vin_canon', target)
         .eq('payload->>shopId', shop);
       if (after !== null) query = query.gt('job_id', after);
       const { data, error } = await query.order('job_id', { ascending: true }).limit(pageSize);
