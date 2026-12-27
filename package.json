@@ -46,7 +46,7 @@
     "test:privacy-retention": "node --test tests/privacy.retention.test.js",
     "test:production-smoke-recovery": "node --test tests/production.smoke.recovery.test.js",
     "test:supabase-security": "node --test tests/supabase.security.migration.test.js",
-    "test:supabase-least-privilege": "node --test tests/supabase.least-privilege.test.js",
+    "test:supabase-least-privilege": "node --test tests/supabase.least-privilege.test.js tests/service-role.grant-alignment.test.js",
     "test:auth-matrix": "node --test tests/auth.route.matrix.test.js tests/knowledge.builder.auth.http.test.js tests/openapi.router.parity.test.js",
     "test:identity": "node --test tests/supabase.identity.test.js",
     "test:stripe-webhook": "node --test tests/stripe.webhook.failclosed.test.js tests/stripe.procurement.removed.test.js tests/stripe.events.record.test.js",
