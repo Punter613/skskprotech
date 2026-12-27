@@ -4,7 +4,7 @@ const crypto = require('crypto');
 
 const { scrubFreeText } = require('../core/knowledge/deidentify');
 
-const SENSITIVE_KEY = /^(?:(?:proxy)?authorization|(?:x|groq|gemini|openai|anthropic|stripe|supabase)?apikey|(?:access|refresh|id|auth|session|bearer|csrf)?token|(?:client|webhook|signing|api)?secret|(?:db|database|user)?password|passwd|(?:set)?cookie|(?:vehicle|customer)?vin|(?:vehicle)?identifier|(?:license)?plate|(?:licenseplate|plate|unit)number|(?:customer|user|contact|owner)?(?:phone|phonenumber|email|emailaddress)|(?:service|private|anon|servicerole)key)$/i;
+const SENSITIVE_KEY = /^(?:(?:proxy)?authorization|(?:x|groq|gemini|openai|anthropic|stripe|supabase)?apikey|(?:access|refresh|id|auth|session|bearer|csrf)?token|(?:client|webhook|signing|api)?secret|(?:db|database|user)?password|passwd|(?:set)?cookie|(?:vehicle|customer)?vin(?:entered)?|(?:vehicle)?identifier|(?:license)?plate|(?:licenseplate|plate|unit)number|(?:customer|user|contact|owner)?(?:phone|phonenumber|email|emailaddress)|(?:service|private|anon|servicerole)key)$/i;
 
 function sensitiveKey(key) {
   return SENSITIVE_KEY.test(key.replace(/[-_\s]/g, ''));
