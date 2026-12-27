@@ -270,7 +270,11 @@
           return;
         }
         if (!response.ok || !data.success) {
-          const reason = data.details || data.error || `HTTP ${response.status}`;
+          if (data.code === 'VEHICLE_IDENTITY_REQUIRED') {
+            showAdvisories(data.safetyAdvisories);
+          }
+          let reason = data.details || data.error || `HTTP ${response.status}`;
+          if (data.code === 'VEHICLE_IDENTITY_REQUIRED' && (data.tagStatus === 'ERROR' || data.tagOverrides?.length)) reason += ' • ' + tagRuleLines(data).join(' • ');
           failure = response.status === 400 ? `Request rejected (HTTP 400): ${reason}` : reason;
           data = null;
         }

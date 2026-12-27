@@ -100,8 +100,14 @@ set `SKSK_GUEST_DIAGNOSE_ENABLED=false` and deploy the environment change.
   phone numbers, existing job IDs, or ownership overrides.
 - Test keys are entered into the page by testers and held in memory; they are
   not embedded in published frontend code or stored in local/session storage.
-- All output is an unverified test-first diagnostic hypothesis. Physical
-  confirmation remains necessary before authorizing a repair.
+- Vehicle-specific diagnosis requires a usable year, make and model (entered
+  or resolved by VIN). Incomplete identity returns HTTP 400 with
+  `VEHICLE_IDENTITY_REQUIRED` and no model-generated diagnosis. Valid safety
+  observations and measurement rules are still evaluated before that rejection;
+  a critical hazard returns the existing safety-only hold. Non-hold advisories
+  remain visible. Guest intake shape, authorization and quotas are unchanged.
+- A generated diagnostic hypothesis is unverified. Physical confirmation remains
+  necessary before authorizing a repair.
 
 ### Verification before deployment
 

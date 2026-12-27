@@ -479,3 +479,22 @@ test('Reported critical safety triage never reaches the provider: the determinis
     assert.equal(capture.calls || 0, 0);
   });
 });
+
+
+test('#209: incomplete shop identity preserves failed intake audit, never a usable diagnosis', { concurrency: false }, async () => {
+  const capture = { content: JSON.stringify(VALID) };
+  await withLifecycle(capture, async ({ post, getJob }) => {
+    const out = await post({ vehicle: {}, customerStates: ['Cranks but does not start'] });
+    assert.equal(out.status, 400);
+    assert.equal(out.body.code, 'VEHICLE_IDENTITY_REQUIRED');
+    assert.equal(out.body.diagnosisGenerated, false);
+    assert.equal(out.body.repairAuthorized, false);
+    assert.equal(capture.calls, 0);
+    const persisted = await getJob(out.body.jobId);
+    assert.equal(persisted.status, 200);
+    assert.equal(persisted.body.status, 'DIAG_FAILED');
+    assert.equal(persisted.body.job.diagnosis.result, undefined);
+    assert.equal(persisted.body.job.verification, null);
+    assert.equal(persisted.body.job.estimate, null);
+  });
+});

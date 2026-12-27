@@ -11,6 +11,8 @@ const {
 } = require('../core/knowledge/dtc.retrieval.intent');
 const { decodeVinNhtsa } = require('../services/vin');
 const { deidentifyQuickAskResult } = require('../core/knowledge/deidentify');
+const { hasEssentialVehicleIdentity } = require('../core/evidence/vehicle.identity.required');
+const { detectCriticalSafety, criticalSafetyResult, detectSafetyAdvisories } = require('../core/orchestrator/reported.safety');
 
 function clean(value) { return String(value || '').trim(); }
 
@@ -37,6 +39,23 @@ router.post('/', async (req, res) => {
   try {
     const { vehicle = {}, query = '', limit = 5 } = req.body || {};
     const resolved = await resolveVehicle(vehicle);
+    if (!hasEssentialVehicleIdentity(resolved.vehicle)) {
+      // Generic, read-only assistance: no provider, applicable manual, matching
+      // repair or TSB retrieval and no vehicle-specific candidate.
+      const observations = [clean(query)].filter(Boolean);
+      const detected = detectCriticalSafety(observations);
+      const safetyWarning = detected.triggered ? criticalSafetyResult(detected).safetyWarning : '';
+      return res.json({
+        status: 'OK', mode: 'VEHICLE_AGNOSTIC_GUIDANCE', vehicleAgnostic: true,
+        diagnosisGenerated: false, repairAuthorized: false,
+        guidance: detected.triggered ? ['Vehicle-specific diagnosis requires year, make and model. The reported safety restriction takes priority.'] : [
+          'Provide the vehicle year, make and model or decode its VIN for vehicle-specific evidence.',
+          'Record the actual symptom, when it occurs, scan-tool codes and measured observations for further assessment.'
+        ],
+        safetyWarning,
+        safetyAdvisories: detectSafetyAdvisories(observations)
+      });
+    }
     const intent = buildDtcRetrievalIntent(resolved.vehicle, query);
     const result = await new BoundedQuickAskRetriever().ask({
       vehicle: resolved.vehicle,

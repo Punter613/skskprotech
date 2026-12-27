@@ -183,7 +183,7 @@ function routeStubs(capture) {
       mergeVehicleProfile: (decoded, supplied) => ({ ...supplied, ...decoded })
     }),
     stubModule('../src/services/vehicle.evidence', {
-      collectVehicleEvidence: async () => ({ available: false, oem: { references: [] }, tsbs: { references: [] }, sources: [], errors: [], sourceHealth: null, sourceStatusMessage: '' }),
+      collectVehicleEvidence: async () => { capture.evidenceCalls = (capture.evidenceCalls || 0) + 1; return { available: false, oem: { references: [] }, tsbs: { references: [] }, sources: [], errors: [], sourceHealth: null, sourceStatusMessage: '' }; },
       selectRelevantTsbs: () => []
     }),
     stubModule('../src/services/pipeline.engine', {
@@ -393,4 +393,53 @@ test('try.html hides the warning when the VIN matches', async () => {
   await get('testerForm').submit({ preventDefault() {} });
   assert.equal(get('identityWarning').textContent, '');
   assert.equal(get('identityWarning').hidden, true);
+});
+
+
+test('#209: shop and guest share the safety-first essential identity boundary', { concurrency: false }, async () => {
+  const capture = { decodedVins: [] };
+  await withDiagnose(capture, async base => {
+    for (const route of ['/api/diagnose','/api/test/diagnose']) {
+      const post = async body => {
+        capture.payload = undefined; capture.evidenceCalls = 0;
+        const response = await fetch(base+route, {method:'POST',headers:{'content-type':'application/json','X-SKSK-API-Key':'demo-test-secret'},body:JSON.stringify(body)});
+        return {status:response.status,body:await response.json()};
+      };
+      for (const vehicle of [{}, {make:'Kia'}, {year:2008,make:'Kia',model:'unknown'}]) {
+        const out=await post({vehicle,symptoms:['rough idle']});
+        assert.equal(out.status,400,route+JSON.stringify(out));
+        assert.equal(out.body.code,'VEHICLE_IDENTITY_REQUIRED');
+        assert.equal(out.body.diagnosisGenerated,false);
+        assert.equal(out.body.repairAuthorized,false);
+        assert.equal(out.body.result,undefined);
+        assert.equal(capture.payload,undefined);
+        assert.equal(capture.evidenceCalls,0);
+      }
+      capture.decodeFails=true;
+      const unresolvable=await post({vin:SORENTO_VIN,vehicle:{},symptoms:['rough idle']});
+      assert.equal(unresolvable.status,400);
+      assert.equal(unresolvable.body.code,'VEHICLE_IDENTITY_REQUIRED');
+      assert.equal(capture.payload,undefined);
+      capture.decodeFails=false;
+      for(const body of [{vehicle:{year:2008,make:'Kia',model:'Sorento'},symptoms:['rough idle']},{vin:SORENTO_VIN,vehicle:{},symptoms:['rough idle']}]) {
+        const out=await post(body);
+        assert.equal(out.status,200,route+JSON.stringify(out));
+        assert.ok(capture.payload,route+' did not admit complete identity');
+      }
+      for(const body of [{vehicle:{},symptoms:['Brake pedal sinks to the floor']},{vehicle:{componentData:{brakes:{padThicknessMm:1.5}}},symptoms:['rough idle']}]) {
+        const out=await post(body);
+        assert.equal(out.status,200,route+JSON.stringify(out));
+        assert.equal(out.body.result.driveDisposition,'DO_NOT_DRIVE');
+        assert.equal(out.body.result.diagnosisGenerated,false);
+        assert.equal(out.body.result.repairAuthorized,false);
+        assert.equal(out.body.result.primaryCause,'');
+        assert.equal(capture.payload,undefined);
+        assert.equal(capture.evidenceCalls,0);
+      }
+      const advisory=await post({vehicle:{},symptoms:['Brakes grinding']});
+      assert.equal(advisory.status,400);
+      assert.match(JSON.stringify(advisory.body.safetyAdvisories),/grind/i);
+      assert.equal(capture.payload,undefined);
+    }
+  });
 });
