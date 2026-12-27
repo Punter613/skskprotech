@@ -40,8 +40,8 @@ test('lifecycle handler has an in-flight guard, releases it in finally, and pres
   const handler=html.match(/\$\('diag'\)\.onclick=async\(\)=>\{[^\n]+/);
   assert.ok(handler);
   assert.match(handler[0],/if\(diagnosisInFlight\)return;diagnosisInFlight=true;\$\('diag'\)\.disabled=true/);
-  assert.match(handler[0],/await runDiagnoseRequest\(intent\.body\)/);
-  assert.match(handler[0],/finally\{diagnosisInFlight=false;\$\('diag'\)\.disabled=false;\$\('diag'\)\.textContent=diagnosisRetryLabel\(\)\}/);
+  assert.match(handler[0],/await runDiagnoseRequest\(intent\.body,DIAGNOSE_TIMEOUT_MS,run\.signal\)/);
+  assert.match(handler[0],/finally\{if\(diagnosisController===run\)\{diagnosisController=null;diagnosisInFlight=false;\$\('diag'\)\.disabled=false;\$\('diag'\)\.textContent=diagnosisRetryLabel\(\)\}\}/);
   assert.match(handler[0],/requestEpoch!==vehicleEpoch\|\|requestVehicleKey!==vehicleIdentityKey\(\)/);
 });
 test('post forwards options, including AbortSignal, into SKSKAuth.request',()=>{
@@ -124,7 +124,7 @@ test('diagnosis handler routes 409 recovery before error and offline paths and k
 test('Clear / New Job warns before discarding an unresolved diagnosis request',()=>{
   const nj=html.match(/\$\('newJob'\)\.onclick=[^\n]+/)[0];
   assert.match(nj,/diagnosisIntent\?'An unconfirmed diagnosis request may already have created a job/);
-  assert.match(nj,/if\(!diagnosisInFlight\)diagnosisIntent=null;reset\(\)/);
+  assert.match(nj,/diagnosisController=null;diagnosisInFlight=false;diagnosisIntent=null;reset\(\);abandoned\?\.abort\(\)/);
 });
 
 // B1 Command Center diagnostic idempotency (#367): public/js/diag-estimate-lifecycle.js
