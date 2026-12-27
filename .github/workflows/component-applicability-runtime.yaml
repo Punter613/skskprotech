@@ -298,6 +298,79 @@ jobs:
         if: env.NO_PREVIEW_WAIVER != 'true' && env.NO_PREVIEW_WAIVER_237 != 'true' && steps.live_impact.outputs.live_required != 'false'
         shell: bash
         run: |
+          # Provider-independent exact-head fallback proof, before the existing canary.
+          (
+          set -euo pipefail
+          CHECK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$CHECK_DIR"' EXIT
+          verify_head() {
+            curl --fail --silent --show-error --connect-timeout 5 --max-time 15 \
+              -H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY" -o "$CHECK_DIR/health.json" "$PREVIEW_URL/health/details"
+            node - "$CHECK_DIR/health.json" <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const health = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          assert.equal(health?.ok, true, 'health must be OK');
+          assert.equal(health?.preview?.commit, process.env.HEAD_SHA, 'exact runtime head must match');
+          NODE
+          }
+          verify_head
+          cat > "$CHECK_DIR/request.json" <<'JSON'
+          {
+            "vehicle": {"year":2008,"make":"Kia","model":"Sorento","engine":"2.7L V6","mileage":150000},
+            "mileage":150000,
+            "customerStates":["gas pedal stuck down"],
+            "mechanicNotices":[],
+            "dtcEvidence":[]
+          }
+          JSON
+          curl --fail --silent --show-error --connect-timeout 5 --max-time 45 \
+            -H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY" -H 'Content-Type: application/json' \
+            --data-binary @"$CHECK_DIR/request.json" -o "$CHECK_DIR/response.json" "$PREVIEW_URL/api/diagnose"
+          ENCODED_JOB_ID="$(node - "$CHECK_DIR/response.json" <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const body = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          const r = body.result || {}, c = r.vehicleConfiguration || {};
+          assert.equal(body.success, true);
+          assert.ok(body.jobId, 'job was not persisted');
+          assert.equal(r.driveDisposition,'DO_NOT_DRIVE');
+          assert.equal(r.safetyAuthority,'DETERMINISTIC_REPORTED_HOLD');
+          assert.equal(r.safetyTriage,'DETERMINISTIC');
+          assert.equal(r.diagnosticStatus,'SAFETY_TRIAGE_ONLY');
+          assert.equal(r.diagnosisGenerated,false);
+          assert.equal(r.repairAuthorized,false);
+          assert.equal(r.primaryCause,'');
+          assert.deepEqual(r.probability,[]);
+          assert.deepEqual(r.repairSteps,[]);
+          assert.match(r.safetyWarning,/DO NOT DRIVE/i);
+          assert.equal(c.policy,'PROVE_COMPONENT_EXISTS_OR_QUALIFY_IF_EQUIPPED');
+          assert.equal(c.vinStatus,'MANUAL_UNVERIFIED');
+          assert.equal(c.engineStatus,'MANUAL_UNVERIFIED');
+          assert.equal(c.drivetrainStatus,'UNKNOWN');
+          assert.ok(c.warnings?.some(w=>/manual intake/i.test(w)));
+          assert.equal(c.guardedCandidateCount,0);
+          process.stdout.write(encodeURIComponent(body.jobId));
+          NODE
+          )"
+          curl --fail --silent --show-error --connect-timeout 5 --max-time 20 \
+            -H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY" -o "$CHECK_DIR/job.json" "$PREVIEW_URL/api/jobs/$ENCODED_JOB_ID"
+          node - "$CHECK_DIR/response.json" "$CHECK_DIR/job.json" <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const r = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')).result;
+          const d = JSON.parse(fs.readFileSync(process.argv[3], 'utf8')).job?.diagnosis;
+          assert.deepEqual(d?.result?.vehicleConfiguration,r.vehicleConfiguration);
+          assert.deepEqual(d?.evidencePacket?.vehicleConfiguration,r.vehicleConfiguration);
+          assert.equal(d?.result?.driveDisposition,'DO_NOT_DRIVE');
+          assert.equal(d?.result?.repairAuthorized,false);
+          assert.equal(d?.result?.diagnosisGenerated,false);
+          assert.equal(d?.evidencePacket?.deterministic?.safetyTriggered,true);
+          NODE
+          verify_head
+          echo 'Deterministic safety fallback: exact-head response and persisted configuration verified; no candidate or authorization.'
+          )
+
           cat > /tmp/applicability-request.json <<'JSON'
           {
             "vehicle": {"year": 2008, "make": "Kia", "model": "Sorento", "engine": "2.7L V6", "mileage": 150000},

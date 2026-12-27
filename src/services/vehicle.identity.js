@@ -307,7 +307,10 @@ async function resolveVehicleIdentity(vin = '', supplied = {}, options = {}) {
   const suppliedForBoundary = { ...suppliedVehicle };
   for (const field of matched) suppliedForBoundary[field] = resolvedVehicle[field];
 
-  return { ...result, vinDecoded: true, resolvedVehicle, suppliedForBoundary };
+  // A successful VIN identity decode does not establish fields the decoder
+  // omitted and vinConfiguredVehicle filled from manual intake.
+  const decodedConfiguration = { engine: !!clean(decoded.engine), drivetrain: !!clean(decoded.driveType) };
+  return { ...result, vinDecoded: true, resolvedVehicle, suppliedForBoundary, decodedConfiguration };
 }
 
 module.exports = {

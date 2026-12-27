@@ -172,6 +172,13 @@ router.post('/', async (req, res) => {
   let localSafetyActive = false;
   let modelSafetyActive = false;
   let safetyDtcProvenance = null;
+  // The hold can be emitted before VIN resolution (or its deadline). Cache the
+  // last completed server-authored boundary, never an in-flight or model value.
+  let configurationBoundary = buildVehicleConfigurationBoundary();
+  const updateConfigurationBoundary = (input) => {
+    configurationBoundary = buildVehicleConfigurationBoundary(input);
+    req.diagnosticVehicleConfiguration = configurationBoundary;
+  };
   const evidenceHold = () => hasDeterministicSafetyHold({ localSafetyTriggered: localSafetyActive, tag: tagResult });
   const updateSafetyEvidence = () => {
     const criticalTags = tagResult?.status === 'CHECKED' && Array.isArray(tagResult.overrides) ? tagResult.overrides.filter(override => override?.severity === 'CRITICAL') : [];
@@ -209,7 +216,14 @@ router.post('/', async (req, res) => {
       overrides: [],
       ...(tagResult?.status === 'ERROR' ? {error:'Measurement safety check unavailable.'} : {})
     };
-    const result = applyTagOverlay({ ...hold, codeExplanations, notes: [hold.notes, localSafetyEvidence].filter(Boolean).join(' ') }, lockedTag);
+    // Do not run candidate/advice guards over the closed safety packet. Attach
+    // only the fixed metadata contract: no candidate exists to qualify.
+    const vehicleConfiguration = {
+      ...configurationBoundary,
+      guardApplied: configurationBoundary.contradictions.length > 0,
+      guardedCandidateCount: 0
+    };
+    const result = applyTagOverlay({ ...hold, vehicleConfiguration, codeExplanations, notes: [hold.notes, localSafetyEvidence].filter(Boolean).join(' ') }, lockedTag);
     // No provider/stage-guard prose or source-controlled trace messages
     // may reintroduce instructions outside the result object.
     return res.json({ success: true, result: { ...result, safetyTriage: hold.safetyTriage, diagnosisGenerated: false }, traceLog: { traceId: executionTrace.traceId, logs: [deterministic ? '[SAFETY_AUTHORITY] Deterministic safety-only restriction retained.' : '[SAFETY_AUTHORITY] Unverified model concern; precautionary restriction retained.'] } });
@@ -221,6 +235,7 @@ router.post('/', async (req, res) => {
   };
   try {
     const { vin = '', mileage = req.body.vehicle?.mileage, symptoms = [], customerStates = [], mechanicNotices = [], notes = [], keywords = [], vehicle = {}, laborRate, axleCode = '' } = req.body;
+    updateConfigurationBoundary({ vin, suppliedVehicle: vehicle, resolvedVehicle: vehicle, vinDecoded: false });
     const normalizedDtcEvidence = resolveRequestDtcEvidence(req.body || {});
     const targetCodes = trustedDtcCodes(normalizedDtcEvidence);
     const dtcProvenance = summarizeDtcProvenance(normalizedDtcEvidence);
@@ -269,6 +284,12 @@ router.post('/', async (req, res) => {
     if (identity.vehicleIdentity.checkDigitValid === false) executionTrace.log('VIN_CHECK_DIGIT', 'VIN check digit is invalid; VIN may be mistyped.');
 
     if (responded) return;
+    updateConfigurationBoundary({
+      vin, suppliedVehicle: identity.suppliedForBoundary, resolvedVehicle,
+      vinDecoded: identity.vinDecoded,
+      // Fail closed for any incomplete or missing field-level decode evidence.
+      decodedConfiguration: identity.decodedConfiguration || { engine: false, drivetrain: false }
+    });
     let compiledData = { profile: null, vinBuildProfile: null, matchedPatterns: [], assemblyData: null, confidence: { percentage: null, rating: 'UNKNOWN' }, symptomTelemetry: { hasMismatchedSignals: null, categories: {}, overlappingClassesCount: null } };
     try { compiledData = runDiagnosticPipeline({ vehicle: resolvedVehicle, vin, axleCode, symptoms: targetSymptoms, codes: targetCodes, notes, laborRate, mileage }, executionTrace); }
     catch (pipelineErr) { executionTrace.log('PIPELINE_WARN', `Pipeline skipped: ${pipelineErr.message}`); }
@@ -504,8 +525,7 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     }
     if (localSafetyTriggered) { finalResult.safetyRisk = true; finalResult.urgency = 'immediate'; finalResult.notes = `${finalResult.notes || ''} ${safetyNotes || ''}`.trim(); }
     if (symptomTelemetry?.hasMismatchedSignals === true) finalResult.notes = `${finalResult.notes || ''} Multiple symptom classes detected; verify whether one fault or multiple faults are present.`.trim();
-    const boundary = buildVehicleConfigurationBoundary({vin, suppliedVehicle: identity.suppliedForBoundary, resolvedVehicle, vinDecoded: identity.vinDecoded});
-    const applicability = applyComponentApplicabilityGuard(finalResult, boundary, {mechanicObservations: []});
+    const applicability = applyComponentApplicabilityGuard(finalResult, configurationBoundary, {mechanicObservations: []});
     const guarded = applicability.output;
     const cylinders = targetCodes.filter(code => /^P03(?:0[1-9]|1[0-2])$/.test(code)).map(code => Number(code.slice(3)));
     const verification = [];

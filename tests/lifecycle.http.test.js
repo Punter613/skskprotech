@@ -612,6 +612,10 @@ test('SAF-001A: reported-only hold persists without a diagnostic candidate or re
     assert.doesNotMatch(JSON.stringify(diagnosed.body),/UNTRUSTED_CONFIG_INSTRUCTION/);
     const persisted=await get(base,`/api/jobs/${jobId}`);
     assert.deepEqual(persisted.body.job.diagnosis.result,result);
+    assert.equal(result.vehicleConfiguration.vinStatus,'MANUAL_UNVERIFIED');
+    assert.equal(result.vehicleConfiguration.engineStatus,'MANUAL_UNVERIFIED');
+    assert.equal(result.vehicleConfiguration.drivetrainStatus,'UNKNOWN');
+    assert.deepEqual(persisted.body.job.diagnosis.evidencePacket.vehicleConfiguration,result.vehicleConfiguration);
     assert.equal(persisted.body.job.diagnosis.evidencePacket.deterministic.safetyTriggered,true);
     assert.equal((await post(base,`/api/jobs/${jobId}/unverified-diagnosis`,{})).status,409);
     const recorded=await post(base,`/api/jobs/${jobId}/tests`,confirmingCoilTest());
@@ -640,6 +644,11 @@ test('SAF-001B: model precautionary hold persists without falsely claiming deter
    assert.doesNotMatch(JSON.stringify(diagnosed.body),/MODEL_ONLY_UNTRUSTED_ADVICE/);
    const stored=await get(base,`/api/jobs/${jobId}`);
    assert.deepEqual(stored.body.job.diagnosis.result,result);
+   assert.equal(result.vehicleConfiguration.policy,'PROVE_COMPONENT_EXISTS_OR_QUALIFY_IF_EQUIPPED');
+   assert.equal(result.vehicleConfiguration.vinStatus,'MANUAL_UNVERIFIED');
+   assert.equal(result.vehicleConfiguration.engineStatus,'MANUAL_UNVERIFIED');
+   assert.equal(result.vehicleConfiguration.drivetrainStatus,'UNKNOWN');
+   assert.deepEqual(stored.body.job.diagnosis.evidencePacket.vehicleConfiguration,result.vehicleConfiguration);
    assert.equal(stored.body.job.diagnosis.evidencePacket.deterministic.safetyTriggered,false);
    assert.equal((await post(base,`/api/jobs/${jobId}/unverified-diagnosis`,{})).status,409);
    const recorded=await post(base,`/api/jobs/${jobId}/tests`,confirmingCoilTest());
@@ -1395,4 +1404,43 @@ test('#373 Diagnose carries a non-hold advisory for grinding brakes without a DO
     assert.equal(held.body.result.driveDisposition, 'DO_NOT_DRIVE');
     assert.equal(held.body.result.safetyAdvisories, undefined);
   });
+});
+
+test('#423: normal and held lifecycle persist a partial VIN decode without upgrading manual config fields', async () => {
+  const path = require.resolve('../src/services/vin');
+  const previous = require.cache[path];
+  let decoded = 0;
+  stubModule('../src/services/vin', {decodeVinNhtsa:async () => {
+    decoded++;
+    return {year:2016,make:'Chevrolet',model:'Malibu'};
+  }});
+  try {
+    await withServer(async base => {
+      const intake = {...fixture,vin:'1HGCM82633A004352',vehicle:{...fixture.vehicle,drivetrain:'FWD'}};
+      for (const held of [false,true]) {
+        modelRiskForTest=held;
+        const diagnosed=await post(base,'/api/diagnose',intake);
+        assert.equal(diagnosed.status,200);
+        const result=diagnosed.body.result, cfg=result.vehicleConfiguration;
+        assert.equal(cfg.vinStatus,'VIN_VERIFIED');
+        assert.equal(cfg.engineStatus,'MANUAL_UNVERIFIED');
+        assert.equal(cfg.drivetrainStatus,'MANUAL_UNVERIFIED');
+        assert.match(cfg.warnings.join(' '),/engine entry is manual\/unverified/i);
+        assert.match(cfg.warnings.join(' '),/drivetrain entry is manual\/unverified/i);
+        assert.equal(result.repairAuthorized,false);
+        if(held) {
+          assert.equal(result.driveDisposition,'DO_NOT_DRIVE');
+          assert.equal(result.diagnosisGenerated,false);
+        }
+        const stored=await get(base,'/api/jobs/'+diagnosed.body.jobId);
+        assert.deepEqual(stored.body.job.diagnosis.evidencePacket.vehicleConfiguration,cfg);
+        assert.deepEqual(stored.body.job.diagnosis.result.vehicleConfiguration,cfg);
+      }
+      assert.equal(decoded,2);
+    });
+  } finally {
+    modelRiskForTest=false;
+    if(previous) require.cache[path]=previous;
+    else delete require.cache[path];
+  }
 });
