@@ -63,6 +63,9 @@ jobs:
     - name: Atomic clearance native PostgreSQL lab (fresh socket-only cluster)
       run: bash scripts/test-atomic-clearance-postgres.sh
 
+    - name: Outcome ledger native PostgreSQL lab (fresh socket-only cluster)
+      run: bash scripts/test-outcome-rpc-postgres.sh
+
     - name: Hardened OpenAPI Contract Lint
       run: ./node_modules/.bin/spectral lint openapi.yaml --ruleset .spectral.yaml --format pretty
 
