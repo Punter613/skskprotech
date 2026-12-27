@@ -56,6 +56,16 @@ function scoreTsbForCandidate(ref, candidate, vehicle) {
   if (!body) return { raw: 0, applicability: APPLICABILITY.APPLICABLE, hits: [] };
   if (Number.isFinite(item.relevanceScore) && item.relevanceScore < 1) return { raw: 0, applicability: APPLICABILITY.APPLICABLE, hits: [] };
   const hits = [];
+  if (item.supportReview) {
+    // Reviewed candidate phrases are matched as complete words, not one
+    // generic token such as "leak". The corpus adapter admitted the case DTC.
+    const cause = norm((candidate.possibleIssues || []).join(' '));
+    const phrases = item.supportReview.candidatePhrases || [];
+    const phrase = phrases.find(value => norm(value) && cause === norm(value));
+    return phrase
+      ? { raw: 1, applicability: APPLICABILITY.APPLICABLE, hits: ['REVIEWED_CANDIDATE_MATCH'] }
+      : { raw: 0, applicability: APPLICABILITY.APPLICABLE, hits: [] };
+  }
   let raw = 0;
   for (const code of candidate.obdCodes || []) {
     if (new RegExp('(?:^| )' + norm(code).replace(/ /g, ' ') + '(?: |$)').test(body)) { raw += 0.6; hits.push('DTC:' + code); break; }
@@ -73,19 +83,19 @@ function applyTsbWeights(candidates, vehicle, trustedReferences = [], options = 
     const strongest = new Map();
     for (const ref of trustedReferences) {
       // Identity membership in this invocation is established by adapter-scoped closure below.
-      if (!trustedSet.has(ref)) continue;
+      if (!trustedSet.has(ref) || (options.requireReviewed === true && !ref.reference?.supportReview)) continue;
       const score = scoreTsbForCandidate(ref, candidate, vehicle);
       if (score.raw < 0.15) continue;
       const item = ref.reference;
       const id = norm(item.findingGroupId || item.bulletinNumber || item.bulletinId || item.subject || item.title);
       if (!id) continue;
       const old = strongest.get(id);
-      if (!old || score.raw > old.raw) strongest.set(id, { ...score, id, bulletinNumber: item.bulletinNumber || item.bulletinId || null, title: item.title || item.subject || null, source: item.source || item.sourceAuthority || 'NHTSA_BULK' });
+      if (!old || score.raw > old.raw) strongest.set(id, { ...score, id, bulletinNumber: item.bulletinNumber || item.bulletinId || null, title: item.title || item.subject || null, source: item.source || item.sourceAuthority || 'NHTSA_BULK', ...(item.supportReview ? { sourceUrl: item.supportReview.documentUrl } : {}) });
     }
     const values = [...strongest.values()].sort((a, b) => b.raw - a.raw || a.id.localeCompare(b.id));
     const boost = Math.round(MAX_BOOST * (1 - values.reduce((p, v) => p * (1 - v.raw), 1)) * 10000) / 10000;
     const base = Number(candidate.rawScore ?? candidate.baseWeight ?? 0);
-    return { ...candidate, tsbTier: 'SUPPORTS', tsbBoost: boost, tsbRankScore: Math.round((Number.isFinite(base) ? base : 0) * 10000 + boost * 10000) / 10000, tsbRefs: values.slice(0, 5) };
+    return { ...candidate, tsbTier: boost > 0 ? 'SUPPORTS' : null, tsbBoost: boost, tsbRankScore: Math.round((Number.isFinite(base) ? base : 0) * 10000 + boost * 10000) / 10000, tsbRefs: values.slice(0, 5) };
   });
   return options.sortByRankScore ? output.sort((a, b) => b.tsbRankScore - a.tsbRankScore) : output;
 }

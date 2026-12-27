@@ -59,3 +59,19 @@ test('atomic evidence and unverified diagnosis use the shared authenticated requ
   assert.ok(helper.includes('body: JSON.stringify(body)'), 'payload is preserved');
   assert.ok(helper.includes('if (!response.ok)'), 'HTTP error handling is preserved');
 });
+
+test('issue 211: actual atomic save and reassessment clear the ephemeral TSB advisory before dispatch', () => {
+  const js = fs.readFileSync(atomicUiPath, 'utf8');
+  for (const [start, end, route] of [
+    ['saveButton.onclick = async', 'unverifiedButton.onclick = async', '/tests/batch'],
+    ['unverifiedButton.onclick = async', null, '/unverified-diagnosis']
+  ]) {
+    const block = js.slice(js.indexOf(start), end ? js.indexOf(end) : undefined);
+    const clear = block.indexOf('clearTsbInvestigation()');
+    assert.ok(clear >= 0 && clear < block.indexOf(route), 'clear advisory prior to potentially ambiguous save');
+  }
+  const html = fs.readFileSync(lifecyclePath, 'utf8');
+  assert.match(html, /id="tsbInvestigation" class="status" hidden/);
+  assert.match(html, /function clearDiagnosticGuidance\(\)\{\s*clearTsbInvestigation\(\)/);
+  assert.match(html, /function renderTsbInvestigation\(result\)/);
+});

@@ -56,3 +56,12 @@ test('ranking retains source bulletin identifiers for evidence provenance', () =
 test('non-array candidates fail closed as empty ranking', () => {
   assert.deepEqual(applyTsbWeights(null, vehicle, fromTrustedCorpus([row], vehicle)), []);
 });
+
+test('issue 211: a zero boost and empty references never claim SUPPORTS', () => {
+  for (const refs of [[], [{ reference: row, vehicle }], fromTrustedCorpus([{ bulletinNumber: 'X', subject: 'Cabin trim' }], vehicle)]) {
+    const result = applyTsbWeights([candidate], vehicle, refs)[0];
+    assert.equal(result.tsbTier, null);
+    assert.equal(result.tsbBoost, 0);
+    assert.deepEqual(result.tsbRefs, []);
+  }
+});

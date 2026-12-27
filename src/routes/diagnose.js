@@ -26,7 +26,8 @@ const {
   summarizeDtcProvenance,
   publicDtcEvidence
 } = require('../core/evidence/dtc.provenance');
-const { collectVehicleEvidence, selectRelevantTsbs } = require('../services/vehicle.evidence');
+const { collectVehicleEvidence, selectRelevantTsbs, getReviewedTsbReferences } = require('../services/vehicle.evidence');
+const { tsbInvestigationEnabled, buildTsbInvestigation } = require('../core/evidence/tsb.investigation');
 const { resolveVehicleProfile, waitForVehicleWarmup } = require('../services/vehicle.warmup');
 const { resolveVehicleIdentity, identityWarning } = require('../services/vehicle.identity');
 const { hasEssentialVehicleIdentity, VEHICLE_IDENTITY_REQUIRED } = require('../core/evidence/vehicle.identity.required');
@@ -321,6 +322,7 @@ router.post('/', async (req, res) => {
     }
 
     const evidenceContext = { symptoms: customerSymptomContext.join(' '), mechanicNotices: mechanicContext, obdCodes: targetCodes, keywords };
+    const tsbInvestigation = tsbInvestigationEnabled();
     let vehicleEvidence = { available: false, oem: { references: [] }, tsbs: { references: [] }, sources: [], errors: [], sourceHealth: null, sourceStatusMessage: '' }; let warmupStatus = { status: 'NOT_STARTED' };
     if (resolvedVehicle?.year && resolvedVehicle?.make && resolvedVehicle?.model) {
       try {
@@ -329,6 +331,7 @@ router.post('/', async (req, res) => {
         if (previewLemonOutage) executionTrace.log('EVIDENCE_SOURCE_CANARY', 'Simulating optional LEMON source outage on PR preview.');
         vehicleEvidence = await collectVehicleEvidence(resolvedVehicle, evidenceContext, {
           includeNhtsa: false,
+          includeReviewedTsbSupport: tsbInvestigation,
           includeManual: !previewLemonOutage,
           includeLemonTsb: !previewLemonOutage
         });
@@ -534,6 +537,13 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
       responseResult.safetyAdvisories = advisories;
       if (responseResult.urgency !== 'immediate') responseResult.urgency = 'soon';
       responseResult.notes = `${advisories.map(item => item.message).join(' ')} ${responseResult.notes || ''}`.trim();
+    }
+    if (tsbInvestigation) {
+      // Advisory failure must never interfere with the existing response.
+      try {
+        const investigation = buildTsbInvestigation(responseResult, resolvedVehicle, getReviewedTsbReferences(vehicleEvidence));
+        if (investigation) responseResult.tsbInvestigation = investigation;
+      } catch { executionTrace.log('TSB_INVESTIGATION_UNAVAILABLE', 'Optional TSB investigation advisory unavailable.'); }
     }
     return res.json({ success: true, result: responseResult, traceLog: { traceId: executionTrace.traceId, logs: executionTrace.logs } });
   } catch (err) {
