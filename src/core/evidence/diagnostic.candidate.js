@@ -4,7 +4,17 @@ const { isMeaningfulTestResult } = require('./test.evidence.roles');
 
 const INVALID_CANDIDATE_PATTERNS = Object.freeze([
   /^manual inspection required$/i,
-  /^unable to determine(?:\s*[—-]\s*)?manual inspection required$/i
+  /^unable to determine(?:\s*[—-]\s*)?manual inspection required$/i,
+  // Stride J2 R1 (owner ruling Brian, Dec 26 2026): whole-phrase non-answers.
+  // None names a part or a fault, so the result is INSUFFICIENT_EVIDENCE.
+  // Whole phrase only: "Insufficient fuel pressure from weak pump" is a cause.
+  /^(?:insufficient|not enough|inadequate|limited)\s+(?:diagnostic\s+)?(?:data|evidence|information|info)(?:\s+(?:provided|available|to\s+(?:diagnose|determine)(?:\s+(?:the\s+)?(?:cause|fault))?))?$/i,
+  /^(?:more|additional|further)\s+(?:diagnostic\s+)?(?:data|evidence|information|info|testing)\s+(?:is\s+)?(?:needed|required)$/i,
+  /^(?:need|needs)\s+(?:more|additional|further)\s+(?:diagnostic\s+)?(?:data|evidence|information|info|testing)$/i,
+  /^(?:cannot|can\s*not|can.t|unable\s+to)\s+be\s+determined(?:\s+without\s+(?:further|more|additional)\s+(?:testing|diagnosis|data|information|inspection))?$/i,
+  /^(?:further|more|additional)\s+diagnosis\s+(?:is\s+)?(?:needed|required)$/i,
+  /^(?:unable\s+to|cannot|can\s*not|can.t)\s+diagnose(?:\s+(?:the\s+)?(?:fault|issue|problem|cause))?$/i,
+  /^no\s+diagnosis\s+(?:is\s+)?possible$/i
 ]);
 
 function clean(value, max = 500) {
@@ -44,7 +54,7 @@ function isPlaceholderCandidate(candidate) {
 }
 
 function isValidDiagnosticCandidate(value) {
-  const candidate = clean(value, 300);
+  const candidate = clean(value, 300).replace(/[.!\s]+$/, '');
   if (!candidate) return false;
   if (isPlaceholderCandidate(candidate)) return false;
   return !INVALID_CANDIDATE_PATTERNS.some(pattern => pattern.test(candidate));

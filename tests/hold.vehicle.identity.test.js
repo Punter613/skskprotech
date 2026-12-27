@@ -288,6 +288,77 @@ test('ruling Dec 26 2026: benign evidence after a clearance does not re-hold; th
   });
 });
 
+// Stride J2 R2 (owner ruling Brian, Dec 26 2026, Option B): after a clearance,
+// the production reassessment path (sanitizeReassessment) must not carry the
+// cleared hold's fields forward, and a model do-not-drive signal is an
+// advisory, not a hold. Only a real reported hazard re-holds. Before any
+// clearance, a model signal still holds (unchanged).
+test('J2 R2: production reassessment after a clearance carries the clearance forward; a model do-not-drive is an advisory', async () => {
+  await withStore(async () => {
+    const s = svc();
+    const r = require('../src/services/diagnostic.reassessment');
+    const { atomicUnverifiedDiagnosis } = require('../src/services/atomic.evidence.reassessment');
+    const h = await held('shop_a', { vin: '1FTFW1EF5FFA00071' });
+    await s.setClearanceCode('shop_a', { code: CODE, holder: 'Bay 3 supervisor' }, OWNER);
+    await s.clearSafetyHold(h.jobId, 'shop_a', { code: CODE, evidence: EVIDENCE, attestation: s.ATTESTATION }, OWNER);
+
+    const benign = { id: 'j2-benign', name: 'Tire re-inspection', result: 'Tread 10/32 on all four, sidewalls intact', passed: true, evidenceRole: 'NEUTRAL', confirmedFault: '' };
+    await atomicUnverifiedDiagnosis(h.jobId, [benign], {
+      reassessDiagnosisFn: async job => r.sanitizeReassessment(job, job.diagnosis.result, { primaryCause: 'Tires replaced; no fault found on re-inspection', safetyRisk: true, driveDisposition: 'DO_NOT_DRIVE', urgency: 'immediate' })
+    }, 'shop_a');
+    let current = await s.getJob(h.jobId, 'shop_a', { fresh: true });
+    const result = current.diagnosis.result;
+    assert.equal(r.hasPersistedSafetyHold(result), false, 'no hold from copied prior fields or the model signal');
+    assert.equal(result.driveDisposition, 'NOT_ASSESSED');
+    assert.equal(result.safetyAuthority, undefined);
+    assert.equal(result.safetyTriage, undefined);
+    assert.equal(result.safetyAdvisory?.source, 'MODEL_SIGNAL_AFTER_CLEARANCE');
+    assert.match(result.safetyAdvisory.message, /inspect before release/i);
+    assert.equal((await status(current, 'shop_a')).safetyDisposition, 'CLEARED');
+    assert.equal(await release(current, 'shop_a'), null);
+
+    // A real reported hazard after the clearance still re-holds.
+    const hazard = { id: 'j2-hazard', name: 'Tire re-inspection', result: 'right front tire now shows cords', passed: false, evidenceRole: 'NEUTRAL', confirmedFault: '' };
+    await assert.rejects(atomicUnverifiedDiagnosis(h.jobId, [hazard], { reassessDiagnosisFn: async () => { throw new Error('provider must not run under a hold'); } }, 'shop_a'),
+      err => err.code === 'SAFETY_HOLD_ACTIVE');
+    current = await s.getJob(h.jobId, 'shop_a', { fresh: true });
+    assert.equal((await status(current, 'shop_a')).safetyDisposition, 'DO_NOT_DRIVE');
+  });
+});
+
+test('J2 R2: without a clearance, a held result is still carried by production reassessment (unchanged)', async () => {
+  await withStore(async () => {
+    const r = require('../src/services/diagnostic.reassessment');
+    const h = await held('shop_a', { vin: '1FTFW1EF5FFA00072' });
+    const out = r.sanitizeReassessment(h, h.diagnosis.result, { primaryCause: 'Sidewall damage', safetyRisk: true });
+    assert.equal(r.hasPersistedSafetyHold(out), true);
+    assert.equal(out.driveDisposition, 'DO_NOT_DRIVE');
+  });
+});
+
+test('J2: evidence in the same millisecond as a clearance counts as new (fail closed), and new evidence is saved after it', async () => {
+  const r = require('../src/services/diagnostic.reassessment');
+  const s = svc();
+  const at = '2026-12-27T04:00:00.000Z';
+  const result = s.criticalSafetyResult(s.detectCriticalSafety(['tire cords showing']));
+  const job = {
+    intake: { symptoms: ['tire cords showing'] },
+    diagnosis: { result, revision: 1, recordedAt: '2026-12-27T03:00:00.000Z' },
+    safetyClearances: [{ hold: { diagnosisRevision: 1, recordedAt: '2026-12-27T03:00:00.000Z' }, clearedAt: at }],
+    tests: [{ id: 'same-ms', result: 'left front tire shows cords again', recordedAt: at }]
+  };
+  assert.equal(r.hasPersistedSafetyHold(r.lockReassessmentSafety(job, { primaryCause: 'x' })), true);
+  await withStore(async () => {
+    const h = await held('shop_a', { vin: '1FTFW1EF5FFA00073' });
+    await s.setClearanceCode('shop_a', { code: CODE, holder: 'Bay 3 supervisor' }, OWNER);
+    await s.clearSafetyHold(h.jobId, 'shop_a', { code: CODE, evidence: EVIDENCE, attestation: s.ATTESTATION }, OWNER);
+    const { persistRecordedEvidence } = require('../src/services/job.lifecycle');
+    const saved = await persistRecordedEvidence(h.jobId, [{ id: 'after-clear', name: 'Retest', result: 'ok', passed: true, evidenceRole: 'NEUTRAL' }], 'shop_a');
+    const clearedMs = Date.parse(saved.job.safetyClearances[0].clearedAt);
+    assert.ok(Date.parse(saved.job.tests.at(-1).recordedAt) > clearedMs);
+  });
+});
+
 test('without a clearance, intake symptoms still hold on every reassessment (unchanged)', () => {
   const { lockReassessmentSafety, hasPersistedSafetyHold } = require('../src/services/diagnostic.reassessment');
   const job = {
