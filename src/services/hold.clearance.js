@@ -42,6 +42,66 @@ function shopOf(shopId) {
   return shop;
 }
 
+// ---------- authority and audit (Stride I1, Brian's rulings 3-6, Dec 26 2026) ----------
+// Clearance authority belongs to a person. A shared shop key has no person
+// behind it, so it can neither manage the code nor clear a hold (D2). A shop
+// owner is a signed-in user whose server-set app_metadata.shop_role is
+// "owner" (D1). Every code event and clearance is audited append-only, with
+// the actor and time and never the code, hash or salt. An audit that cannot
+// be written refuses the action: DO NOT DRIVE stands.
+
+const EVENT_TABLE = 'shop_clearance_code_events';
+const ATTESTATION = 'I personally performed or verified the corrective work recorded here, and the hazard is corrected.';
+
+function requireShopUser(principal, shop) {
+  const userId = principal?.type === 'supabase_user' && typeof principal.userId === 'string' ? principal.userId.trim() : '';
+  if (!userId || String(principal.shopId || '').trim() !== shop) {
+    throw fail('A signed-in user of this shop is required. A shared shop key cannot clear holds or manage the clearance code. DO NOT DRIVE stands.', 'CLEARANCE_USER_REQUIRED', 403);
+  }
+  return userId;
+}
+
+function requireShopOwner(principal, shop) {
+  const userId = requireShopUser(principal, shop);
+  if (principal.shopRole !== 'owner') {
+    throw fail('Only the shop owner can set, change or reset the clearance code.', 'CLEARANCE_OWNER_REQUIRED', 403);
+  }
+  return userId;
+}
+
+function attestationText(value) {
+  if (typeof value !== 'string') return '';
+  const typed = value.replace(/\s+/g, ' ').trim();
+  return typed.toLowerCase() === ATTESTATION.toLowerCase() ? value : '';
+}
+
+function memoryEvents() {
+  global.__clearanceCodeEvents = global.__clearanceCodeEvents || [];
+  return global.__clearanceCodeEvents;
+}
+
+async function appendCodeEvent(shop, eventType, { actorUserId = null, jobId = null } = {}) {
+  const event = {
+    event_id: crypto.randomUUID(), shop_id: shop, event_type: eventType,
+    actor_user_id: actorUserId, job_id: jobId, occurred_at: new Date().toISOString()
+  };
+  if (!supabase) {
+    try {
+      memoryEvents().push({ ...event });
+    } catch (err) {
+      throw storageFail(err);
+    }
+    return event;
+  }
+  try {
+    const { error } = await supabase.from(EVENT_TABLE).insert(event);
+    if (error) throw error;
+  } catch (err) {
+    throw storageFail(err);
+  }
+  return event;
+}
+
 function normalizeVin(value) {
   const vin = String(value || '').toUpperCase().replace(/[\s-]+/g, '');
   return VIN_PATTERN.test(vin) ? vin : '';
@@ -121,7 +181,7 @@ function lockedUntil(row, now = Date.now()) {
 }
 
 // Verifies the shop's code, counting failures. Returns the holder on success.
-async function verifyClearanceCode(shopId, code) {
+async function verifyClearanceCode(shopId, code, { actorUserId = null } = {}) {
   const shop = shopOf(shopId);
   const row = await readCodeRow(shop);
   if (!row) throw fail('This shop has not set a clearance code. DO NOT DRIVE stands.', 'CLEARANCE_CODE_NOT_SET', 409);
@@ -135,6 +195,7 @@ async function verifyClearanceCode(shopId, code) {
       failed_attempts: lock ? 0 : attempts,
       locked_until: lock ? new Date(Date.now() + LOCKOUT_MS).toISOString() : null
     }, row);
+    await appendCodeEvent(shop, lock ? 'LOCKOUT' : 'FAILED_ATTEMPT', { actorUserId });
     throw fail(lock ? 'Too many wrong clearance codes. Clearance is locked for now. DO NOT DRIVE stands.' : 'Clearance code was not accepted. DO NOT DRIVE stands.',
       lock ? 'CLEARANCE_LOCKED' : 'CLEARANCE_CODE_REJECTED', lock ? 423 : 403);
   }
@@ -144,20 +205,39 @@ async function verifyClearanceCode(shopId, code) {
   return { holder: row.holder || '' };
 }
 
-// First code: any signed-in user of the shop. Changing it: the current code.
-// There is deliberately no reset path here (owner ruling, Dec 23 2026).
-async function setClearanceCode(shopId, { code, currentCode, holder } = {}) {
-  const shop = shopOf(shopId);
+// First code, change and reset: the shop owner only (rulings 3 and 6).
+// Changing needs the current code; reset does not, clears any lockout, and is
+// audited like every other code event.
+function newCodeFields(code, holder) {
   const next = codeText(code);
   if (!next) throw fail(`Clearance code must be ${CODE_MIN} to ${CODE_MAX} characters.`, 'CLEARANCE_CODE_INVALID', 400);
   const holderName = typeof holder === 'string' ? holder.trim() : '';
   if (!holderName || holderName.length > HOLDER_MAX) throw fail('Name who holds this clearance code (up to 80 characters).', 'CLEARANCE_HOLDER_REQUIRED', 400);
-  const existing = await readCodeRow(shop);
-  if (existing) await verifyClearanceCode(shop, currentCode);
-  const latest = existing ? await readCodeRow(shop) : null;
   const salt = crypto.randomBytes(16).toString('hex');
-  await writeCodeRow(shop, { code_hash: hashCode(next, salt), salt, holder: holderName, failed_attempts: 0, locked_until: null }, latest);
+  return { row: { code_hash: hashCode(next, salt), salt, holder: holderName, failed_attempts: 0, locked_until: null }, holderName };
+}
+
+async function setClearanceCode(shopId, { code, currentCode, holder } = {}, principal = null) {
+  const shop = shopOf(shopId);
+  const actorUserId = requireShopOwner(principal, shop);
+  const { row, holderName } = newCodeFields(code, holder);
+  const existing = await readCodeRow(shop);
+  if (existing) await verifyClearanceCode(shop, currentCode, { actorUserId });
+  const latest = existing ? await readCodeRow(shop) : null;
+  await appendCodeEvent(shop, existing ? 'CHANGE' : 'SET', { actorUserId });
+  await writeCodeRow(shop, row, latest);
   return { set: true, changed: !!existing, holder: holderName };
+}
+
+async function resetClearanceCode(shopId, { code, holder } = {}, principal = null) {
+  const shop = shopOf(shopId);
+  const actorUserId = requireShopOwner(principal, shop);
+  const { row, holderName } = newCodeFields(code, holder);
+  const existing = await readCodeRow(shop);
+  if (!existing) throw fail('This shop has not set a clearance code yet. Set one instead of resetting.', 'CLEARANCE_CODE_NOT_SET', 409);
+  await appendCodeEvent(shop, 'RESET', { actorUserId });
+  await writeCodeRow(shop, row, existing);
+  return { reset: true, holder: holderName };
 }
 
 async function clearanceCodeStatus(shopId) {
@@ -400,8 +480,13 @@ function validEvidence(evidence) {
   return correctiveAction && verifiedResult ? { correctiveAction, verifiedResult } : null;
 }
 
-async function clearSafetyHold(jobId, shopId, { code, evidence } = {}, principal = null) {
+async function clearSafetyHold(jobId, shopId, { code, evidence, attestation } = {}, principal = null) {
   const shop = shopOf(shopId);
+  const actorUserId = requireShopUser(principal, shop);
+  const attested = attestationText(attestation);
+  if (!attested) {
+    throw fail(`Type the attestation exactly: "${ATTESTATION}" DO NOT DRIVE stands.`, 'CLEARANCE_ATTESTATION_REQUIRED', 400);
+  }
   const recordedEvidence = validEvidence(evidence);
   if (!recordedEvidence) {
     throw fail('Clearance needs the corrective work done and the measured or observed result. DO NOT DRIVE stands.', 'CLEARANCE_EVIDENCE_REQUIRED', 400);
@@ -418,7 +503,7 @@ async function clearSafetyHold(jobId, shopId, { code, evidence } = {}, principal
   const vin = normalizeVin(job.vehicle?.vin);
   if (!vin) throw fail('A valid 17-character VIN is required on this job before its safety hold can be cleared. DO NOT DRIVE stands.', 'VIN_REQUIRED');
 
-  const { holder } = await verifyClearanceCode(shop, code);
+  const { holder } = await verifyClearanceCode(shop, code, { actorUserId });
   const result = job.diagnosis.result;
   const record = {
     clearanceId: crypto.randomUUID(),
@@ -432,12 +517,15 @@ async function clearSafetyHold(jobId, shopId, { code, evidence } = {}, principal
     vin,
     evidence: recordedEvidence,
     clearedBy: {
+      userId: actorUserId,
       codeHolder: holder,
-      principalType: principal?.type ? String(principal.type) : null,
+      principalType: String(principal.type),
       principalId: principal?.id ? String(principal.id) : null
     },
+    attestation: { statement: ATTESTATION, typed: attested },
     clearedAt: new Date().toISOString()
   };
+  await appendCodeEvent(shop, 'HOLD_CLEARED', { actorUserId, jobId });
   try {
     // Append-only: the diagnosis, its hold and earlier records are untouched.
     const saved = await patchJob(jobId, { safetyClearances: [...(job.safetyClearances || []), record] }, shop,
@@ -456,6 +544,8 @@ module.exports = {
   identityBinding,
   normalizeVin,
   setClearanceCode,
+  resetClearanceCode,
+  ATTESTATION,
   verifyClearanceCode,
   clearanceCodeStatus,
   activeClearance,

@@ -24,6 +24,14 @@ function shopIdFromUser(user) {
   return String(value).trim();
 }
 
+// Stride I1 (D1, Brian, Dec 26 2026): a shop owner is marked only by
+// app_metadata.shop_role = "owner", which only the service role can set.
+// user_metadata is user-editable and is never read for authority.
+function shopRoleFromUser(user) {
+  const role = user?.app_metadata?.shop_role;
+  return role === 'owner' ? 'owner' : 'member';
+}
+
 async function verifySupabaseAccessToken(token) {
   const supabase = client();
   if (!supabase || !token) return null;
@@ -42,7 +50,8 @@ async function verifySupabaseAccessToken(token) {
     type: 'supabase_user',
     id: `user_${data.user.id}`,
     userId: data.user.id,
-    shopId
+    shopId,
+    shopRole: shopRoleFromUser(data.user)
   };
 }
 
@@ -50,4 +59,4 @@ function resetAuthClientForTests() {
   authClient = undefined;
 }
 
-module.exports = { configured, verifySupabaseAccessToken, shopIdFromUser, resetAuthClientForTests };
+module.exports = { configured, verifySupabaseAccessToken, shopIdFromUser, shopRoleFromUser, resetAuthClientForTests };

@@ -15,6 +15,7 @@ const db = require('../src/db');
 
 const CODE = 'Bay3-Supervisor-77';
 const EVIDENCE = { correctiveAction: 'Replaced both front tires showing cords', verifiedResult: 'New tread 10/32, sidewalls intact' };
+const OWNER = { type: 'supabase_user', id: 'user_owner-1', userId: 'owner-1', shopId: 'shop_a', shopRole: 'owner' };
 const F150 = { year: 2015, make: 'Ford', model: 'F-150', engine: '5.0L V8' };
 
 async function withStore(fn) {
@@ -161,10 +162,10 @@ test('backstop narrows once the held job carries a VIN or identifier; clearance 
     assert.equal((await status(other, 'shop_a')).safetyDisposition, 'NO_RECORDED_HOLD', 'identifier on the held job ends the backstop');
 
     const vinned = await s.patchJob(h.jobId, { vehicle: { ...plated.vehicle, vin: '1FTFW1EF5FFA00032' } }, 'shop_a');
-    await s.setClearanceCode('shop_a', { code: CODE, holder: 'Bay 3 supervisor' });
+    await s.setClearanceCode('shop_a', { code: CODE, holder: 'Bay 3 supervisor' }, OWNER);
     const sameVin = await job('shop_a', { vin: '1FTFW1EF5FFA00032', vehicle: F150 });
     assert.equal((await status(sameVin, 'shop_a')).holdSource, 'SAME_VIN');
-    await s.clearSafetyHold(vinned.jobId, 'shop_a', { code: CODE, evidence: EVIDENCE });
+    await s.clearSafetyHold(vinned.jobId, 'shop_a', { code: CODE, evidence: EVIDENCE, attestation: s.ATTESTATION }, OWNER);
     assert.equal((await status(sameVin, 'shop_a')).safetyDisposition, 'NO_RECORDED_HOLD');
     assert.equal(await release(sameVin, 'shop_a'), null);
   });
@@ -192,8 +193,8 @@ test('ruling 1: a hazard test recorded after a clearance flips CLEARED back to D
     const { atomicUnverifiedDiagnosis } = require('../src/services/atomic.evidence.reassessment');
     const vin = '1FTFW1EF5FFA00051';
     const h = await held('shop_a', { vin });
-    await s.setClearanceCode('shop_a', { code: CODE, holder: 'Bay 3 supervisor' });
-    await s.clearSafetyHold(h.jobId, 'shop_a', { code: CODE, evidence: EVIDENCE });
+    await s.setClearanceCode('shop_a', { code: CODE, holder: 'Bay 3 supervisor' }, OWNER);
+    await s.clearSafetyHold(h.jobId, 'shop_a', { code: CODE, evidence: EVIDENCE, attestation: s.ATTESTATION }, OWNER);
     let current = await s.getJob(h.jobId, 'shop_a', { fresh: true });
     assert.equal((await status(current, 'shop_a')).safetyDisposition, 'CLEARED');
     assert.equal(await release(current, 'shop_a'), null);
@@ -214,7 +215,7 @@ test('ruling 1: a hazard test recorded after a clearance flips CLEARED back to D
     const sameVin = await job('shop_a', { vin, vehicle: F150 });
     assert.equal((await status(sameVin, 'shop_a')).holdSource, 'SAME_VIN');
 
-    await s.clearSafetyHold(h.jobId, 'shop_a', { code: CODE, evidence: { correctiveAction: 'Replaced left front tire again', verifiedResult: 'Tread 10/32, no cords visible' } });
+    await s.clearSafetyHold(h.jobId, 'shop_a', { code: CODE, evidence: { correctiveAction: 'Replaced left front tire again', verifiedResult: 'Tread 10/32, no cords visible' }, attestation: s.ATTESTATION }, OWNER);
     current = await s.getJob(h.jobId, 'shop_a', { fresh: true });
     assert.equal(current.safetyClearances.length, 2);
     assert.equal((await status(current, 'shop_a')).safetyDisposition, 'CLEARED');
@@ -228,8 +229,8 @@ test('ruling Dec 26 2026: benign evidence after a clearance does not re-hold; th
     const { atomicUnverifiedDiagnosis } = require('../src/services/atomic.evidence.reassessment');
     const vin = '1FTFW1EF5FFA00061';
     const h = await held('shop_a', { vin });
-    await s.setClearanceCode('shop_a', { code: CODE, holder: 'Bay 3 supervisor' });
-    await s.clearSafetyHold(h.jobId, 'shop_a', { code: CODE, evidence: EVIDENCE });
+    await s.setClearanceCode('shop_a', { code: CODE, holder: 'Bay 3 supervisor' }, OWNER);
+    await s.clearSafetyHold(h.jobId, 'shop_a', { code: CODE, evidence: EVIDENCE, attestation: s.ATTESTATION }, OWNER);
 
     const benign = { id: 'post-clear-1', name: 'Tire re-inspection', result: 'Tread 10/32 on all four, sidewalls intact', passed: true, evidenceRole: 'NEUTRAL', confirmedFault: '' };
     let providerCalls = 0;

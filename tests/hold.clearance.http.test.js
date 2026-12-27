@@ -12,6 +12,7 @@ const db = require('../src/db');
 const ENV_KEYS = ['NODE_ENV', 'SKSK_SKIP_AUTH', 'SKSK_API_KEYS', 'SKSK_API_KEY', 'SKSK_SHOP_KEY_BINDINGS', 'SKSK_REQUIRE_PERSISTENCE', 'RENDER', 'IS_PULL_REQUEST'];
 const VIN = '1FTFW1ET1EFA00001';
 const CODE = 'Bay3-Supervisor-77';
+const { ATTESTATION } = require('../src/services/hold.clearance');
 const EVIDENCE = { correctiveAction: 'Replaced both front tires showing cords', verifiedResult: 'New tread 10/32, sidewalls intact, torqued 150 ft-lb' };
 
 async function withApp(fn) {
@@ -29,12 +30,25 @@ async function withApp(fn) {
   const { requireApiAccess } = require('../src/middleware/api.access');
   const app = express();
   app.use(express.json());
-  app.use('/api/jobs', requireApiAccess, require('../src/routes/jobs.protected'));
+  // Stride I1: a verified Supabase user session, simulated after the real
+  // shop-key check (requireApiAccess binds the shop). X-Test-User: none means
+  // the shared shop key alone; otherwise the user id and shop role.
+  app.use('/api/jobs', requireApiAccess, (req, _res, next) => {
+    const asUser = req.get('x-test-user');
+    if (asUser && asUser !== 'none') {
+      const [userId, role] = asUser.split(':');
+      req.auth = { type: 'supabase_user', id: `user_${userId}`, userId, shopId: req.shopId, shopRole: role === 'owner' ? 'owner' : 'member' };
+    }
+    next();
+  }, require('../src/routes/jobs.protected'));
   const server = http.createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}/api/jobs`;
-  const call = async (method, path, key, body) => {
-    const response = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', ...(key ? { 'X-SKSK-API-Key': key } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  // Default caller: the shop owner, signed in. Clearance requests carry the
+  // attestation unless a test sets it explicitly.
+  const call = async (method, path, key, body, user = 'owner-1:owner') => {
+    if (body && /\/safety-clearance$/.test(path) && !Object.hasOwn(body, 'attestation')) body = { ...body, attestation: ATTESTATION };
+    const response = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', 'X-Test-User': user, ...(key ? { 'X-SKSK-API-Key': key } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
     const text = await response.text();
     return { status: response.status, text, body: text ? JSON.parse(text) : null };
   };
@@ -115,7 +129,9 @@ test('clearance: correct code plus evidence appends a record; hold history is un
       assert.deepEqual(cleared.body.clearance.evidence, EVIDENCE);
       assert.equal(cleared.body.clearance.vin, VIN);
       assert.equal(cleared.body.clearance.clearedBy.codeHolder, 'Bay 3 supervisor');
-      assert.equal(cleared.body.clearance.clearedBy.principalType, 'shop_key');
+      assert.equal(cleared.body.clearance.clearedBy.principalType, 'supabase_user');
+      assert.equal(cleared.body.clearance.clearedBy.userId, 'owner-1');
+      assert.equal(cleared.body.clearance.attestation.typed, ATTESTATION);
       assert.equal(cleared.body.clearance.hold.driveDisposition, 'DO_NOT_DRIVE');
 
       const read = await call('GET', `/${held.jobId}`, 'clr-alpha-key');
@@ -235,5 +251,30 @@ test('release needs a VIN (owner ruling Dec 23 2026): no VIN or an invalid VIN c
     for (const vin of ['1FTFW1ET1EFA00004', ' 1ftfw1et1efa00005 ', '1FTFW-1ET1E-FA00006']) {
       assert.equal(await releaseRefusal(await openJob('shop_alpha', vin), 'shop_alpha'), null, vin);
     }
+  });
+});
+
+test('Stride I1 over HTTP: a shared shop key alone cannot set, reset or clear; a member cannot manage the code', async () => {
+  await withApp(async ({ call }) => {
+    const held = await heldJob('shop_alpha');
+    for (const path of ['/clearance-code', '/clearance-code/reset']) {
+      const res = await call('POST', path, 'clr-alpha-key', { code: CODE, holder: 'Key holder' }, 'none');
+      assert.equal(res.status, 403, path);
+      assert.equal(res.body.code, 'CLEARANCE_USER_REQUIRED');
+      assert.equal((await call('POST', path, 'clr-alpha-key', { code: CODE, holder: 'Tech' }, 'tech-7:member')).body.code, 'CLEARANCE_OWNER_REQUIRED');
+    }
+    assert.equal((await call('POST', '/clearance-code', 'clr-alpha-key', { code: CODE, holder: 'Owner' })).status, 201);
+    const keyOnly = await call('POST', `/${held.jobId}/safety-clearance`, 'clr-alpha-key', { code: CODE, evidence: EVIDENCE }, 'none');
+    assert.equal(keyOnly.status, 403);
+    assert.equal(keyOnly.body.code, 'CLEARANCE_USER_REQUIRED');
+    assert.equal(keyOnly.body.safetyDisposition, 'DO_NOT_DRIVE');
+    const noAttest = await call('POST', `/${held.jobId}/safety-clearance`, 'clr-alpha-key', { code: CODE, evidence: EVIDENCE, attestation: 'ok' }, 'tech-7:member');
+    assert.equal(noAttest.body.code, 'CLEARANCE_ATTESTATION_REQUIRED');
+    const byMember = await call('POST', `/${held.jobId}/safety-clearance`, 'clr-alpha-key', { code: CODE, evidence: EVIDENCE }, 'tech-7:member');
+    assert.equal(byMember.status, 201, byMember.text);
+    assert.equal(byMember.body.clearance.clearedBy.userId, 'tech-7');
+    const reset = await call('POST', '/clearance-code/reset', 'clr-alpha-key', { code: 'Reset-Code-2026', holder: 'Owner' });
+    assert.equal(reset.status, 200, reset.text);
+    assert.doesNotMatch(reset.text, /Reset-Code-2026/);
   });
 });
