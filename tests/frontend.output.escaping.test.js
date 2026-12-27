@@ -252,7 +252,7 @@ test('lifecycle Quick Ask drops javascript:, data: and relative manual URLs and 
         { title: 'data', url: 'data:text/html,<script>alert(1)</script>' },
         { title: 'relative', url: '/manual/1' },
         { title: 'spaced', url: ' JaVaScRiPt:alert(1)' },
-        { title: 'good', url: 'https://manuals.example/a?x=1&y="2"', matchedKeywords: BREAKOUT, headings: IMG }
+        { title: 'good', url: 'https://manuals.example/a?x=1&y="2"', matchedKeywords: BREAKOUT, headings: IMG, relevanceExplanation: BREAKOUT, applicability: { explanation: IMG }, snippet: BREAKOUT }
       ],
       publishedEvidence: [{ bulletin_number: IMG, bulletin_date: BREAKOUT, subject: IMG, body_text: BREAKOUT }]
     })
@@ -263,6 +263,7 @@ test('lifecycle Quick Ask drops javascript:, data: and relative manual URLs and 
   assertNoInjection(out, { tags: ['div', 'b', 'br', 'span', 'h3', 'p', 'a', 'strong'] });
   assert.doesNotMatch(out, /javascript:/i);
   assert.doesNotMatch(out, /data:text/i);
+  assert.match(out, /Why relevant:/);
   const links = [...out.matchAll(/<a href="([^"]*)"/g)].map(m => decodeEntities(m[1]));
   assert.deepEqual(links, ['https://manuals.example/a?x=1&y=%222%22'], 'only the absolute https link survives');
 });
