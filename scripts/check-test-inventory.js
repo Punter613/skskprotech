@@ -12,6 +12,8 @@ const EXCLUDED = Object.freeze({
   'scripts/stress-sksk-50.js': 'Opt-in isolated-server benchmark; never run against real data.',
   'scripts/smoke_test.sh': 'Live HTTP smoke harness; target and credentials must be reviewed separately.',
   'tests/testForemanPipeline.js': 'Live provider integration; requires GROQ_API_KEY.',
+  'scripts/test-atomic-clearance-postgres.sh': 'Native isolated PostgreSQL clearance lab; required in verify-and-build.',
+  'tests/sql/atomic_clearance.sql': 'Native SQL fixture; invoked by atomic clearance lab.',
   'scripts/test-outcome-rpc-postgres.sh': 'Native isolated PostgreSQL lab; requires local binaries.',
   'tests/outcome.rpc.postgrest.lab.js': 'Optional native PostgREST lab; invoked by the PostgreSQL harness.',
   'tests/sql/outcome_rpc_boundary.sql': 'Native SQL fixture; invoked by the PostgreSQL harness.',

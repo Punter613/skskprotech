@@ -60,6 +60,9 @@ jobs:
     - name: Canonical Repository Test Suite
       run: npm run test:ci
 
+    - name: Atomic clearance native PostgreSQL lab (fresh socket-only cluster)
+      run: bash scripts/test-atomic-clearance-postgres.sh
+
     - name: Hardened OpenAPI Contract Lint
       run: ./node_modules/.bin/spectral lint openapi.yaml --ruleset .spectral.yaml --format pretty
 
