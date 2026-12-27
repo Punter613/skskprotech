@@ -86,3 +86,40 @@ cutover; do not create or mutate customer jobs merely to test. Unscoped legacy
 jobs remain blocked from durable outcome writes until separately reconciled
 with verified ownership. No blanket historical credential or tenant-integrity
 closure is claimed.
+
+## D27-03 — outcome-ledger grant alignment (repository only)
+
+The December 27 read-only audit found that service_role retained UPDATE,
+DELETE and TRUNCATE on job_outcome_events. The existing row-level append-only
+triggers reject UPDATE and DELETE, but do not fire for TRUNCATE. This is an
+authorization gap, not evidence that any production history was truncated.
+
+Migration 020 (mirrored as
+`supabase/migrations/20261227040000_outcome_ledger_grant_alignment.sql`)
+aligns this one table to the existing invoker RPC's required SELECT/INSERT
+privileges. It revokes mutations, REFERENCES, TRIGGER, grant options, and
+MAINTAIN on PostgreSQL 17+, verifies effective table/column access and the
+required v2 RPC execute privilege in the same transaction, and rolls back
+if access is inconsistent. It does not grant missing access, alter role
+membership/default privileges, modify history, change RPCs, or remove row
+triggers. Database owners/administrators retain their administrative access;
+this is least privilege, not immutability. Future append-only tables need
+their own explicit service-role ACL review.
+
+The required verify-and-build native outcome lab reproduces the original
+TRUNCATE on synthetic data inside a rolled-back transaction, tests clean
+installation and a populated upgrade (including retry/idempotence and
+inherited privilege rollback), compares pre/post ledger and job digests,
+and verifies SQLSTATE 42501 for UPDATE/DELETE/TRUNCATE alongside successful
+v2 completion, outcome and correction reads/writes. It retains the original
+RPC scope/revision/lineage/rollback/concurrency suite. It never connects to
+a hosted database. The optional PostgREST lab is not required by this change.
+
+Before any hosted application, verify the exact project and 013 RPC and
+existing SELECT/INSERT grants using read-only catalogs; apply only after
+owner approval and in the established migration order (018/019 remain
+separate authorization decisions). An inherited access or required-access
+failure means HOLD for review, not a broader REVOKE or re-grant workaround.
+After approved application verify effective table/column and RPC grants via
+read-only catalogs; destructive denial checks belong only in a disposable
+synthetic lab, never production.

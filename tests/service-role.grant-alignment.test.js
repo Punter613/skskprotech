@@ -28,7 +28,7 @@ function serviceRoleGrants(table, files) {
   for (const file of files) {
     for (const stmt of statements(read(file))) {
       const m = stmt.match(/^(grant|revoke) (.+?) on table (.+?) (to|from) (.+)$/);
-      if (!m) continue;
+      if (!m || /^revoke grant option for /.test(stmt)) continue;
       const tables = m[3].split(',').map(s => s.trim());
       const roles = m[5].split(',').map(s => s.trim());
       if (!tables.includes(`public.${table}`) || !roles.includes('service_role')) continue;
@@ -108,4 +108,72 @@ test('API code only uses the operations each table still grants', () => {
   assert.equal((sql.match(/security invoker/g) || []).length, 2);
   assert.ok(stripeOps.length, 'Stripe table access found');
   for (const op of stripeOps) assert.ok(['select', 'insert'].includes(op), `stripe: ${op}`);
+});
+
+// D27-03 original grant history: under the same Supabase default-ALL model
+// used for #416, no migration through 019 revokes ledger mutations. The
+// native PostgreSQL lab independently executes the real base ACL witness.
+test('D27-03 base migration history leaves outcome-ledger mutation privileges open', () => {
+  const baseline = serviceRoleGrants('job_outcome_events', [
+    'db/migrations/009_repair_outcome_lifecycle.sql',
+    'db/migrations/010_supabase_security_hardening.sql',
+    'db/migrations/011_supabase_least_privilege.sql',
+    'db/migrations/012_outcome_revision_integrity.sql',
+    'db/migrations/013_outcome_rpc_boundary.sql', MIRROR,
+    'db/migrations/019_atomic_clearance.sql'
+  ]);
+  for (const privilege of ['select', 'insert', 'update', 'delete', 'truncate']) {
+    assert.ok(baseline.includes(privilege), privilege);
+  }
+});
+
+const OUTCOME = 'supabase/migrations/20261227040000_outcome_ledger_grant_alignment.sql';
+const OUTCOME_MIRROR = 'db/migrations/020_outcome_ledger_grant_alignment.sql';
+
+test('D27-03 migration is mirrored, transactional and narrowly revoke-only', () => {
+  assert.equal(read(OUTCOME), read(OUTCOME_MIRROR));
+  const stmts = statements(read(OUTCOME));
+  assert.equal(stmts[0], 'begin');
+  assert.equal(stmts.at(-1), 'commit');
+  assert.deepEqual(stmts.filter(s => /^revoke /.test(s)), [
+    'revoke update, delete, truncate, references, trigger on table public.job_outcome_events from service_role',
+    'revoke grant option for select, insert on table public.job_outcome_events from service_role'
+  ]);
+  const body = read(OUTCOME).replace(/--.*$/gm, '').toLowerCase();
+  assert.match(body, /execute 'revoke maintain on table public\.job_outcome_events from service_role'/);
+  assert.match(body, /server_version_num'\)::integer >= 170000/);
+  assert.match(body, /has_any_column_privilege\('service_role', v_table, 'update'\)/);
+  assert.match(body, /not pg_catalog\.has_table_privilege\('service_role', v_table, 'select'\)/);
+  assert.match(body, /not pg_catalog\.has_table_privilege\('service_role', v_table, 'insert'\)/);
+  assert.match(body, /not pg_catalog\.has_function_privilege\('service_role', v_rpc, 'execute'\)/);
+  assert.doesNotMatch(body, /\b(?:insert into|update public\.|delete from|truncate table|drop table|alter table|alter default privileges|grant [^;]+ to service_role)\b/);
+});
+
+test('D27-03 effective default-ALL model retains only SELECT and INSERT on the ledger', () => {
+  assert.deepEqual(serviceRoleGrants('job_outcome_events', [
+    'db/migrations/009_repair_outcome_lifecycle.sql',
+    'db/migrations/013_outcome_rpc_boundary.sql', OUTCOME
+  ]), ['insert', 'select']);
+  assert.deepEqual(serviceRoleGrants('service_jobs', [OUTCOME]), [...PRIVS].sort());
+});
+
+test('D27-03 v2 and all runtime ledger consumers require only read/append privileges', () => {
+  const rpc = read('db/migrations/013_outcome_rpc_boundary.sql').replace(/--.*$/gm, '').toLowerCase();
+  assert.match(rpc, /security invoker/);
+  assert.match(rpc, /insert into public\.job_outcome_events/);
+  assert.match(rpc, /update public\.service_jobs/);
+  assert.doesNotMatch(rpc, /(?:update|delete from|truncate(?: table)?) public\.job_outcome_events/);
+  for (const file of ['src/services/job.outcome.events.js', 'src/core/learning/active.feedback.projection.js']) {
+    const source = read(file);
+    const operations = [...source.matchAll(/\.from\('job_outcome_events'\)\s*\.(\w+)\(/g)].map(m=>m[1]);
+    assert.deepEqual(operations, ['select'], file);
+  }
+  assert.match(read('src/services/job.outcome.events.js'), /supabase\.rpc\('record_job_outcome_event_v2'/);
+});
+
+test('D27-03 native outcome ACL regression is a mandatory integration-pipeline step', () => {
+  assert.match(read('.github/workflows/ci.yaml'),
+    /- name: Outcome ledger native PostgreSQL lab \(fresh socket-only cluster\)\s+run: bash scripts\/test-outcome-rpc-postgres\.sh/);
+  assert.match(read('scripts/test-outcome-rpc-postgres.sh'), /D27-03 BASE reproduced/);
+  assert.match(read('scripts/test-outcome-rpc-postgres.sh'), /outcome_ledger_grants\.sql/);
 });
