@@ -738,3 +738,32 @@ test('issue #208: new guidance never replaces a safety hold or stationary-only r
   assert.equal(h.get('diagnosticGuidance').hidden,true);assert.equal(h.get('diagnosticGuidanceNext').textContent,'');
   assert.equal(h.get('estimateCard').hidden,true);
 });
+
+
+test('#210: failed same-vehicle rerun never leaves previous diagnosis active and links the recorded failed job', async()=>{
+  const h=harness(), prior=testingJob({jobId:KEYED_ID});
+  const resumed=h.resume(prior.jobId);h.requests[0].respond(envelope(prior));await resumed;
+  assert.equal(h.run('jobId'),prior.jobId);
+  const pending=h.run("$('diag').onclick()");h.requests[1].respond({success:true,triggered:false});await settle();
+  const failedId='SKSK-D-'+'B'.repeat(32);
+  h.requests[2].respond({success:false,error:'PRIVATE_FIXTURE_TOKEN',details:'PRIVATE_FIXTURE_TOKEN',code:'DIAG_GENERATION_PARSE_FAILED',failureCategory:'INVALID_PROVIDER_RESPONSE',trace:'TR-0123456789ABCDEF',elapsedMs:1250,jobId:failedId},500);
+  await pending;
+  const text=h.get('diagStatus').textContent;
+  assert.match(text,/unusable response/);assert.match(text,/Trace TR-0123456789ABCDEF/);assert.match(text,/Server elapsed 1.3s/);assert.match(text,/Resume Job/);assert.doesNotMatch(text,/PRIVATE_FIXTURE_TOKEN/);
+  assert.equal(h.get('resumeJobId').value,failedId);assert.equal(h.run('jobId'),null);assert.equal(h.run('lastDiagnosis'),null);assert.equal(h.run('diagnosisIntent'),null);
+  for(const id of ['testCard','verifyCard','estimateCard','invoiceCard'])assert.equal(h.get(id).hidden,true);
+});
+test('#210: ambiguous network failure sanitizes the received exception and keeps the same request key',async()=>{
+  const h=harness();h.get('year').value='2016';h.get('make').value='BMW';h.get('model').value='328i';
+  const pending=h.run("$('diag').onclick()");await settle();const original=h.requests[0].body;
+  h.requests[0].fail(new Error('PRIVATE_FIXTURE_TOKEN'));await pending;
+  const text=h.get('diagStatus').textContent;assert.match(text,/outcome may be unknown/);assert.match(text,/Retry Same Diagnosis/);assert.doesNotMatch(text,/PRIVATE_FIXTURE_TOKEN/);
+  assert.equal(h.run('diagnosisIntent.body.requestId'),original.requestId);assert.equal(h.run('jobId'),null);
+});
+test('#210: provider timeout remains distinguished when limited assistance is displayed',async()=>{
+  const h=harness();h.get('year').value='2016';h.get('make').value='BMW';h.get('model').value='328i';
+  const pending=h.run("$('diag').onclick()");await settle();
+  h.requests[0].respond({success:false,code:'PROVIDER_CAPACITY',reason:'timeout',failureCategory:'PROVIDER_TIMEOUT',trace:'TR-0123456789ABCDEF',elapsedMs:2240,jobId:KEYED_ID},503);await settle();
+  assert.equal(h.requests[1].url,'/api/offline-assistance');h.requests[1].respond({mode:'OFFLINE_LIMITED_ASSISTANCE',diagnosisGenerated:false,persisted:false,repairAuthorized:false,notice:'Limited guidance',recommendedTests:[]});await pending;
+  const text=h.get('diagStatus').textContent;assert.match(text,/Offline assistance only/);assert.match(text,/timed out/);assert.match(text,/Trace TR-0123456789ABCDEF/);assert.match(text,/2.2s/);assert.equal(h.run('jobId'),null);
+});

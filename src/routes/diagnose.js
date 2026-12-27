@@ -1,4 +1,6 @@
 const express = require('express');
+const { randomBytes } = require('node:crypto');
+const { performance } = require('node:perf_hooks');
 const router = express.Router();
 const { citationSanitizerMiddleware, formatKnownIssues } = require('../core/evidence/citation.sanitizer');
 // Never surface unlicensed manual-mirror URLs or branding to API clients.
@@ -96,19 +98,26 @@ const STRICT_CANDIDATE_INSTRUCTION = 'RETRY INSTRUCTION: The previous answer con
 // returned a parsed response without one, so the honest answer is insufficient evidence.
 const RETRY_INSUFFICIENT_CODES = new Set(['DIAG_NO_VALID_CANDIDATE', 'DIAG_GENERATION_PARSE_FAILED', 'DIAG_GENERATION_EMPTY', 'json_validate_failed']);
 
+const providerErrors = new WeakSet();
 async function requestDiagnosticCandidate(messages) {
-  const aiRes = await aiChat({
-    messages,
-    max_tokens: 2500,
-    temperature: 0.15,
-    reasoning_effort: 'low',
-    response_format: { type: 'json_object' }
-  });
+  let aiRes;
+  try {
+    aiRes = await aiChat({
+      messages,
+      max_tokens: 2500,
+      temperature: 0.15,
+      reasoning_effort: 'low',
+      response_format: { type: 'json_object' }
+    });
+  } catch (err) {
+    if (err && typeof err === 'object') providerErrors.add(err);
+    throw err;
+  }
   const aiText = typeof aiRes === 'string' ? aiRes : (aiRes?.choices?.[0]?.message?.content || '');
   if (!aiText) throw Object.assign(new Error('AI provider returned empty response'), { code: 'DIAG_GENERATION_EMPTY' });
   const parsed = extractJSON(aiText);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    console.warn('[Diagnose] JSON parse failed. Raw snippet:', aiText.substring(0, 300));
+    // Provider text may contain private intake or credentials; never log its body.
     const parseError = new Error('AI returned an unparseable diagnostic response');
     parseError.code = 'DIAG_GENERATION_PARSE_FAILED';
     throw parseError;
@@ -145,7 +154,14 @@ function filterCodeExplanations(value, trustedCodes = []) {
 const criticalDiagnosisLimits = { deadlineMs: 40000 };
 
 router.post('/', async (req, res) => {
-  const executionTrace = { traceId: 'TR-' + Date.now().toString(16).toUpperCase(), stage: 'INGESTION', logs: [], log(stage, message) { this.stage = stage; this.logs.push(`[${stage}] ${message}`); } };
+  const failureStarted = performance.now();
+  const executionTrace = { traceId: 'TR-' + randomBytes(8).toString('hex').toUpperCase(), stage: 'INGESTION', logs: [], log(stage, message) { this.stage = stage; this.logs.push(`[${stage}] ${message}`); } };
+  const failureMetadata = failureCategory => ({
+    failureCategory, elapsedMs: Math.max(0, Math.round(performance.now() - failureStarted)),
+    trace: executionTrace.traceId, diagnosisGenerated: false, repairAuthorized: false,
+    recoveryGuidance: req.skskTesterMode ? 'Wait before a deliberate retry. No diagnosis or repair authorization is available.' :
+      'Inspect any returned job with Resume Job. If the outcome is unknown, preserve the original request ID and intake; do not start a duplicate.'
+  });
   executionTrace.log('API_ROUTER', 'Payload received.');
   let flashingMil = false;
   let sinkingBrake = false;
@@ -294,9 +310,11 @@ router.post('/', async (req, res) => {
       if (evidenceHold()) return sendSafetyOnly('critical safety evidence without vehicle identity');
       const safetyAdvisories = detectSafetyAdvisories(safetyObservations);
       const measurement = applyTagOverlay({}, tagResult);
+      const metadata = failureMetadata('INVALID_INPUT');
+      console.warn('[Diagnose] Failure:', { category: metadata.failureCategory, trace: metadata.trace, elapsedMs: metadata.elapsedMs });
       return res.status(400).json({
         success: false, code: 'VEHICLE_IDENTITY_REQUIRED', error: VEHICLE_IDENTITY_REQUIRED,
-        diagnosisGenerated: false, repairAuthorized: false, safetyAdvisories,
+        ...metadata, safetyAdvisories,
         tagStatus: measurement.tagStatus,
         tagOverrides: measurement.tagOverrides || []
       });
@@ -521,8 +539,19 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
   } catch (err) {
     const providerReason = classifyProviderFailure(err);
     const quota = providerReason !== null;
-    console.error('[Diagnose] Error:', { category: quota ? 'PROVIDER_CAPACITY' : 'DIAGNOSIS_FAILED', reason: providerReason, code: typeof err?.code === 'string' ? err.code.slice(0, 64) : null });
     if (responded) return;
+    const failClosed = typeof err?.code === 'string' && Object.hasOwn(FAIL_CLOSED_DETAILS, err.code) ? FAIL_CLOSED_DETAILS[err.code] : null;
+    // Recognize an explicit transport timeout from aiChat without changing the
+    // existing HTTP/fallback policy for otherwise unclassified provider errors.
+    const transportTimeout = err && typeof err === 'object' && providerErrors.has(err) &&
+      ['ETIMEDOUT', 'ESOCKETTIMEDOUT'].includes(err.code);
+    const category = quota ? {
+      quota: 'PROVIDER_QUOTA', timeout: 'PROVIDER_TIMEOUT', upstream: 'PROVIDER_UPSTREAM',
+      not_configured: 'PROVIDER_NOT_CONFIGURED'
+    }[providerReason] : transportTimeout ? 'PROVIDER_TIMEOUT' : failClosed ? 'INVALID_PROVIDER_RESPONSE' : 'DIAGNOSIS_FAILURE';
+    const metadata = failureMetadata(category);
+    // Only server-authored enums and measurements. Never echo raw provider content or codes.
+    console.error('[Diagnose] Error:', { category, trace: metadata.trace, elapsedMs: metadata.elapsedMs });
     // A critical safety case never becomes a 500/503: fall back to the deterministic result.
     if (criticalSafety || evidenceHold() || modelSafetyActive || flashingMil || sinkingBrake) {
       if (!criticalSafety && (flashingMil || sinkingBrake)) criticalSafety = criticalSafetyResult({flashingMil, sinkingBrake}, safetyDtcProvenance);
@@ -530,12 +559,17 @@ MULTI-CONDITION REASONING: When a symptom occurs under distinct operating condit
     }
     responded = true;
     executionTrace.log('FATAL', quota ? 'AI provider capacity unavailable' : 'Diagnosis could not be completed');
-    const failClosed = typeof err?.code === 'string' && Object.hasOwn(FAIL_CLOSED_DETAILS, err.code) ? FAIL_CLOSED_DETAILS[err.code] : null;
-    if (!quota && failClosed) return res.status(500).json({ success: false, code: err.code, error: 'Diagnosis failed', details: failClosed, trace: executionTrace.traceId });
-    if (quota) return res.status(503).json({ success: false, code: 'PROVIDER_CAPACITY', reason: providerReason, error: 'Diagnosis temporarily unavailable', details: providerReason === 'not_configured'
-      ? 'AI diagnosis is not available on this server right now. Arrange professional inspection or use limited assistance. No diagnosis has been generated.'
-      : 'AI diagnostic capacity is temporarily exhausted. Try again later or arrange professional inspection. No diagnosis has been generated.', trace: executionTrace.traceId });
-    return res.status(500).json({ success: false, error: 'Diagnosis failed', details: 'Diagnosis could not be completed. No diagnosis has been generated.', trace: executionTrace.traceId });
+    if (!quota && failClosed) return res.status(500).json({ success: false, code: err.code, error: 'Diagnosis failed', details: failClosed, ...metadata });
+    if (quota) {
+      const details = {
+        not_configured: 'AI diagnosis is not available on this server right now.',
+        quota: 'AI diagnostic capacity is temporarily exhausted.',
+        timeout: 'AI diagnostic provider timed out.',
+        upstream: 'AI diagnostic provider is temporarily unavailable.'
+      }[providerReason];
+      return res.status(503).json({ success: false, code: 'PROVIDER_CAPACITY', reason: providerReason, error: 'Diagnosis temporarily unavailable', details: details + ' No diagnosis has been generated.', ...metadata });
+    }
+    return res.status(500).json({ success: false, error: 'Diagnosis failed', details: transportTimeout ? 'AI diagnostic provider timed out. No diagnosis has been generated.' : 'Diagnosis could not be completed. No diagnosis has been generated.', ...metadata });
   } finally {
     if (criticalDeadline) clearTimeout(criticalDeadline);
   }

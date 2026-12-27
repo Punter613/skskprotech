@@ -316,3 +316,32 @@ test('a diagnose-side hold clears advisories already shown; the lock carries the
   assert.equal(h.get('advisories').hidden, true);
   assert.equal(h.get('advisoryList').children.length, 0);
 });
+
+
+test('#210: guest failure and offline assistance retain sanitized trace and elapsed category, no candidate',async()=>{
+  for(const category of ['INVALID_PROVIDER_RESPONSE','PROVIDER_TIMEOUT']){
+    const capacity=category==='PROVIDER_TIMEOUT';
+    const h=harness(url=>{
+      if(url==='/api/test/safety-triage')return triageMiss;
+      if(url==='/api/test/diagnose')return {ok:false,status:capacity?503:500,json:async()=>({success:false,code:capacity?'PROVIDER_CAPACITY':'DIAG_GENERATION_PARSE_FAILED',failureCategory:category,trace:'TR-0123456789ABCDEF',elapsedMs:1200,details:'PRIVATE_FIXTURE_TOKEN'})};
+      return {ok:true,json:async()=>({mode:'OFFLINE_LIMITED_ASSISTANCE',diagnosisGenerated:false,persisted:false,repairAuthorized:false,notice:'Limited guidance'})};
+    },{symptoms:'Rough idle',year:'2016',make:'BMW',model:'328i'});
+    await h.submit();
+    assert.match(h.get('status').textContent,capacity?/timed out/:/unusable response/);
+    assert.match(h.get('status').textContent,/Trace TR-0123456789ABCDEF/);assert.match(h.get('status').textContent,/Server elapsed 1.2s/);
+    assert.doesNotMatch(h.get('status').textContent,/PRIVATE_FIXTURE_TOKEN/);assert.notEqual(h.get('result').style.display,'block');assert.equal(h.get('feedbackForm').hidden,true);
+  }
+});
+
+
+test('#210: failed offline fallback never renders a false result or feedback',async()=>{
+  const h=harness(url=>{
+    if(url==='/api/test/safety-triage')return triageMiss;
+    if(url==='/api/test/diagnose')return {ok:false,status:503,json:async()=>({success:false,code:'PROVIDER_CAPACITY',failureCategory:'PROVIDER_TIMEOUT',trace:'TR-0123456789ABCDEF',elapsedMs:900})};
+    throw new Error('PRIVATE_FIXTURE_TOKEN');
+  },{symptoms:'Rough idle',year:'2016',make:'BMW',model:'328i'});
+  await h.submit();
+  assert.match(h.get('status').textContent,/timed out.*Limited assistance unavailable/);
+  assert.doesNotMatch(h.get('status').textContent,/PRIVATE_FIXTURE_TOKEN/);
+  assert.notEqual(h.get('result').style.display,'block');assert.equal(h.get('feedbackForm').hidden,true);
+});
