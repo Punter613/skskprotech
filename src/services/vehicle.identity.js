@@ -9,13 +9,7 @@
 //   no mismatch flag and the diagnosis continues on the entered vehicle.
 // - The VIN itself is never logged or stored here.
 
-const VIN_FORMAT = /^[A-HJ-NPR-Z0-9]{17}$/;
-const TRANSLITERATION = {
-  A: 1, B: 2, C: 3, D: 4, E: 5, F: 6, G: 7, H: 8,
-  J: 1, K: 2, L: 3, M: 4, N: 5, P: 7, R: 9,
-  S: 2, T: 3, U: 4, V: 5, W: 6, X: 7, Y: 8, Z: 9
-};
-const WEIGHTS = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
+const { expectedVinCheckDigit, VIN_PATTERN: VIN_FORMAT } = require('./vin.canonical');
 const DEFAULT_DECODE_TIMEOUT_MS = 4000;
 const DISPLACEMENT_TOLERANCE_L = 0.1;
 
@@ -37,6 +31,8 @@ function clean(value, max = 120) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
+// Decode path stays strict (no I/O/Q folding): a decode must not be run on a
+// guessed VIN. Hold binding and storage use canonicalVin (vin.canonical.js).
 function normalizeVinInput(vin) {
   return clean(vin, 32).toUpperCase();
 }
@@ -46,16 +42,7 @@ function validVinFormat(vin) {
 }
 
 function vinCheckDigit(vin) {
-  const value = normalizeVinInput(vin);
-  if (!VIN_FORMAT.test(value)) return null;
-  let sum = 0;
-  for (let i = 0; i < 17; i++) {
-    const char = value[i];
-    const number = /\d/.test(char) ? Number(char) : TRANSLITERATION[char];
-    sum += number * WEIGHTS[i];
-  }
-  const remainder = sum % 11;
-  return remainder === 10 ? 'X' : String(remainder);
+  return expectedVinCheckDigit(normalizeVinInput(vin));
 }
 
 function validVinCheckDigit(vin) {

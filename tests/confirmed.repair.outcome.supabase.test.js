@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const express = require('express');
+const { canonicalVin } = require('../src/services/vin.canonical');
 
 function stubModule(modulePath, exports) {
   const resolved = require.resolve(modulePath);
@@ -115,17 +116,8 @@ function makeFakeSupabase() {
         };
       }
       if (table === 'service_jobs') {
-        // VIN-bound hold lookup (release gate): one shop's jobs for one VIN.
-        const vinRows = (vin, shop) => [...serviceJobs.values()]
-          .filter(row => String(row.payload?.vehicle?.vin || '').toUpperCase() === String(vin).toUpperCase() && row.payload?.shopId === shop)
-          .map(row => ({ job_id: row.payload.jobId, payload: row.payload }));
         return {
           select: () => ({
-            ilike: (_col, vin) => ({
-              eq: (_c, shop) => ({
-                order: () => ({ limit: () => ({ data: vinRows(vin, shop), error: null }) })
-              })
-            }),
             eq: (col, value) => {
               if (col === 'job_id') {
                 return {
@@ -135,12 +127,14 @@ function makeFakeSupabase() {
                   }
                 };
               }
-              // Stride H1 vehicle-identity hold lookup: one shop's jobs, narrowed
-              // by identifier or vehicle year, paged by job_id.
+              // VIN-bound (vehicle_vin_canon) and Stride H1 vehicle-identity hold
+              // lookups: one shop's jobs, narrowed by one column, paged by job_id.
               const read = (row, path) => {
                 if (path === 'payload->>shopId') return row.payload?.shopId;
                 if (path === 'payload->vehicle->>identifier') return row.payload?.vehicle?.identifier;
                 if (path === 'vehicle_year') return Number(row.payload?.vehicle?.year) || null;
+                // S-01: VIN-bound hold lookup reads the generated canonical column.
+                if (path === 'vehicle_vin_canon') return canonicalVin(row.payload?.vehicle?.vin) || null;
                 throw new Error('unexpected filter ' + path);
               };
               const filters = [[col, value]];

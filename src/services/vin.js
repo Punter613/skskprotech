@@ -6,6 +6,10 @@ function positiveNumber(value, fallback) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+// S-01 / T-01 / S2-01: canonical VIN form lives in vin.canonical.js (no
+// network, never stubbed by tests) and is re-exported here.
+const { canonicalVin, vinCheckDigit, expectedVinCheckDigit, VIN_PATTERN } = require('./vin.canonical');
+
 function normalizeVin(vin) {
   return String(vin || '').trim().toUpperCase();
 }
@@ -83,5 +87,9 @@ function clearVinDecodeCache() {
 module.exports = {
   decodeVinNhtsa,
   clearVinDecodeCache,
-  normalizeVin
+  normalizeVin,
+  canonicalVin,
+  vinCheckDigit,
+  expectedVinCheckDigit,
+  VIN_PATTERN
 };
