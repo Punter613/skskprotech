@@ -351,7 +351,9 @@ async function safetyHoldStatus(job, shopId) {
     const holdSource = bound.some(b => b.binding === 'SAME_VEHICLE_IDENTIFIER') ? 'SAME_VEHICLE_IDENTIFIER' : 'NO_VIN_HOLD_MATCH';
     return { safetyDisposition: 'DO_NOT_DRIVE', holdSource, heldJobIds: bound.map(b => b.job.jobId) };
   }
-  const cleared = activeClearance(job);
+  // Stride H1: a clearance carries forward when later evidence raised no new hold.
+  const records = Array.isArray(job?.safetyClearances) ? job.safetyClearances : [];
+  const cleared = activeClearance(job) || (!hasPersistedSafetyHold(job?.diagnosis?.result) && records[records.length - 1]) || null;
   return cleared
     ? { safetyDisposition: 'CLEARED', holdSource: 'THIS_JOB', clearanceId: cleared.clearanceId, heldJobIds: [] }
     : { safetyDisposition: 'NO_RECORDED_HOLD', holdSource: null, heldJobIds: [] };
