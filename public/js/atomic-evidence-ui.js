@@ -177,6 +177,8 @@
     try {
       if (!context.jobId) throw new Error('Run diagnosis first');
       const evidence = collectPendingEvidence(true);
+      // Even a lost save response cannot leave a fresh-only TSB advisory visible.
+      if (typeof clearTsbInvestigation === "function") clearTsbInvestigation();
       saveButton.disabled = true;
       saveButton.textContent = '⏳ Saving evidence...';
       const data = await atomicPost(`/api/jobs/${encodeURIComponent(context.jobId)}/tests/batch`, { evidence });
@@ -222,6 +224,7 @@
     try {
       if (!context.jobId) throw new Error('Run diagnosis first');
       submitted = collectPendingEvidence(false);
+      if (typeof clearTsbInvestigation === "function") clearTsbInvestigation();
       document.getElementById('estimateCard').hidden = true;
       document.getElementById('invoiceCard').hidden = true;
       unverifiedButton.disabled = true;

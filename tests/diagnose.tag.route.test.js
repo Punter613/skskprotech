@@ -26,7 +26,7 @@ const MODEL_SAYS_FINE = JSON.stringify({
   additionalChecks: [], estimatedRepairTime: '0.5 hour', notes: 'Confirm before repair.'
 });
 
-function stubs(capture, { patternHit = null, providerError = null, providerDelayMs = 0, providerText = MODEL_SAYS_FINE, localSafety = false } = {}) {
+function stubs(capture, { patternHit = null, providerError = null, providerDelayMs = 0, providerText = MODEL_SAYS_FINE, localSafety = false, tsbFixtureEvidence = null } = {}) {
   const realWarmup = require('../src/services/vehicle.warmup');
   return [
     stubModule('../src/services/ai/aiClient', { aiChat: async payload => {
@@ -39,7 +39,7 @@ function stubs(capture, { patternHit = null, providerError = null, providerDelay
       resolveVehicleProfile: realWarmup.resolveVehicleProfile,
       waitForVehicleWarmup: async () => ({ status: 'READY' })
     }),
-    stubModule('../src/services/vehicle.evidence', {
+    stubModule('../src/services/vehicle.evidence', tsbFixtureEvidence || {
       collectVehicleEvidence: async () => ({ available: false, oem: { references: [] }, tsbs: { references: [] }, sources: [] }),
       selectRelevantTsbs: () => []
     }),
@@ -325,4 +325,155 @@ test('SAF-001B: malformed explicit model risk flags fail closed without releasin
    assert.equal(out.capture.calls,1);
    assert.doesNotMatch(JSON.stringify(out.body),/UNTRUSTED_RISK_FLAG_PROSE/);
  }
+});
+
+const mazdaTsb = require('./fixtures/mazda-01-005-19.json');
+function fixtureEvidence(rows) {
+  // Replace only the authenticated database boundary. Both the real corpus
+  // adapter and real evidence collector (including cache) execute.
+  const corpusPath = require.resolve('../src/services/nhtsa.tsb.corpus');
+  const evidencePath = require.resolve('../src/services/vehicle.evidence');
+  const oldCorpus = require.cache[corpusPath], oldEvidence = require.cache[evidencePath];
+  const restoreDb = stubModule('../src/db', { supabase: {
+    from(table) {
+      assert.equal(table, 'vehicle_tsb_corpus');
+      let selected = [...rows()];
+      const q = {
+        select() { return q; },
+        eq(key, value) { selected = selected.filter(row => row[key] === value); return q; },
+        ilike(key, value) { selected = selected.filter(row => String(row[key]).toLowerCase() === String(value).toLowerCase()); return q; },
+        limit(n) { return Promise.resolve({ data: selected.slice(0, n), error: null }); }
+      };
+      return q;
+    }
+  } });
+  try {
+    delete require.cache[corpusPath]; delete require.cache[evidencePath];
+    return require(evidencePath);
+  } finally {
+    if (oldCorpus) require.cache[corpusPath] = oldCorpus; else delete require.cache[corpusPath];
+    if (oldEvidence) require.cache[evidencePath] = oldEvidence; else delete require.cache[evidencePath];
+    restoreDb();
+  }
+}
+
+function reviewedMazdaRow(overrides = {}) {
+  return { ...mazdaTsb.corpusRow, extracted_facts: { tsb_support_v1: { ...mazdaTsb.supportReview, ...overrides } } };
+}
+
+const mazdaCase = base({ year: 2018, make: 'Mazda', model: 'CX-5' }, {
+  customerStates: ['Check engine light after refueling'],
+  dtcEvidence: [{ code: 'P0456', source: 'SCAN_TOOL', verified: true }]
+});
+
+const mazdaProvider = JSON.stringify({
+  ...JSON.parse(MODEL_SAYS_FINE), primaryCause: 'EVAP vent valve fault',
+  secondaryCauses: ['Incomplete fuel cap sealing'],
+  probability: [{ cause: 'EVAP vent valve fault', likelihood: 55 }, { cause: 'Incomplete fuel cap sealing', likelihood: 45 }],
+  repairSteps: [], recommendedTests: ['Inspect fuel cap sealing', 'Check EVAP for leaks'], notes: 'Confirm using physical observations.'
+});
+
+function setFixtureFlag(value) {
+  if (value == null) delete process.env.SKSK_TSB_INVESTIGATION_ENABLED;
+  else process.env.SKSK_TSB_INVESTIGATION_ENABLED = value;
+}
+
+test('issue 211: exact Diagnose route disabled by default, reviewed evidence reorders advisory only, removal restores baseline', async () => {
+  const old = process.env.SKSK_TSB_INVESTIGATION_ENABLED;
+  const oldLemon = process.env.SKSK_LEMON_SOURCE_ENABLED;
+  process.env.SKSK_LEMON_SOURCE_ENABLED = 'false';
+  let rows = [reviewedMazdaRow()];
+  const evidence = fixtureEvidence(() => rows);
+  const opts = { providerText: mazdaProvider, tsbFixtureEvidence: evidence };
+  try {
+    setFixtureFlag(null);
+    const disabled = await post(mazdaCase, opts);
+    assert.equal(disabled.status, 200);
+    assert.equal(disabled.body.result.tsbInvestigation, undefined);
+    assert.equal(disabled.body.result.evidence.tsbs[0].bulletinNumber, mazdaTsb.provenance.bulletinNumber);
+    assert.doesNotMatch(JSON.stringify(disabled.capture.payload), /tsb_support_v1|candidatePhrases|supportReview/);
+
+    setFixtureFlag('true');
+    const enabled = await post(mazdaCase, opts);
+    assert.equal(enabled.status, 200);
+    const { tsbInvestigation, ...normal } = enabled.body.result;
+    assert.equal(tsbInvestigation.mode, 'TSB_INVESTIGATION_ONLY');
+    assert.deepEqual(tsbInvestigation.candidates, [
+      { cause: 'Incomplete fuel cap sealing', support: 'SUPPORTS', bulletins: [
+        { bulletinNumber: '01-005/19', sourceUrl: mazdaTsb.provenance.sourceUrl }
+      ] },
+      { cause: 'EVAP vent valve fault' }
+    ]);
+    assert.deepEqual(normal, disabled.body.result);
+    assert.deepEqual(enabled.capture.payload, disabled.capture.payload);
+    assert.doesNotMatch(JSON.stringify(enabled.body), /tsbRankScore|tsbBoost|tsb_support_v1|supportReview/);
+
+    // Same enabled collector, same case, immediately after removal: no
+    // cached or inherited SUPPORTS authority survives.
+    rows = [];
+    const removed = await post(mazdaCase, opts);
+    assert.equal(removed.body.result.tsbInvestigation, undefined);
+    assert.deepEqual(removed.body.result.probability, disabled.body.result.probability);
+    assert.deepEqual(removed.body.result.diagnosticConfidence, disabled.body.result.diagnosticConfidence);
+    assert.equal(removed.body.result.primaryCause, disabled.body.result.primaryCause);
+    assert.equal(removed.body.result.repairAuthorized, false);
+  } finally {
+    setFixtureFlag(old);
+    if (oldLemon == null) delete process.env.SKSK_LEMON_SOURCE_ENABLED; else process.env.SKSK_LEMON_SOURCE_ENABLED = oldLemon;
+  }
+});
+
+test('issue 211: actual Diagnose route excludes unreviewed, invalid-scope, source, DTC, and unrelated candidates; safety wins', async () => {
+  const old = process.env.SKSK_TSB_INVESTIGATION_ENABLED, oldLemon = process.env.SKSK_LEMON_SOURCE_ENABLED;
+  process.env.SKSK_LEMON_SOURCE_ENABLED = 'false'; setFixtureFlag('true');
+  let rows = [reviewedMazdaRow()];
+  const evidence = fixtureEvidence(() => rows);
+  const opts = { providerText: mazdaProvider, tsbFixtureEvidence: evidence };
+  try {
+    for (const row of [
+      mazdaTsb.corpusRow,
+      reviewedMazdaRow({ year: 2017 }),
+      reviewedMazdaRow({ scope: 'ENGINE_RESTRICTED' }),
+      reviewedMazdaRow({ engine: 'unknown' }),
+      reviewedMazdaRow({ documentUrl: 'https://static.nhtsa.gov.example.net/odi/tsbs/2019/MC-10153312-9999.pdf' }),
+      reviewedMazdaRow({ bulletinNumber: 'WROTE_THIS' }),
+      reviewedMazdaRow({ candidatePhrases: ['not in the bulletin'] }),
+      reviewedMazdaRow({ requiredScanDtcs: ['P0300'] }),
+      { ...reviewedMazdaRow(), source: 'LEMON_MANUALS' },
+      { ...reviewedMazdaRow(), source_url: 'https://example.test/forged.pdf' }
+    ]) {
+      rows = [row];
+      const out = await post(mazdaCase, opts);
+      assert.equal(out.status, 200);
+      assert.equal(out.body.result.tsbInvestigation, undefined);
+    }
+    rows = [reviewedMazdaRow()];
+    for (const input of [
+      { ...mazdaCase, vehicle: { ...mazdaCase.vehicle, year: 2012 } },
+      { ...mazdaCase, vehicle: { ...mazdaCase.vehicle, make: 'Honda' } },
+      { ...mazdaCase, dtcEvidence: [{ code: 'P0456', source: 'MANUAL_ENTRY', verified: false }] },
+      { ...mazdaCase, dtcEvidence: [] }
+    ]) {
+      const out = await post(input, opts);
+      assert.equal(out.status, 200);
+      assert.equal(out.body.result.tsbInvestigation, undefined);
+    }
+    const unrelated = await post(mazdaCase, { ...opts, providerText: JSON.stringify({
+      ...JSON.parse(mazdaProvider), primaryCause: 'EVAP vent valve fault',
+      probability: [{ cause: 'Fuel cap sealing is not the fault', likelihood: 45 }, { cause: 'EVAP vent valve fault', likelihood: 55 }]
+    }) });
+    assert.equal(unrelated.body.result.tsbInvestigation, undefined);
+    const held = await post({ ...mazdaCase, customerStates: ['Brake pedal sinks to the floor'] }, opts);
+    assert.equal(held.body.result.driveDisposition, 'DO_NOT_DRIVE');
+    assert.equal(held.body.result.tsbInvestigation, undefined);
+    assert.equal(held.capture.calls || 0, 0);
+    const forged = await post(mazdaCase, { ...opts, providerText: JSON.stringify({
+      ...JSON.parse(mazdaProvider), probability: [{ cause: 'Alternator', likelihood: 100 }],
+      tsbInvestigation: { mode: 'TSB_INVESTIGATION_ONLY', candidates: [{ cause: 'Alternator', support: 'SUPPORTS' }] }
+    }) });
+    assert.equal(forged.body.result.tsbInvestigation, undefined);
+  } finally {
+    setFixtureFlag(old);
+    if (oldLemon == null) delete process.env.SKSK_LEMON_SOURCE_ENABLED; else process.env.SKSK_LEMON_SOURCE_ENABLED = oldLemon;
+  }
 });

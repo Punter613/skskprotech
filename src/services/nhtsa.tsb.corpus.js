@@ -42,6 +42,7 @@ function rowToReference(row = {}) {
   const component = clean(row.group_name || row.subject);
   const summary = clean(row.body_text);
   const excerpt = boundedExcerpt(summary);
+  const { tsb_support_v1: _privateSupportReview, ...publicFacts } = row.extracted_facts || {};
   return {
     title: bulletinNumber ? `${bulletinNumber}: ${component || 'Manufacturer communication'}` : (component || 'Manufacturer communication'),
     url: '',
@@ -56,7 +57,7 @@ function rowToReference(row = {}) {
     bodyText: summary,
     excerpt,
     extractedFacts: {
-      ...(row.extracted_facts || {}),
+      ...publicFacts,
       source: 'NHTSA_BULK',
       evidenceExcerpt: excerpt,
       matchedSignals: []
@@ -174,6 +175,41 @@ function rankNhtsaRows(rows = [], context = {}, options = {}) {
     .slice(0, limit);
 }
 
+// First rollout accepts only reviewed YMM-wide bulletins, not raw bulk
+// rows whose equipment/VIN/production restrictions may be absent. This is a
+// server-curated data contract, not a claim that a physical fault is verified.
+// Source review metadata never enters the model's evidence packet.
+function reviewedSupportRow(row, vehicle, context) {
+  const review = row?.extracted_facts?.tsb_support_v1;
+  if (!review || typeof review !== 'object' || Array.isArray(review) ||
+      row.source !== 'NHTSA_BULK' || review.scope !== 'ALL_CONFIGURATIONS_FOR_EXACT_YMM') return null;
+  const keys = ['scope', 'year', 'make', 'model', 'bulletinNumber', 'bulletinDate', 'documentUrl', 'requiredScanDtcs', 'candidatePhrases'];
+  if (Object.keys(review).length !== keys.length || keys.some(key => !Object.hasOwn(review, key))) return null;
+  if (review.year !== Number(vehicle.year) || Number(row.year) !== review.year ||
+      normalize(review.make) !== normalize(vehicle.make) || normalize(row.make) !== normalize(review.make) ||
+      normalize(review.model) !== normalize(vehicle.model) || normalize(row.model) !== normalize(review.model)) return null;
+  if (!review.bulletinNumber || review.bulletinNumber !== clean(row.bulletin_number) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(review.bulletinDate) || review.bulletinDate !== clean(row.bulletin_date)) return null;
+  const doc = /^https:\/\/static\.nhtsa\.gov\/odi\/tsbs\/\d{4}\/MC-(\d{8})-\d{4}\.pdf$/.exec(review.documentUrl);
+  if (!doc || (row.source_url !== review.documentUrl &&
+      !new RegExp('^nhtsa://tsb/' + doc[1] + '/[0-9]+$').test(row.source_url || ''))) return null;
+  const codes = review.requiredScanDtcs;
+  const phrases = review.candidatePhrases;
+  if (!Array.isArray(codes) || !codes.length || codes.length > 8 ||
+      codes.some(code => typeof code !== 'string' || !/^[PBCU][0-9A-F]{4}$/.test(code)) ||
+      !codes.every(code => contextCodes(context).includes(code))) return null;
+  // Each entire phrase and every reviewed DTC must be grounded in the same
+  // authenticated source row; no request/model-provided phrase has authority.
+  const body = ' ' + normalize([row.subject, row.body_text].join(' ')) + ' ';
+  if (codes.some(code => !body.includes(' ' + normalize(code) + ' ')) ||
+      !Array.isArray(phrases) || !phrases.length || phrases.length > 8 ||
+      phrases.some(phrase => typeof phrase !== 'string' || phrase.length > 100 ||
+        normalize(phrase).split(' ').length < 2 || !body.includes(' ' + normalize(phrase) + ' '))) return null;
+  const reference = rankNhtsaRows([row], context, { minScore: 12, limit: 1 })[0];
+  if (!reference) return null;
+  return { ...reference, supportReview: { documentUrl: review.documentUrl, candidatePhrases: [...phrases] } };
+}
+
 async function loadNhtsaCorpus(vehicle, context = {}, options = {}) {
   if (!supabase || !vehicle?.year || !vehicle?.make || !vehicle?.model) {
     return { references: [], totalFetched: 0, available: false };
@@ -186,7 +222,7 @@ async function loadNhtsaCorpus(vehicle, context = {}, options = {}) {
   try {
     const { data, error } = await supabase
       .from('vehicle_tsb_corpus')
-      .select('bulletin_number, bulletin_date, group_name, subject, body_text, extracted_facts, source')
+      .select('year, make, model, bulletin_number, bulletin_date, group_name, subject, body_text, extracted_facts, source, source_url')
       .eq('year', Number(vehicle.year))
       .ilike('make', clean(vehicle.make))
       .ilike('model', clean(vehicle.model))
@@ -196,9 +232,14 @@ async function loadNhtsaCorpus(vehicle, context = {}, options = {}) {
     if (error) throw error;
     const rows = data || [];
     const references = rankNhtsaRows(rows, context, options);
+    const reviewed = options.includeReviewedTsbSupport === true
+      ? rows.map(row => reviewedSupportRow(row, vehicle, context)).filter(Boolean)
+        .filter(ref => references.some(selected => selected.bulletinNumber === ref.bulletinNumber))
+        .slice(0, DEFAULT_LIMIT) : [];
     return {
       references,
       trustedTsbReferences: fromTrustedCorpus(references, vehicle),
+      reviewedTsbReferences: fromTrustedCorpus(reviewed, vehicle),
       totalFetched: rows.length,
       available: rows.length > 0,
       truncated: rows.length >= rowLimit,

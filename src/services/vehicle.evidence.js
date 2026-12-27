@@ -13,6 +13,8 @@ const {
 
 const cache = new NodeCache({ stdTTL: 60 * 60 * 12, checkperiod: 600, useClones: false });
 const NHTSA_BASE = 'https://api.nhtsa.gov';
+const reviewedTsbByEvidence = new WeakMap();
+function getReviewedTsbReferences(evidence) { return reviewedTsbByEvidence.get(evidence) || []; }
 
 function clean(value) { return String(value || '').trim(); }
 function vehicleKey(vehicle) {
@@ -36,6 +38,7 @@ function sourceOptionsKey(options = {}) {
     options.includeLemonTsb !== false,
     options.includeNhtsaCorpus !== false,
     options.includeNhtsa !== false,
+    options.includeReviewedTsbSupport === true,
     isOptionalExternalSourceEnabled('LEMON_MANUALS'),
     isOptionalExternalSourceEnabled('LEMON_TSB_CORPUS')
   ].map(Boolean).map(value => value ? '1' : '0').join('');
@@ -168,7 +171,8 @@ async function collectVehicleEvidence(vehicle, context = {}, options = {}) {
   const nhtsaEnabled = options.includeNhtsa !== false;
 
   const key = `${vehicleKey(vehicle)}|${evidenceContextKey(context)}|${sourceOptionsKey(options)}`;
-  const cached = cache.get(key);
+  // A reviewed advisory must not survive corpus removal through the 12h cache.
+  const cached = options.includeReviewedTsbSupport === true ? null : cache.get(key);
   if (cached) return { ...cached, fromCache: true };
 
   const result = {
@@ -193,7 +197,7 @@ async function collectVehicleEvidence(vehicle, context = {}, options = {}) {
   const [manualResult, tsbResult, nhtsaCorpusResult, nhtsaResult] = await Promise.allSettled([
     manualEnabled ? scrapeLEMONManuals(vehicle, context) : Promise.resolve(null),
     lemonTsbEnabled ? harvestVehicleTsbs(vehicle, { ...context, keywords: context.keywords || [] }) : Promise.resolve(null),
-    nhtsaCorpusEnabled ? loadNhtsaCorpus(vehicle, context, { limit: 12, minScore: 1 }) : Promise.resolve(null),
+    nhtsaCorpusEnabled ? loadNhtsaCorpus(vehicle, context, { limit: 12, minScore: 1, includeReviewedTsbSupport: options.includeReviewedTsbSupport === true }) : Promise.resolve(null),
     nhtsaEnabled ? scrapeNhtsa(vehicle) : Promise.resolve(null)
   ]);
 
@@ -253,6 +257,9 @@ async function collectVehicleEvidence(vehicle, context = {}, options = {}) {
     healthEntries.push(sourceHealthEntry('NHTSA_BULK', SOURCE_STATUS.SKIPPED, { reason: 'source disabled for this request' }));
   } else if (nhtsaCorpusResult.status === 'fulfilled' && nhtsaCorpusResult.value) {
     const nhtsaCorpus = nhtsaCorpusResult.value;
+    if (options.includeReviewedTsbSupport === true) {
+      reviewedTsbByEvidence.set(result, nhtsaCorpus.reviewedTsbReferences || []);
+    }
     result.tsbs.references = mergeTsbReferences(result.tsbs.references, nhtsaCorpus.references || [], 15);
     result.tsbs.nhtsaCorpusFetched = Number(nhtsaCorpus.totalFetched || 0);
     result.tsbs.nhtsaCorpusTruncated = !!nhtsaCorpus.truncated;
@@ -290,8 +297,8 @@ async function collectVehicleEvidence(vehicle, context = {}, options = {}) {
   result.sourceStatusMessage = sourceStatusMessage(result.sourceHealth);
   result.degraded = result.sourceHealth.mode === 'DEGRADED';
   result.available = result.sources.length > 0;
-  cache.set(key, result);
+  if (options.includeReviewedTsbSupport !== true) cache.set(key, result);
   return result;
 }
 
-module.exports = { collectVehicleEvidence, selectRelevantTsbs, tsbContextEligible, evidenceContextKey, sourceOptionsKey };
+module.exports = { collectVehicleEvidence, selectRelevantTsbs, tsbContextEligible, evidenceContextKey, sourceOptionsKey, getReviewedTsbReferences };
