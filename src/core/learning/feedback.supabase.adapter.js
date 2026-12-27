@@ -17,7 +17,7 @@ const db = require('../../db');
 class FeedbackSupabaseAdapter {
   constructor() {
     if (!db.supabase) {
-      throw new Error('FeedbackSupabaseAdapter requires SUPABASE_URL/SUPABASE_KEY to be configured');
+      throw new Error('FeedbackSupabaseAdapter requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to be configured');
     }
   }
 

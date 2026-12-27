@@ -19,7 +19,14 @@ router.use(citationSanitizerMiddleware);
 // B8: internal/DB error text stays server-side; clients get a generic 500.
 function serverError(res, error) {
   console.error('[Intelligence] request failed:', error?.code || error?.name || 'Error');
+  if (error?.code === 'FEEDBACK_STORE_UNAVAILABLE') return feedbackUnavailable(res);
   return res.status(500).json({ error: 'Intelligence request failed' });
+}
+
+// SEC-03 / Stride G1: the feedback lane fails closed where persistence is
+// required; never report success on feedback that was not stored.
+function feedbackUnavailable(res) {
+  return res.status(503).json({ error: 'Feedback store unavailable', code: 'FEEDBACK_STORE_UNAVAILABLE', persisted: false });
 }
 
 // Tenant scope (SEC-02 / D-13). Every route reads and writes only the
@@ -67,6 +74,10 @@ router.post('/feedback', requireShop, async (req, res) => {
         exampleId: stored?.id || null
       });
     } catch (learningErr) {
+      if (learningErr?.code === 'FEEDBACK_STORE_UNAVAILABLE') {
+        console.error('[Feedback] feedback store unavailable; returning 503');
+        return feedbackUnavailable(res);
+      }
       console.warn('[Feedback] learning loop failed, feedback only logged legacy-side:', learningErr.message);
       return res.json({ status: 'SUCCESS', message: 'Feedback recorded (legacy log only)', repairKey, persisted: false });
     }

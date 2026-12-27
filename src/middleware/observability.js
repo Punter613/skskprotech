@@ -17,6 +17,8 @@ function scrubLogText(value) {
     .replace(/\b(?:authorization|api[-_ ]?key|(?:access|refresh|id|auth|session)[-_ ]?token|token|(?:client|webhook|signing)[-_ ]?secret|secret|password|passwd|cookie)\b["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s&,;<>]+)/gi, '[redacted]')
     .replace(/\b(?:sk-(?:proj-)?|gsk_|AIza|gh[pousr]_|github_pat_|sk_live_|sk_test_|whsec_)[A-Za-z0-9_-]{8,}/g, '[redacted]')
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[redacted]')
+    // SEC-03: Supabase new-format API keys (secret and publishable).
+    .replace(/\bsb_(?:secret|publishable)_[A-Za-z0-9_-]{8,}/g, '[redacted]')
     .replace(/(https?:\/\/)[^/\s@]+:[^/\s@]+@/gi, '$1[redacted]@');
   return scrubFreeText(text, 500);
 }
@@ -94,4 +96,4 @@ function errorTelemetry(err, req, res, next) {
   });
 }
 
-module.exports = { requestTelemetry, errorTelemetry, write, sanitize, requestId };
+module.exports = { requestTelemetry, errorTelemetry, write, sanitize, requestId, scrubLogText };
