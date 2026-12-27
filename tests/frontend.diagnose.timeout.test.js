@@ -39,9 +39,9 @@ test('network failure remains distinguishable from timeout',async()=>{
 test('lifecycle handler has an in-flight guard, releases it in finally, and preserves epoch checks',()=>{
   const handler=html.match(/\$\('diag'\)\.onclick=async\(\)=>\{[^\n]+/);
   assert.ok(handler);
-  assert.match(handler[0],/if\(diagnosisInFlight\)return;diagnosisInFlight=true;\$\('diag'\)\.disabled=true/);
+  assert.match(handler[0],/if\(diagnosisInFlight\)return;handleVehicleIdentityChange\(\);diagnosisInFlight=true;\$\('diag'\)\.disabled=true/);
   assert.match(handler[0],/await runDiagnoseRequest\(intent\.body,DIAGNOSE_TIMEOUT_MS,run\.signal\)/);
-  assert.match(handler[0],/finally\{if\(diagnosisController===run\)\{diagnosisController=null;diagnosisInFlight=false;\$\('diag'\)\.disabled=false;\$\('diag'\)\.textContent=diagnosisRetryLabel\(\)\}\}/);
+  assert.match(handler[0],/finally\{if\(diagnosisController===run\)\{diagnosisController=null;diagnosisInFlight=false;\$\('diag'\)\.disabled=false;\$\('diag'\)\.textContent=diagnosisRetryLabel\(\);renderVehicleDraftQuarantine\(\)\}\}/);
   assert.match(handler[0],/requestEpoch!==vehicleEpoch\|\|requestVehicleKey!==vehicleIdentityKey\(\)/);
 });
 test('post forwards options, including AbortSignal, into SKSKAuth.request',()=>{
