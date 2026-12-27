@@ -69,7 +69,7 @@ function stubs(capture) {
     // No live NHTSA calls: the VIN decode fails open to the entered vehicle.
     stubModule('../src/services/vin', { decodeVinNhtsa: async () => null, clearVinDecodeCache() {}, normalizeVin: v => String(v || '').trim().toUpperCase() }),
     stubModule('../src/services/vehicle.evidence', {
-      collectVehicleEvidence: async () => { capture.evidenceStarted = true; if (capture.evidenceDelayMs) await new Promise(resolve => setTimeout(resolve, capture.evidenceDelayMs)); return ({
+      collectVehicleEvidence: async (_vehicle, context) => { capture.evidenceContext = context; capture.evidenceStarted = true; if (capture.evidenceDelayMs) await new Promise(resolve => setTimeout(resolve, capture.evidenceDelayMs)); return ({
         available: true,
         oem: { references: [] },
         tsbs: { references: [{
@@ -774,4 +774,43 @@ test('SAF-002.2: throttle report locks Diagnose before any provider or vehicle e
    assert.equal(capture.savedSafety.triggered,true);
   },capture);
  } finally {delete require.cache[routePath];restores.reverse().forEach(restore=>restore());}
+});
+
+
+test('#208 matched no-code, manual and verified intake retain the existing ranking and retrieval boundary', { concurrency: false }, async () => {
+  const capture = {};
+  const restores = stubs(capture);
+  const routePath = require.resolve('../src/routes/diagnose');
+  delete require.cache[routePath];
+  try {
+    const router = require('../src/routes/diagnose');
+    await withServer(router, async base => {
+      const variants = [
+        { records: [], expected: [], excluded: 0 },
+        { records: [{code:'P0171',source:'MANUAL_ENTRY',verified:false}], expected: [], excluded: 1 },
+        { records: [{code:'P0171',source:'CUSTOMER_REPORTED',verified:true}], expected: [], excluded: 1 },
+        { records: [{code:'P0171',source:'PLACEHOLDER',verified:true}], expected: [], excluded: 1 },
+        { records: [{code:'P0171',source:'SCAN_TOOL',verified:true}], expected: ['P0171'], excluded: 0 }
+      ];
+      for (const v of variants) {
+        const response = await fetch(base+'/api/diagnose', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(baseRequest({dtcEvidence:v.records}))});
+        assert.equal(response.status, 200);
+        const {result} = await response.json();
+        const packet = JSON.parse(capture.payload.messages[1].content.split('\n').slice(1).join('\n'));
+        assert.deepEqual(packet.dtcs,v.expected);
+        assert.deepEqual(capture.pipelineInput.codes,v.expected);
+        assert.deepEqual(capture.evidenceContext.obdCodes,v.expected);
+        assert.equal(packet.dtcProvenance.excludedCount,v.excluded);
+        assert.equal(result.dtcProvenance.excludedCount,v.excluded);
+        assert.equal(result.dtcProvenance.verifiedCount,v.expected.length);
+        assert.deepEqual(Object.keys(result.codeExplanations),v.expected);
+        assert.equal(result.repairAuthorized,false);
+        assert.equal(result.diagnosticStatus,'UNVERIFIED');
+        if(v.excluded)assert.ok(result.recommendedTests.some(t=>/Confirm entered codes using a scan tool/i.test(t)));
+      }
+    });
+  } finally {
+    delete require.cache[routePath];
+    restores.reverse().forEach(restore=>restore());
+  }
 });
