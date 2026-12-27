@@ -27,6 +27,7 @@ const {
 const { collectVehicleEvidence, selectRelevantTsbs } = require('../services/vehicle.evidence');
 const { resolveVehicleProfile, waitForVehicleWarmup } = require('../services/vehicle.warmup');
 const { resolveVehicleIdentity, identityWarning } = require('../services/vehicle.identity');
+const { hasEssentialVehicleIdentity, VEHICLE_IDENTITY_REQUIRED } = require('../core/evidence/vehicle.identity.required');
 const { BoundedQuickAskRetriever } = require('../core/knowledge/quick.ask.bounded');
 const { buildDtcRetrievalIntent, applyQuickAskRetrievalGuards } = require('../core/knowledge/dtc.retrieval.intent');
 const { assertValidDiagnosticResult, isValidDiagnosticCandidate } = require('../core/evidence/diagnostic.candidate');
@@ -287,6 +288,19 @@ router.post('/', async (req, res) => {
     // evidence above are deterministic and stay on the safety-only result.
     if (criticalSafety) return sendSafetyOnly('critical hazard');
 
+    // #209: identity completeness is a precondition for the vehicle-specific
+    // model/retrieval lane, not for deterministic reported or measurement safety.
+    if (!hasEssentialVehicleIdentity(resolvedVehicle)) {
+      if (evidenceHold()) return sendSafetyOnly('critical safety evidence without vehicle identity');
+      const safetyAdvisories = detectSafetyAdvisories(safetyObservations);
+      const measurement = applyTagOverlay({}, tagResult);
+      return res.status(400).json({
+        success: false, code: 'VEHICLE_IDENTITY_REQUIRED', error: VEHICLE_IDENTITY_REQUIRED,
+        diagnosisGenerated: false, repairAuthorized: false, safetyAdvisories,
+        tagStatus: measurement.tagStatus,
+        tagOverrides: measurement.tagOverrides || []
+      });
+    }
 
     const evidenceContext = { symptoms: customerSymptomContext.join(' '), mechanicNotices: mechanicContext, obdCodes: targetCodes, keywords };
     let vehicleEvidence = { available: false, oem: { references: [] }, tsbs: { references: [] }, sources: [], errors: [], sourceHealth: null, sourceStatusMessage: '' }; let warmupStatus = { status: 'NOT_STARTED' };

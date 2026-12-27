@@ -49,7 +49,7 @@ test('in-flight diagnosis and Ask Brain responses are rejected after identity ch
   assert.match(html,/catch\(e\)\{settleDiagnosisIntent\(intent,\{status:e\.status,data:e\.data\}\);if\(requestEpoch!==vehicleEpoch\|\|requestVehicleKey!==vehicleIdentityKey\(\)\)return;const recovered=diagnosisCreationRecovery\(e\);if\(recovered\)\{applyDiagnosisRecovery\(recovered,locked\|\|priorHold\);return\}if\(!locked\)/);
   assert.match(html,/if\(!offline\|\|offlineEpoch!==vehicleEpoch\|\|requestVehicleKey!==vehicleIdentityKey\(\)\)return;/);
   assert.match(html,/return\}safetyOnlyState\(\);showSafetyLock\(null,SAFETY_UNAVAILABLE\)/);
-  assert.match(html,/requestEpoch!==vehicleEpoch\|\|requestVehicleKey!==vehicleIdentityKey\(\)\)return;const findings=/);
+  assert.match(html,/requestEpoch!==vehicleEpoch\|\|requestVehicleKey!==vehicleIdentityKey\(\)\)return;if\(d\.mode==='VEHICLE_AGNOSTIC_GUIDANCE'/);
   assert.match(html,/function reset\(\)\{vehicleEpoch\+\+;diagnosisVehicleKey=null;/);
 });
 
@@ -130,4 +130,39 @@ for(const response of [200,503])test('late evidence save '+response+' cannot att
  req.finish(response===200?{tests:[{id:'old-test',result:'old pending evidence'}],evidenceSavedCount:1}:{error:'old failure'},response);await save;
  assert.equal(h.get('extra').value,'current fresh B draft');assert.equal(h.get('testOut').innerHTML,before);
  assert.equal(h.run('jobId'),null);assert.equal(h.run('savedTests.length'),0);assert.equal(h.run('reviewVehicleDraftItem('+review(h,'Additional mechanic finding')+')'),false);
+});
+
+
+test('#209: generic Ask Brain is read-only, labeled, and ignored after identity changes', async () => {
+  const h=harness();
+  h.get('quickQuestion').value='unknown vehicle question';
+  const response={mode:'VEHICLE_AGNOSTIC_GUIDANCE',vehicleAgnostic:true,diagnosisGenerated:false,repairAuthorized:false,guidance:['Enter year, make and model.'],safetyWarning:'DO NOT DRIVE.'};
+  const first=h.run("$('quickAsk').onclick()");await flush();
+  h.requests[0].finish(response);await first;
+  assert.match(h.get('quickAskOut').textContent,/VEHICLE-AGNOSTIC GUIDANCE/);
+  assert.match(h.get('quickAskOut').textContent,/DO NOT DRIVE/);
+  assert.equal(h.run('jobId'),null);
+  assert.equal(h.run('lastDiagnosis'),null);
+  const late=h.run("$('quickAsk').onclick()");await flush();
+  h.edit('make','Ford');
+  const before=h.get('quickAskOut').textContent;
+  h.requests[1].finish({...response,guidance:['OLD RESPONSE MUST NOT APPEAR']});await late;
+  assert.equal(h.get('quickAskOut').textContent,before);
+});
+
+test('#209: identity rejection leaves intake but no diagnostic or commercial authority', async () => {
+  const h=harness();
+  h.get('make').value='Ford';
+  h.get('symptoms').value='Cranks but does not start';
+  const pending=h.run("$('diag').onclick()");await flush();
+  const req=h.requests.at(-1);
+  if(req.url==='/api/safety-triage'){req.finish({success:true,triggered:false,advisories:[]});await flush();}
+  const diag=h.requests.at(-1);assert.equal(diag.url,'/api/diagnose');
+  diag.finish({success:false,code:'VEHICLE_IDENTITY_REQUIRED',error:'Vehicle identity required: enter year, make and model.',diagnosisGenerated:false,repairAuthorized:false,tagStatus:'NO_MEASUREMENTS',tagOverrides:[],safetyAdvisories:[{class:'fixture',message:'Grind warning'}]},400);await pending;
+  assert.equal(h.run('jobId'),null);
+  assert.equal(h.run('lastDiagnosis'),null);
+  assert.equal(h.get('symptoms').value,'Cranks but does not start');
+  assert.match(h.get('diagStatus').textContent,/year, make and model/);
+  assert.match(h.get('diagOut').textContent,/Grind warning/);
+  for(const id of ['verifyCard','estimateCard','invoiceCard'])assert.equal(h.get(id).hidden,true,id);
 });

@@ -120,9 +120,7 @@ function validateTestDiagnosis(req, res, next) {
       if (componentData) vehicle.componentData = componentData;
     }
   }
-  if (!vin && !(vehicle.year && vehicle.make && vehicle.model)) {
-    return reject(res, 'Provide a VIN or vehicle year, make, and model');
-  }
+  // Identity completeness is checked after deterministic safety in Diagnose.
 
   const observationFields = ['symptoms', 'customerStates', 'mechanicNotices'];
   let rawSafetyObservations = null;
