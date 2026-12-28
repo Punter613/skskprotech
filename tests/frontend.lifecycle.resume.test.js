@@ -46,12 +46,23 @@ function harness() {
   const localStorage = storageSpy(writes, 'localStorage');
   const sessionStorage = storageSpy(writes, 'sessionStorage');
   const requests = [];
+  // Stride R1: ambiguous diagnosis outcomes poll the keyed attempt status.
+  // Polls are answered here (default: no job recorded) and kept out of
+  // `requests`; poll backoff timers run immediately.
+  const polls = [];
+  const control = { attemptStatus: () => ({ status: 404, data: { success: false, code: 'DIAGNOSIS_ATTEMPT_NOT_FOUND' } }) };
+  const fastTimeout = (fn, ms, ...args) => setTimeout(fn, Number(ms) <= 30000 ? 0 : ms, ...args);
   const context = vm.createContext({
-    navigator: {}, location: { hostname: 'localhost' }, crypto: { randomUUID: () => require('node:crypto').randomUUID() }, AbortController, AbortSignal, setTimeout, clearTimeout, localStorage, sessionStorage,
+    navigator: {}, location: { hostname: 'localhost' }, crypto: { randomUUID: () => require('node:crypto').randomUUID() }, AbortController, AbortSignal, setTimeout: fastTimeout, clearTimeout, localStorage, sessionStorage,
     window: { navigator: {}, location: { href: '' }, addEventListener() {}, scrollTo() {}, localStorage, sessionStorage },
     document: { getElementById: get, querySelector: () => null, querySelectorAll: selector => selectors[selector] || [], createElement: () => ({style:{}}) },
     SKSKAuth: {
       request(url, options = {}) {
+        if (String(url).startsWith('/api/jobs/diagnosis-attempts/')) {
+          polls.push(url);
+          const { status, data } = control.attemptStatus(url, polls.length);
+          return Promise.resolve({ ok: status < 400, status, text: async () => JSON.stringify(data) });
+        }
         return new Promise((resolve, reject) => {
           requests.push({ url, method: options.method, body: options.body ? JSON.parse(options.body) : undefined,
             respond(data, status = 200) { resolve({ ok: status < 400, status, text: async () => JSON.stringify(data) }); },
@@ -67,7 +78,7 @@ function harness() {
     get('resumeJobId').value = id;
     return run("$('resumeJob').onclick()");
   }
-  return { get, run, requests, writes, resume, resultRow };
+  return { get, run, requests, writes, resume, resultRow, polls, control };
 }
 
 const DIAG_AT = '2026-12-18T10:00:00.000Z';
@@ -757,7 +768,10 @@ test('#210: ambiguous network failure sanitizes the received exception and keeps
   const h=harness();h.get('year').value='2016';h.get('make').value='BMW';h.get('model').value='328i';
   const pending=h.run("$('diag').onclick()");await settle();const original=h.requests[0].body;
   h.requests[0].fail(new Error('PRIVATE_FIXTURE_TOKEN'));await pending;
-  const text=h.get('diagStatus').textContent;assert.match(text,/outcome may be unknown/);assert.match(text,/Retry Same Diagnosis/);assert.doesNotMatch(text,/PRIVATE_FIXTURE_TOKEN/);
+  // Stride R1: the ambiguous failure polls the attempt status for the same
+  // key (no job recorded here) instead of resubmitting the diagnosis.
+  const text=h.get('diagStatus').textContent;assert.match(text,/No job was recorded for this diagnosis request/);assert.match(text,/Retry Same Diagnosis/);assert.doesNotMatch(text,/PRIVATE_FIXTURE_TOKEN/);
+  assert.equal(h.requests.length,1,'no resubmission');assert.deepEqual(h.polls,['/api/jobs/diagnosis-attempts/'+original.requestId,'/api/jobs/diagnosis-attempts/'+original.requestId]);
   assert.equal(h.run('diagnosisIntent.body.requestId'),original.requestId);assert.equal(h.run('jobId'),null);
 });
 test('#210: provider timeout remains distinguished when limited assistance is displayed',async()=>{

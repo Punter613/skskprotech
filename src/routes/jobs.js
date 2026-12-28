@@ -1,6 +1,9 @@
 const express = require('express');
 const router = express.Router();
-const { getJob, patchJob, persistSingleEvidence, verifyJob, recordUnverifiedDiagnosis } = require('../services/job.lifecycle');
+const {
+  getJob, patchJob, persistSingleEvidence, verifyJob, recordUnverifiedDiagnosis,
+  initialDiagnosisJobId, publicDiagnosisAttempt, withPublicDiagnosisAttempt, creationRequestKeyFormat
+} = require('../services/job.lifecycle');
 const {
   hasNewEvidenceSinceDiagnosis,
   needsDtcProvenanceReassessment,
@@ -19,6 +22,44 @@ const { projectActiveOutcome } = require('../services/outcome.learning.projectio
 const { recordOutcomeEvent, getJobOutcomeEvents, outcomeRevision } = require('../services/job.outcome.events');
 const { isStorageUnavailable, sendStorageUnavailable } = require('./storage.unavailable');
 const { safetyHoldStatus, clearSafetyHold, setClearanceCode, resetClearanceCode, clearanceCodeStatus } = require('../services/hold.clearance');
+
+// Stride R1 (#216): shop-scoped, read-only status of a keyed initial
+// diagnosis, addressed by the same requestId the browser sent. It lets a
+// client whose POST outcome is unknown (timeout, network loss) find out what
+// happened without resubmitting. Status only: no result, no partial evidence.
+router.get('/diagnosis-attempts/:requestId', async (req, res) => {
+  const requestId = req.params.requestId;
+  if (!creationRequestKeyFormat(requestId)) {
+    return res.status(400).json({ success: false, error: 'Invalid diagnosis request ID', code: 'INVALID_DIAGNOSIS_CREATION_KEY' });
+  }
+  let job;
+  try {
+    job = await getJob(initialDiagnosisJobId(req.shopId, requestId), req.shopId, { fresh: true });
+  } catch (err) {
+    if (isStorageUnavailable(err) || err?.code === 'PERSISTENCE_READ_FAILED') {
+      return res.status(503).json({ success: false, error: 'Job storage is temporarily unavailable. Try again shortly.', code: err.code });
+    }
+    return res.status(500).json({ success: false, error: 'Could not load diagnosis attempt' });
+  }
+  res.set('Cache-Control', 'no-store');
+  if (!job) {
+    return res.status(404).json({
+      success: false,
+      code: 'DIAGNOSIS_ATTEMPT_NOT_FOUND',
+      error: 'No job was recorded for this diagnosis request. Retrying the same request is safe.'
+    });
+  }
+  const attempt = publicDiagnosisAttempt(job);
+  const safetyHold = await safetyHoldStatus(job, req.shopId);
+  return res.json({
+    success: true,
+    jobId: job.jobId,
+    status: job.status,
+    attempt: attempt || { state: 'LEGACY' },
+    safetyDisposition: safetyHold.safetyDisposition,
+    safetyHold
+  });
+});
 
 router.get('/:id', async (req, res) => {
   // Express 4 does not catch async rejections, and a swallowed DB read error
@@ -46,7 +87,8 @@ router.get('/:id', async (req, res) => {
     status: job.status,
     // Any job on a VIN with an uncleared hold reads DO NOT DRIVE.
     safetyHold: await safetyHoldStatus(job, req.shopId),
-    job,
+    // Stride R1: the attempt is exposed as status only (no fence, no stored response).
+    job: withPublicDiagnosisAttempt(job),
     result: job.diagnosis?.result || job.result || null,
     unverifiedDiagnosis: job.unverifiedDiagnosis || null,
     estimate: job.estimate || null,
