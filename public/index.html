@@ -1120,6 +1120,7 @@
 
     <script src="/js/sksk-auth.js"></script>
     <script src="/js/sksk-escape.js"></script>
+    <script src="/js/sksk-likelihood.js"></script>
 
     <script>
         // Shared output encoding (public/js/sksk-escape.js). Fails closed: if the
@@ -1406,6 +1407,12 @@
             return token || fallback;
         }
 
+        // Ruling 8: candidate percentages render only through the shared
+        // wording; a server-marked test-verified finding never carries it.
+        function likelihoodText(entry) {
+            return typeof SKSKLikelihood !== 'undefined' ? SKSKLikelihood.describeLikelihood(entry) : '';
+        }
+
         function pctWidth(value) {
             const n = Number(value);
             return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
@@ -1468,7 +1475,7 @@
             <div class="prob-bar">
               ${probability.map(p=>`
                 <div class="prob-row">
-                  <div class="prob-label"><span>${escapeHtml(p?.cause)}</span><span>${escapeHtml(p?.likelihood)}%</span></div>
+                  <div class="prob-label"><span>${escapeHtml(p?.cause)}</span><span>${escapeHtml(likelihoodText(p))}</span></div>
                   <div class="prob-track"><div class="prob-fill" style="width:${escapeHtml(pctWidth(p?.likelihood))}%"></div></div>
                 </div>`).join('')}
             </div>
@@ -1563,7 +1570,7 @@
             <div class="prob-bar">
               ${probability.map(p=>`
                 <div class="prob-row">
-                  <div class="prob-label"><span>${escapeHtml(p?.cause)}</span><span>${escapeHtml(p?.likelihood)}%</span></div>
+                  <div class="prob-label"><span>${escapeHtml(p?.cause)}</span><span>${escapeHtml(likelihoodText(p))}</span></div>
                   <div class="prob-track"><div class="prob-fill" style="width:${escapeHtml(pctWidth(p?.likelihood))}%"></div></div>
                 </div>`).join('')}
             </div>

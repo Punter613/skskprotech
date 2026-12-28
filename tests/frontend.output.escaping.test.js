@@ -83,7 +83,7 @@ function indexRenderers() {
   const end = html.indexOf('// ── ESTIMATE ──', start);
   assert.ok(start >= 0 && end > start, 'render helpers must exist in index.html');
   const cards = { estimateResult: { className: '', innerHTML: '' }, diagnoseResult: { className: '', innerHTML: '' } };
-  const ctx = { document: { getElementById: id => cards[id] || null }, escapeHtml: SKSKEscape.escapeHtml };
+  const ctx = { document: { getElementById: id => cards[id] || null }, escapeHtml: SKSKEscape.escapeHtml, SKSKLikelihood: require('../public/js/sksk-likelihood.js') };
   vm.runInNewContext(html.slice(start, end) + ';globalThis.api={renderDiagnose,renderEstimate};', ctx);
   return { cards, api: ctx.api };
 }
@@ -124,7 +124,8 @@ test('index renderDiagnose keeps the normal visual structure for benign data', (
   const html = cards.diagnoseResult.innerHTML;
   assert.match(html, /<span class="result-badge badge-immediate">IMMEDIATE<\/span>/);
   assert.match(html, /<div class="result-text">Ignition coil cyl 3<\/div>/);
-  assert.match(html, /<span>Coil<\/span><span>72%<\/span>/);
+  // Ruling 8: an estimated likelihood always carries the shared wording.
+  assert.match(html, /<span>Coil<\/span><span>72% likelihood without verified test<\/span>/);
   assert.match(html, /style="width:72%"/);
   assert.match(html, /<div class="list-item"><span class="li-icon">→<\/span>Swap coil 3 with 1<\/div>/);
   assert.match(html, /Est\. repair time: 1 hr<\/div>/);

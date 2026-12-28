@@ -1,4 +1,5 @@
 const { calculateEstimateTotals } = require('../core/evidence/verified.repair.resolution');
+const { annotateCandidate } = require('./likelihood.wording');
 
 const SCHEMA_VERSION = 'estimate-ai-v1';
 
@@ -360,10 +361,12 @@ function sanitizeHours(value) {
 function buildFinalEstimate(ai = {}, context = {}) {
   const candidates = evaluateCandidates(ai.candidates || [], context.ledger || []);
   const displayLikelihoods = normalizedPercentages(candidates.map(candidate => candidate.finalConfidence));
-  const probability = candidates.map((candidate, index) => ({
+  // Ruling 8: each likelihood carries its verification status and the shared
+  // display wording. Only a measured-supported confirmation is TEST_VERIFIED.
+  const probability = candidates.map((candidate, index) => annotateCandidate({
     cause: candidate.cause,
     likelihood: displayLikelihoods[index] || 0
-  }));
+  }, { testVerified: candidate.confirmed === true }));
 
   const estimatedHours = sanitizeHours(ai.estimatedHours);
   const { laborCost, partsCost, total } = calculateEstimateTotals({

@@ -1919,6 +1919,252 @@ paths:
           $ref: '#/components/responses/Conflict'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}/work-orders/{workOrderId}/items/{workItemId}/reissue:
+    post:
+      tags:
+      - work-orders
+      summary: Reissue a cancelled work item
+      description: Ruling 10. Creates a new work item linked to the CANCELLED item (reissuedFrom / reissuedTo) with actor, reason, timestamp and audit entry. The original item and its history are untouched. The reissue starts AWAITING_AUTHORIZATION and needs a fresh customer authorization; the original authorization is never reused. One reissue per cancelled item; idempotent by requestId; expectedRevision must match the lifecycle revision (409 JOB_REVISION_CONFLICT). Locked after the final invoice.
+      operationId: reissueCancelledWorkItem
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      - name: workOrderId
+        in: path
+        required: true
+        description: Work Order id.
+        schema:
+          type: string
+          minLength: 1
+      - name: workItemId
+        in: path
+        required: true
+        description: Work item id.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                requestId:
+                  type: string
+                  description: Idempotency key; a retry with the same key returns the same reissue.
+                expectedRevision:
+                  type: integer
+                  description: Lifecycle revision the caller loaded.
+                reason:
+                  type: string
+                  description: Why the cancelled work is being reissued.
+                recordedBy:
+                  type: string
+                  description: Who is recording the reissue.
+              required:
+              - requestId
+              - expectedRevision
+              - reason
+              additionalProperties: true
+      responses:
+        '200':
+          description: Idempotent replay of the same requestId
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  created:
+                    type: boolean
+                  lifecycleNumber:
+                    type: string
+                  workOrderId:
+                    type: string
+                  lifecycleRevision:
+                    type: integer
+                  workItem:
+                    type: object
+                    additionalProperties: true
+                  workOrder:
+                    $ref: '#/components/schemas/WorkOrder'
+                required:
+                - success
+                additionalProperties: true
+        '201':
+          description: Recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  created:
+                    type: boolean
+                  lifecycleNumber:
+                    type: string
+                  workOrderId:
+                    type: string
+                  lifecycleRevision:
+                    type: integer
+                  workItem:
+                    type: object
+                    additionalProperties: true
+                  workOrder:
+                    $ref: '#/components/schemas/WorkOrder'
+                required:
+                - success
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/jobs/{id}/work-orders/{workOrderId}/items/{workItemId}/authorization:
+    post:
+      tags:
+      - work-orders
+      summary: Record fresh customer authorization for a reissued work item
+      description: Ruling 10. Moves a reissued item from AWAITING_AUTHORIZATION to READY with a new customer decision recorded now. Only reissued items take authorization here. Idempotent by requestId; expectedRevision guarded; locked after the final invoice.
+      operationId: authorizeReissuedWorkItem
+      security:
+      - ShopApiKey: []
+      - ShopBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Lifecycle number (persisted job id), scoped to the caller's shop.
+        schema:
+          type: string
+          minLength: 1
+      - name: workOrderId
+        in: path
+        required: true
+        description: Work Order id.
+        schema:
+          type: string
+          minLength: 1
+      - name: workItemId
+        in: path
+        required: true
+        description: Work item id.
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                requestId:
+                  type: string
+                  description: Idempotency key.
+                expectedRevision:
+                  type: integer
+                  description: Lifecycle revision the caller loaded.
+                decision:
+                  type: string
+                  description: Must be AUTHORIZED.
+                decisionNote:
+                  type: string
+                  description: Who approved and how.
+                recordedBy:
+                  type: string
+                  description: Who is recording the authorization.
+              required:
+              - requestId
+              - expectedRevision
+              - decision
+              - decisionNote
+              additionalProperties: true
+      responses:
+        '200':
+          description: Idempotent replay of the same requestId
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  created:
+                    type: boolean
+                  lifecycleNumber:
+                    type: string
+                  workOrderId:
+                    type: string
+                  lifecycleRevision:
+                    type: integer
+                  workItem:
+                    type: object
+                    additionalProperties: true
+                  workOrder:
+                    $ref: '#/components/schemas/WorkOrder'
+                required:
+                - success
+                additionalProperties: true
+        '201':
+          description: Recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  created:
+                    type: boolean
+                  lifecycleNumber:
+                    type: string
+                  workOrderId:
+                    type: string
+                  lifecycleRevision:
+                    type: integer
+                  workItem:
+                    type: object
+                    additionalProperties: true
+                  workOrder:
+                    $ref: '#/components/schemas/WorkOrder'
+                required:
+                - success
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/jobs/{id}/final-invoice:
     get:
       tags:

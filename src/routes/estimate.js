@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { citationSanitizerMiddleware, formatKnownIssues } = require('../core/evidence/citation.sanitizer');
+const { annotateCandidate } = require('../contracts/likelihood.wording');
 // Never surface unlicensed manual-mirror URLs or branding to API clients.
 router.use(citationSanitizerMiddleware);
 const { aiChat } = require('../services/ai/aiClient');
@@ -138,7 +139,8 @@ function enforceVerifiedFinalEstimate(finalEstimate, verifiedCause, verification
     confirmed: true,
     repairAuthorized: true
   }];
-  finalEstimate.probability = [{ cause: verifiedCause, likelihood: 100 }];
+  // A test-verified finding never carries the unverified-likelihood wording.
+  finalEstimate.probability = [annotateCandidate({ cause: verifiedCause, likelihood: 100 }, { testVerified: true })];
   finalEstimate.repairs = [`Repair verified fault: ${verifiedCause}`];
   finalEstimate.repairSteps = [];
 }
