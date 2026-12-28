@@ -285,6 +285,7 @@ jobs:
         id: provider_canary
         if: env.NO_PREVIEW_WAIVER != 'true' && env.NO_PREVIEW_WAIVER_237 != 'true' && steps.live_impact.outputs.live_required != 'false'
         run: |
+          echo "CI_PROVIDER_STAGGER_SECONDS=0"
           echo "CI_PROVIDER_CANARY_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           if [ -z "$SKSK_PREVIEW_API_KEY" ]; then
             echo '::error::SKSK_PREVIEW_API_KEY GitHub Actions secret is missing.'

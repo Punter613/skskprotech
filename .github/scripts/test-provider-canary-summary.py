@@ -50,6 +50,26 @@ class Capture(unittest.TestCase):
         self.assertEqual(len(result["recentEvents"]),40)
         self.assertTrue(result["truncated"])
 
+    def test_five_gates_stagger_only_inside_existing_live_canary(self):
+        workflows = Path(__file__).resolve().parents[1] / "workflows"
+        offsets = {"provider-runtime.yml": 0, "source-resilience-runtime.yaml": 60,
+                   "component-applicability-runtime.yaml": 120, "dtc-provenance-runtime.yaml": 180,
+                   "atomic-evidence-reassessment-runtime.yaml": 240}
+        for name, offset in offsets.items():
+            with self.subTest(name=name):
+                text = (workflows / name).read_text()
+                canary = text.split("        id: provider_canary\n", 1)[1].split("\n      - name:", 1)[0]
+                condition = canary.split("        run: |", 1)[0]
+                self.assertIn("steps.live_impact.outputs.live_required != 'false'", condition)
+                self.assertEqual(text.count("CI_PROVIDER_STAGGER_SECONDS="), 1)
+                self.assertIn(f'CI_PROVIDER_STAGGER_SECONDS={offset}"', canary)
+                if offset:
+                    self.assertIn(f"          sleep {offset}\\n", canary.replace("\n", "\\n"))
+                self.assertLess(canary.index("CI_PROVIDER_STAGGER_SECONDS"), canary.index("CI_PROVIDER_LIVE_HTTP_START"))
+                self.assertEqual(text.count("      - name: Capture sanitized provider canary telemetry"), 1)
+                self.assertIn("if: always()", text.split("      - name: Capture sanitized provider canary telemetry", 1)[1])
+                self.assertNotIn("concurrency:", text)
+
     def test_incomplete_record_not_invented(self):
         self.assertEqual(summary.summarize(["[geminiChat] response: {","  latencyMs: 4"])["recentEvents"],[])
 

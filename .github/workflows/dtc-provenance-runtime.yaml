@@ -262,6 +262,8 @@ jobs:
         id: provider_canary
         if: steps.live_impact.outputs.live_required != 'false'
         run: |
+          echo "CI_PROVIDER_STAGGER_SECONDS=180"
+          sleep 180
           echo "CI_PROVIDER_CANARY_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           cat > /tmp/dtc-request.json <<'JSON'
           {
