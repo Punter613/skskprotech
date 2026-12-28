@@ -7,7 +7,9 @@ const {
   createWorkOrder,
   getWorkOrder,
   listWorkOrders,
-  updateWorkItemState
+  updateWorkItemState,
+  reissueCancelledWorkItem,
+  authorizeReissuedWorkItem
 } = require('../services/work.order');
 
 const STORAGE_UNAVAILABLE = ['PERSISTENCE_READ_FAILED', 'PERSISTENCE_WRITE_FAILED', 'PERSISTENCE_UNAVAILABLE'];
@@ -117,6 +119,55 @@ router.post('/:workOrderId/items/:workItemId/state', async (req, res) => {
       lifecycleNumber: req.params.id,
       workOrderId: req.params.workOrderId,
       workItemId: req.params.workItemId
+    });
+  }
+});
+
+// Ruling 10 (Brian, Dec 26 2026): a CANCELLED item may be reissued with an
+// audit trail. The original stays untouched; the reissue is a new item that
+// needs a fresh customer authorization before any work or billing.
+function reissueResponse(res, req, result) {
+  return res.status(result.created ? 201 : 200).json({
+    success: true,
+    created: result.created,
+    lifecycleNumber: req.params.id,
+    workOrderId: req.params.workOrderId,
+    lifecycleRevision: result.lifecycleRevision,
+    reissuedFrom: result.reissuedFrom,
+    workItem: result.workItem,
+    workOrder: result.workOrder
+  });
+}
+
+router.post('/:workOrderId/items/:workItemId/reissue', async (req, res) => {
+  try {
+    const result = await reissueCancelledWorkItem(
+      req.params.id, req.params.workOrderId, req.params.workItemId, req.body || {}, req.shopId, req.auth || null
+    );
+    return reissueResponse(res, req, result);
+  } catch (error) {
+    return fail(res, error, {
+      lifecycleNumber: req.params.id,
+      workOrderId: req.params.workOrderId,
+      workItemId: req.params.workItemId,
+      ...(error?.reissuedTo ? { reissuedTo: error.reissuedTo } : {}),
+      ...(error?.currentRevision !== undefined ? { currentRevision: error.currentRevision } : {})
+    });
+  }
+});
+
+router.post('/:workOrderId/items/:workItemId/authorization', async (req, res) => {
+  try {
+    const result = await authorizeReissuedWorkItem(
+      req.params.id, req.params.workOrderId, req.params.workItemId, req.body || {}, req.shopId, req.auth || null
+    );
+    return reissueResponse(res, req, result);
+  } catch (error) {
+    return fail(res, error, {
+      lifecycleNumber: req.params.id,
+      workOrderId: req.params.workOrderId,
+      workItemId: req.params.workItemId,
+      ...(error?.currentRevision !== undefined ? { currentRevision: error.currentRevision } : {})
     });
   }
 });

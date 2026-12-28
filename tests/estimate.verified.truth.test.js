@@ -171,7 +171,13 @@ test('Estimate forces contradictory model diagnosis back to verified cause', asy
     assert.equal(result.body.estimate.candidates[0].component, 'Engine mount failure');
     assert.equal(result.body.estimate.candidates[0].confirmed, true);
     assert.equal(result.body.estimate.candidates[0].repairAuthorized, true);
-    assert.deepEqual(result.body.estimate.probability, [{ cause: 'Engine mount failure', likelihood: 100 }]);
+    // Ruling 8: a test-verified finding is marked as such and never carries the
+    // unverified-likelihood wording.
+    assert.deepEqual(result.body.estimate.probability, [{
+      cause: 'Engine mount failure', likelihood: 100,
+      verificationStatus: 'TEST_VERIFIED', likelihoodText: 'Test-verified finding'
+    }]);
+    assert.doesNotMatch(JSON.stringify(result.body.estimate.probability), /without verified test/);
     assert.deepEqual(result.body.estimate.repairs, ['Repair verified fault: Engine mount failure']);
     assert.deepEqual(result.body.estimate.repairSteps, []);
     assert.doesNotMatch(JSON.stringify(result.body.estimate), /alternator|TAMPEREDVIN|P9999|different symptom/i);

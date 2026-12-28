@@ -7,6 +7,7 @@ const {
   DTC_SOURCES
 } = require('./dtc.provenance');
 const { assertValidDiagnosticResult, candidateFromResult, isValidDiagnosticCandidate } = require('./diagnostic.candidate');
+const { formatUnverifiedLikelihood, UNVERIFIED_LIKELIHOOD_LABEL } = require('../../contracts/likelihood.wording');
 
 const SCHEMA_VERSION = 1;
 const STATE = 'UNVERIFIED_DIAGNOSIS';
@@ -39,6 +40,18 @@ function normalizeConfidence(result = {}) {
   return require('./confidence').normalizeConfidence(result.diagnosticConfidence);
 }
 
+// The unverified-diagnosis confidence is an estimate, never a test result.
+// It carries the shared display text so API consumers render one wording.
+function unverifiedConfidence(result = {}) {
+  const confidence = normalizeConfidence(result);
+  return {
+    ...confidence,
+    verificationStatus: 'UNVERIFIED',
+    likelihoodText: formatUnverifiedLikelihood(confidence.percentage),
+    likelihoodLabel: UNVERIFIED_LIKELIHOOD_LABEL
+  };
+}
+
 function selectMostLikelyCause(result = {}) {
   return assertValidDiagnosticResult(result, 'Unverified diagnosis requires a persisted diagnostic candidate');
 }
@@ -68,9 +81,10 @@ function buildRationale(job = {}, result = {}, mostLikelyCause) {
   if (customer.length) reasons.push(`Customer symptoms: ${customer.join(' | ')}`);
   if (mechanic.length) reasons.push(`Mechanic observations: ${mechanic.join(' | ')}`);
   if (matching?.cause) {
-    const likelihood = Number(matching.likelihood);
-    reasons.push(Number.isFinite(likelihood)
-      ? `Candidate ranking weight: ${clean(matching.cause, 300)} at ${Math.max(0, Math.min(100, Math.round(likelihood)))}% of the current candidate weighting`
+    // Ruling 8: an estimated likelihood is shown only with the shared wording.
+    const likelihoodText = formatUnverifiedLikelihood(matching.likelihood);
+    reasons.push(likelihoodText
+      ? `Candidate ranking: ${clean(matching.cause, 300)} at ${likelihoodText}`
       : `Candidate ranking: ${clean(matching.cause, 300)}`);
   }
   if (result.notes) reasons.push(clean(result.notes, 500));
@@ -164,7 +178,7 @@ function buildUnverifiedDiagnosis(job = {}, recordedAt = new Date().toISOString(
     recordedAt,
     mostLikelyCause,
     reassessmentSummary: reassessmentSummary(job, mostLikelyCause),
-    confidence: normalizeConfidence(result),
+    confidence: unverifiedConfidence(result),
     alternatives,
     possibleCauseChain: buildPossibleCauseChain(job, result),
     whySkskThinksThis: buildRationale(job, result, mostLikelyCause),
