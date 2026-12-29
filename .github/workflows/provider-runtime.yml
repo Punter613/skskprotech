@@ -282,13 +282,17 @@ jobs:
         run: echo 'Live provider canary NOT_APPLICABLE — provider functionality not verified' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Exercise real Translate provider path
+        id: provider_canary
         if: env.NO_PREVIEW_WAIVER != 'true' && env.NO_PREVIEW_WAIVER_237 != 'true' && steps.live_impact.outputs.live_required != 'false'
         run: |
+          echo "CI_PROVIDER_STAGGER_SECONDS=0"
+          echo "CI_PROVIDER_CANARY_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           if [ -z "$SKSK_PREVIEW_API_KEY" ]; then
             echo '::error::SKSK_PREVIEW_API_KEY GitHub Actions secret is missing.'
             exit 1
           fi
           START_MS="$(date +%s%3N)"
+          echo "CI_PROVIDER_LIVE_HTTP_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           HTTP_CODE="$(curl --connect-timeout 5 --max-time 70 -sS -o /tmp/provider-translate.json -w '%{http_code}' \
             -X POST -H 'Content-Type: application/json' -H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY" \
             --data '{"text":"Customer reports a clunk when releasing the accelerator and another clunk at full steering lock."}' \
@@ -361,3 +365,19 @@ jobs:
             echo 'This workflow executed its real HTTP runtime assertions successfully; no runtime waiver was used.'
             echo "Evidence: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Capture sanitized provider canary telemetry
+        if: always()
+        env:
+          CANARY_OUTCOME: ${{ steps.provider_canary.outcome }}
+        run: |
+          case "$CANARY_OUTCOME" in
+            success|failure|cancelled|skipped) echo "CI_PROVIDER_CANARY_OUTCOME=$CANARY_OUTCOME" ;;
+            *) echo "CI_PROVIDER_CANARY_OUTCOME=unknown" ;;
+          esac
+          if [ -f .github/scripts/provider-canary-summary.py ]; then
+            python3 -B .github/scripts/test-provider-canary-summary.py
+            python3 -B .github/scripts/provider-canary-summary.py "$RUNNER_TEMP/sksk-runtime.log"
+          else
+            echo 'CI_PROVIDER_TELEMETRY unavailable (no exact-head checkout)'
+          fi

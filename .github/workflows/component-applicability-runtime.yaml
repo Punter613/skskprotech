@@ -295,9 +295,13 @@ jobs:
         run: echo 'Live provider canary NOT_APPLICABLE — provider functionality not verified' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Prove manual configuration cannot become unqualified component diagnosis
+        id: provider_canary
         if: env.NO_PREVIEW_WAIVER != 'true' && env.NO_PREVIEW_WAIVER_237 != 'true' && steps.live_impact.outputs.live_required != 'false'
         shell: bash
         run: |
+          echo "CI_PROVIDER_STAGGER_SECONDS=120"
+          sleep 120
+          echo "CI_PROVIDER_CANARY_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           # Provider-independent exact-head fallback proof, before the existing canary.
           (
           set -euo pipefail
@@ -384,6 +388,7 @@ jobs:
           }
           JSON
 
+          echo "CI_PROVIDER_LIVE_HTTP_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           HTTP_CODE="$(curl -H "X-SKSK-API-Key: $SKSK_PREVIEW_API_KEY" --connect-timeout 5 --max-time 120 -sS -o /tmp/applicability-diagnose.json -w '%{http_code}' \
             -X POST -H 'Content-Type: application/json' --data-binary @/tmp/applicability-request.json \
             "$PREVIEW_URL/api/diagnose" || true)"
@@ -519,3 +524,19 @@ jobs:
             echo 'This workflow executed its real HTTP runtime assertions successfully; no runtime waiver was used.'
             echo "Evidence: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Capture sanitized provider canary telemetry
+        if: always()
+        env:
+          CANARY_OUTCOME: ${{ steps.provider_canary.outcome }}
+        run: |
+          case "$CANARY_OUTCOME" in
+            success|failure|cancelled|skipped) echo "CI_PROVIDER_CANARY_OUTCOME=$CANARY_OUTCOME" ;;
+            *) echo "CI_PROVIDER_CANARY_OUTCOME=unknown" ;;
+          esac
+          if [ -f .github/scripts/provider-canary-summary.py ]; then
+            python3 -B .github/scripts/test-provider-canary-summary.py
+            python3 -B .github/scripts/provider-canary-summary.py "$RUNNER_TEMP/sksk-runtime.log"
+          else
+            echo 'CI_PROVIDER_TELEMETRY unavailable (no exact-head checkout)'
+          fi
